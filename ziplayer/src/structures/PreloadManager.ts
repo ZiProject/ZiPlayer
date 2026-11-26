@@ -96,26 +96,24 @@ export class PreloadManager {
 			slot.playerId,
 			"controller.queue.states",
 		);
-		if (q) return q.loopMode === "track" ? (q.currentTrack ?? null) : (q.nextTrack ?? null);
-		return this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) === "track" ?
-				this.bus.querySync(slot.playerId, PLAYER_QUERY.queueCurrent)
-			:	this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
+		if (!q) return null;
+		return q.loopMode === "track" ? (q.currentTrack ?? null) : (q.nextTrack ?? null);
 	}
 	private getStream(slot: PreloadPlayerSlot, track: Track): Promise<StreamInfo | null> {
 		if (slot.deps.getStream) return slot.deps.getStream(track);
 		if (!this.bus) return Promise.resolve(null);
-		return this.bus.requestRpc(slot.playerId, PLAYER_RPC.streamResolve, { track });
+		return this.bus.dispatch(slot.playerId, PLAYER_RPC.streamResolve, { track });
 	}
 	private removeTrack(slot: PreloadPlayerSlot, track: Track): boolean {
 		if (slot.deps.removeTrackFromQueue) return slot.deps.removeTrackFromQueue(track);
 		if (!this.bus) return false;
 		const q = readPlayerNamespace<{ nextTrack?: Track | null }>(this.bus, slot.playerId, "controller.queue.states");
-		const next = q ? (q.nextTrack ?? null) : this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
+		const next = q?.nextTrack ?? null;
 		const same =
 			next === track ||
 			(next?.id !== undefined && track.id !== undefined && next.id === track.id) ||
 			(next?.url !== undefined && track.url !== undefined && next.url === track.url);
-		return same ? this.bus.requestRpcSync(slot.playerId, PLAYER_RPC.queueRemove, { index: 0 }) !== null : false;
+		return same ? this.bus.dispatchSync(slot.playerId, PLAYER_RPC.queueRemove, { index: 0 }) !== null : false;
 	}
 	private trackMatches(a: Track | null, b: Track | null): boolean {
 		if (!a || !b) return false;
@@ -211,8 +209,7 @@ export class PreloadManager {
 				this.removeTrack(slot, nextTrack);
 				this.clearPreloadSlot(id);
 				const q = this.bus ? readPlayerNamespace<{ loopMode?: string }>(this.bus, slot.playerId, "controller.queue.states") : undefined;
-				const loop = q ? q.loopMode : (this.bus ? this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) : "off");
-				if (loop !== "track") {
+				if (q?.loopMode !== "track") {
 					slot.preloadNext = true;
 				}
 			} else {

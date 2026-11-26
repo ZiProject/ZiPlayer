@@ -40,11 +40,10 @@ const createOrchestrator = ({ autoPlay, related, relatedResolver, loop = "off", 
 		context: {},
 		resolvers: [async (track) => ({ stream: new Readable({ read() {} }), type: "arbitrary" })],
 	});
-	globalBus.registerQuery("filterString", () => "");
-	globalBus.registerRpc("preload.has", ({ track }) => Boolean(preloadController?.has?.(playerId, track)));
-	globalBus.registerRpc("preload.cancel", () => undefined);
-	globalBus.registerRpc("resource.create", ({ stream, track }) => ({ stream, metadata: track }));
-	globalBus.registerRpc("controller.stream.replace", ({ streamInfo, session }) => ({
+	globalBus.handle("test", "preload.has", ({ track }) => Boolean(preloadController?.has?.(playerId, track)));
+	globalBus.handle("test", "preload.cancel", () => undefined);
+	globalBus.handle("test", "resource.create", ({ stream, track }) => ({ stream, metadata: track }));
+	globalBus.handle("test", "controller.stream.replace", ({ streamInfo, session }) => ({
 		sessionId: session.id,
 		session,
 		track: session.track,
@@ -52,13 +51,13 @@ const createOrchestrator = ({ autoPlay, related, relatedResolver, loop = "off", 
 		streamId: null,
 		inputType: streamInfo.inputType,
 	}));
-	globalBus.registerRpc("controller.playback.stop", () => true);
-	globalBus.registerRpc("controller.track.resetRecovery", () => undefined);
-	globalBus.registerRpc("controller.playback.play", ({ session }) => {
+	globalBus.handle("test", "controller.playback.stop", () => true);
+	globalBus.handle("test", "controller.track.resetRecovery", () => undefined);
+	globalBus.handle("test", "controller.playback.play", ({ session }) => {
 		played.push(session.track.id);
 		return undefined;
 	});
-	globalBus.registerRpc("plugin.relatedTracks", relatedResolver ?? (async () => related ?? []));
+	globalBus.handle("test", "plugin.relatedTracks", relatedResolver ?? (async () => related ?? []));
 	globalBus.subscribe(playerId, "TRACK_ERROR", (event) => errors.push(event.error?.message ?? String(event.error)));
 	globalBus.onInput(BUS_REQUEST.preloadRequest, (event) => {
 		globalBus.emitOutput({
@@ -92,35 +91,35 @@ test("playing search candidates queues only the first match unless the result is
 		],
 	};
 	const candidatesHarness = createOrchestrator();
-	candidatesHarness.bus.registerRpc(PLAYER_RPC.search, async () => searchResult);
+	candidatesHarness.bus.handle("test", PLAYER_RPC.search, async () => searchResult);
 
-	const playResult = await candidatesHarness.bus.requestRpc(candidatesHarness.playerId, CONTROLLER_RPC.play, {
+	const playResult = await candidatesHarness.bus.dispatch(candidatesHarness.playerId, CONTROLLER_RPC.play, {
 		query: "song title",
 		requestedBy: "user",
 	});
 
 	assert.equal(playResult.track.id, "match-1");
 	assert.deepEqual(
-		candidatesHarness.bus.querySync(candidatesHarness.playerId, PLAYER_QUERY.queue).map((track) => track.id),
+		candidatesHarness.queueController.states.get(candidatesHarness.playerId).snapshot().map((track) => track.id),
 		[],
 	);
 	await candidatesHarness.orchestrator.dispose();
 	candidatesHarness.queueController.dispose();
 
 	const playlistHarness = createOrchestrator();
-	playlistHarness.bus.registerRpc(PLAYER_RPC.search, async () => ({
+	playlistHarness.bus.handle("test", PLAYER_RPC.search, async () => ({
 		...searchResult,
 		playlist: { name: "Album" },
 	}));
 
-	const playlistPlayResult = await playlistHarness.bus.requestRpc(playlistHarness.playerId, CONTROLLER_RPC.play, {
+	const playlistPlayResult = await playlistHarness.bus.dispatch(playlistHarness.playerId, CONTROLLER_RPC.play, {
 		query: "album title",
 		requestedBy: "user",
 	});
 
 	assert.equal(playlistPlayResult.track.id, "match-1");
 	assert.deepEqual(
-		playlistHarness.bus.querySync(playlistHarness.playerId, PLAYER_QUERY.queue).map((track) => track.id),
+		playlistHarness.queueController.states.get(playlistHarness.playerId).snapshot().map((track) => track.id),
 		["match-2", "match-3"],
 	);
 	await playlistHarness.orchestrator.dispose();
@@ -226,7 +225,7 @@ test("failed queued-track start restores transition guards and retries on a late
 	await play(harness, trackA);
 	harness.queueController.add(trackB);
 	let startAttempts = 0;
-	harness.bus.registerRpc("playback.start", () => {
+	harness.bus.handle("test", "playback.start", () => {
 		startAttempts++;
 		if (startAttempts === 1) throw new Error("queued track start failed");
 	});
@@ -420,7 +419,7 @@ test("Player.getTime follows the active session across track transitions and see
 test("stop invalidates an in-flight play RPC", async () => {
 	const bus = new Bus();
 	const guildId = "test-guild";
-	bus.registerRpc("play", async () => {
+	bus.handle("test", "play", async () => {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		return true;
 	});
@@ -565,7 +564,7 @@ test("a manual skip that takes over during TRACK_END autoplay lookup does not st
 	harness.bus.event(harness.playerId, { type: "TRACK_END", session: session.snapshot() });
 	await waitFor(() => releases.length === 1); // TRACK_END is now waiting for related tracks
 
-	harness.bus.requestRpcSync(harness.playerId, "queue.add", { track: trackC });
+	harness.bus.dispatchSync(harness.playerId, "queue.add", { track: trackC });
 	const skipped = harness.bus.action(harness.playerId, { type: "SKIP" }, context());
 	await waitFor(() => harness.orchestrator.getCurrentSession(harness.playerId)?.track === trackC);
 

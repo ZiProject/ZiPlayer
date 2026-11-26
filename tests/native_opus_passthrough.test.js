@@ -169,7 +169,7 @@ test("Player stop preserves the same WebAudio subscriber for the next query play
 			Array.from({ length: 6 }, (_, index) => Buffer.from([0xf8, 0xff, 0xfe, index])),
 			{ metadata: { title } },
 		);
-	bus.registerRpc(PLAYER_RPC.play, async ({ query }) => {
+	bus.handle("test", PLAYER_RPC.play, async ({ query }) => {
 		const resource = createResource(String(query));
 		audioPlayer.play(resource);
 		return { ok: true, track: resource.metadata };

@@ -43,38 +43,37 @@ export class PluginController {
 			}
 		}
 
-		bus.registerQuery(PLAYER_QUERY.availablePlugins, (playerId) => this.manager(playerId)?.getAll(playerId) ?? []);
-		bus.registerQuery(PLAYER_QUERY.pluginList, (playerId) => this.manager(playerId)?.getAll(playerId) ?? []);
-		bus.registerRpc<Record<string, never> | undefined, BasePlugin[]>(
+		bus.handle<Record<string, never> | undefined, BasePlugin[]>(
+			"PluginController",
 			PLAYER_RPC.pluginList,
 			(_req, ctx) => this.manager(ctx.playerId)?.getAll(ctx.playerId) ?? [],
 		);
-		bus.registerRpc<{ name: string }, BasePlugin | undefined>(PLAYER_RPC.pluginGet, ({ name }, ctx) =>
+		bus.handle<{ name: string }, BasePlugin | undefined>("PluginController", PLAYER_RPC.pluginGet, ({ name }, ctx) =>
 			this.manager(ctx.playerId)?.get(name, ctx.playerId),
 		);
-		bus.registerRpc<{ plugin: BasePlugin }, void>(PLAYER_RPC.pluginAdd, ({ plugin }, ctx) =>
+		bus.handle<{ plugin: BasePlugin }, void>("PluginController", PLAYER_RPC.pluginAdd, ({ plugin }, ctx) =>
 			this.registerPlugin(ctx.playerId, plugin),
 		);
-		bus.registerRpc<{ name: string }, boolean>(
+		bus.handle<{ name: string }, boolean>("PluginController",
 			PLAYER_RPC.pluginRemove,
 			({ name }, ctx) => this.manager(ctx.playerId)?.unregisterPlayerPlugin(ctx.playerId, name) ?? false,
 		);
-		bus.registerRpc<void, void>(PLAYER_RPC.pluginClear, (_req, ctx) =>
+		bus.handle<void, void>("PluginController", PLAYER_RPC.pluginClear, (_req, ctx) =>
 			this.manager(ctx.playerId)?.clearPlayerPlugins(ctx.playerId),
 		);
-		bus.registerRpc<void, object>(PLAYER_RPC.pluginStats, (_req, ctx) => {
+		bus.handle<void, object>("PluginController", PLAYER_RPC.pluginStats, (_req, ctx) => {
 			const manager = this.manager(ctx.playerId);
 			if (!manager) throw new Error("PluginController has no manager for this player");
 			return manager.getStats(ctx.playerId);
 		});
-		bus.registerRpc<{ track: Track; history?: Track[] }, Track[]>(
+		bus.handle<{ track: Track; history?: Track[] }, Track[]>("PluginController",
 			PLAYER_RPC.pluginRelatedTracks,
 			async ({ track, history }, ctx) => {
 				const result = await this.manager(ctx.playerId)?.getRelatedTracks(track, { history, playerId: ctx.playerId });
 				return result ?? [];
 			},
 		);
-		bus.registerRpc<{ plugin?: string | string[]; query: string; requestedBy?: string }, SearchResult | null>(
+		bus.handle<{ plugin?: string | string[]; query: string; requestedBy?: string }, SearchResult | null>("PluginController",
 			PLAYER_RPC.pluginSearch,
 			async ({ plugin, query, requestedBy }, ctx) => {
 				const mgr = this.manager(ctx.playerId);
@@ -86,7 +85,7 @@ export class PluginController {
 				);
 			},
 		);
-		bus.registerRpc<{ plugin?: string; track: Track }, StreamInfo | null>(
+		bus.handle<{ plugin?: string; track: Track }, StreamInfo | null>("PluginController",
 			PLAYER_RPC.pluginGetStream,
 			async ({ plugin, track }, ctx) => {
 				const mgr = this.manager(ctx.playerId);

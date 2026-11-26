@@ -33,11 +33,11 @@ export class PlayerEventBridge {
 	}
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerRpc<{ track: any }, void>(CONTROLLER_RPC.playerEmitTtsStart, ({ track }, ctx) => {
+		bus.handle<{ track: any }, void>("PlayerEventBridge", CONTROLLER_RPC.playerEmitTtsStart, ({ track }, ctx) => {
 			const slot = this.slots.get(ctx.playerId);
 			if (slot && !slot.disposed && slot.player && !slot.player.destroyed) slot.player.emit("ttsStart", { track });
 		});
-		bus.registerRpc<void, void>(CONTROLLER_RPC.playerEmitTtsEnd, (_req, ctx) => {
+		bus.handle<void, void>("PlayerEventBridge", CONTROLLER_RPC.playerEmitTtsEnd, (_req, ctx) => {
 			const slot = this.slots.get(ctx.playerId);
 			if (slot && !slot.disposed && slot.player && !slot.player.destroyed) slot.player.emit("ttsEnd");
 		});

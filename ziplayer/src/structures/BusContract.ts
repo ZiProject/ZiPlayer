@@ -204,7 +204,7 @@ export type ControllerRpcKey = keyof typeof CONTROLLER_RPC;
 
 // ---------------------------------------------------------------------
 // Public RPC namespace: every key of `PlayerRpcMap`, i.e. what `Player`
-// itself (and plugins/extensions) may call through `bus.requestRpc`.
+// itself (and plugins/extensions) may call through `bus.dispatch`.
 // ---------------------------------------------------------------------
 export const PLAYER_RPC = {
 	play: "play",

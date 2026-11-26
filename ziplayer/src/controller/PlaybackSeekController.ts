@@ -20,17 +20,15 @@ export class PlaybackSeekController {
 		const session = this.sessionController.current(playerId);
 		if (context.signal.aborted) return;
 		const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(bus, playerId, "controller.forward.states");
-		const mode = fwd !== undefined ? fwd.mode : bus.querySync(playerId, PLAYER_QUERY.playbackMode);
-		if (mode === PlaybackMode.REMOTE) {
+		if (fwd?.mode === PlaybackMode.REMOTE) {
 			const queueState = readPlayerNamespace<{ currentTrack: Track | null }>(bus, playerId, "controller.queue.states");
-			const track =
-				session?.track ?? (queueState !== undefined ? queueState.currentTrack : (bus.querySync(playerId, PLAYER_QUERY.currentTrack) as Track | null));
+			const track = session?.track ?? queueState?.currentTrack ?? null;
 			if (!track) throw new Error("No current track to seek");
 			const duration = track.duration > 1000 ? track.duration : track.duration * 1000;
 			if (position < 0 || position > duration) {
 				throw new Error(`Invalid seek position: ${position}ms (track duration: ${duration}ms)`);
 			}
-			await bus.requestRpc(playerId, CONTROLLER_RPC.playbackRemoteSeek, { position });
+			await bus.dispatch(playerId, CONTROLLER_RPC.playbackRemoteSeek, { position });
 			if (context.signal.aborted) return;
 			bus.event(playerId, { type: BUS_EVENT.seek, track, position });
 			return;

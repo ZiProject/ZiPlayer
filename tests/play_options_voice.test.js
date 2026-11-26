@@ -69,7 +69,7 @@ test("player.play returns PlayResult with track, query, requestedBy, and player 
 		source: "mock",
 	};
 
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		return { ok: true, track: mockTrack };
 	});
 
@@ -99,7 +99,7 @@ test("player.play backward compatibility with string requestedBy", async () => {
 	};
 
 	let receivedRequestedBy;
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		receivedRequestedBy = payload.requestedBy;
 		return { ok: true, track: mockTrack };
 	});
@@ -124,7 +124,7 @@ test("player.play backward compatibility with Discord user object as second argu
 	};
 
 	const discordUser = { id: "987654", username: "Bob", discriminator: "0001" };
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		return { ok: true, track: mockTrack };
 	});
 
@@ -141,7 +141,7 @@ test("player.play auto-connects to valid voiceChannel and rejects invalid channe
 	const player = new Player(playerId, bus);
 
 	const mockTrack = { id: "track-voice", title: "Voice Song", duration: 150 };
-	bus.registerRpc(PLAYER_RPC.play, async () => ({ ok: true, track: mockTrack }));
+	bus.handle("test", PLAYER_RPC.play, async () => ({ ok: true, track: mockTrack }));
 
 	let connectedChannel = null;
 	const mockConnection = {
@@ -197,7 +197,7 @@ test("player.play forwards plugin option to RPC", async () => {
 
 	const mockTrack = { id: "track-plugin", title: "Plugin Song", duration: 120 };
 	let capturedPlugin;
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		capturedPlugin = payload.plugin;
 		return { ok: true, track: mockTrack };
 	});

@@ -23,14 +23,10 @@ export class TransitionController {
 	public constructor(bus?: Bus) {
 		this.stateBus = bus ?? new Bus();
 		if (bus) {
-			bus.registerQuery(
-				PLAYER_QUERY.transitionSettings,
-				(playerId) => (this.states.get(playerId) ?? {}) as Record<string, unknown>,
-			);
-			bus.registerRpc<TransitionPlanRequest, TransitionPlan>(CONTROLLER_RPC.transitionPlan, ({ from, to }, ctx) =>
+			bus.handle<TransitionPlanRequest, TransitionPlan>("TransitionController", CONTROLLER_RPC.transitionPlan, ({ from, to }, ctx) =>
 				this.plan(ctx.playerId, from, to),
 			);
-			bus.registerRpc<TransitionBeatWaitRequest, number>(CONTROLLER_RPC.transitionBeatWait, ({ track, positionMs }, ctx) =>
+			bus.handle<TransitionBeatWaitRequest, number>("TransitionController", CONTROLLER_RPC.transitionBeatWait, ({ track, positionMs }, ctx) =>
 				this.beatWaitMs(ctx.playerId, track, positionMs),
 			);
 		}

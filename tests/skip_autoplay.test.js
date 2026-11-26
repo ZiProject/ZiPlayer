@@ -30,31 +30,27 @@ const createOrchestrator = ({ autoPlay, related } = {}) => {
 	const trackLoader = {
 		loadWithRecovery: async (track) => ({ track, stream: { stream: null, remote: false } }),
 	};
-	globalBus.registerQuery("filterString", () => "");
-	globalBus.registerQuery("transitionSettings", () => ({ enabled: false, durationMs: 0 }));
-	globalBus.registerQuery("ttsInterrupt", () => false);
-	globalBus.registerQuery("previousTracks", () => []);
-	globalBus.registerRpc("resource.create", () => ({}));
-	globalBus.registerRpc("preload.has", () => false);
-	globalBus.registerRpc("preload.cancel", () => {});
-	globalBus.registerRpc("controller.stream.replace", ({ streamInfo }) => ({
+	globalBus.handle("test", "resource.create", () => ({}));
+	globalBus.handle("test", "preload.has", () => false);
+	globalBus.handle("test", "preload.cancel", () => {});
+	globalBus.handle("test", "controller.stream.replace", ({ streamInfo }) => ({
 		stream: streamInfo.stream,
 		inputType: streamInfo.inputType,
 	}));
-	globalBus.registerRpc("controller.track.loadWithRecovery", trackLoader.loadWithRecovery);
-	globalBus.registerRpc("controller.track.resetRecovery", () => {});
-	globalBus.registerRpc("controller.transition.plan", () => ({
+	globalBus.handle("test", "controller.track.loadWithRecovery", trackLoader.loadWithRecovery);
+	globalBus.handle("test", "controller.track.resetRecovery", () => {});
+	globalBus.handle("test", "controller.transition.plan", () => ({
 		enabled: false,
 		durationMs: 0,
 		waitForBeat: false,
 		beatAlignMaxWaitMs: 0,
 	}));
-	globalBus.registerRpc("controller.volume.target", () => 1);
-	globalBus.registerRpc("controller.playback.play", ({ session }) => {
+	globalBus.handle("test", "controller.volume.target", () => 1);
+	globalBus.handle("test", "controller.playback.play", ({ session }) => {
 		played.push(session.track.id);
 	});
-	globalBus.registerRpc("controller.playback.stop", () => {});
-	globalBus.registerRpc("plugin.relatedTracks", async () => related ?? []);
+	globalBus.handle("test", "controller.playback.stop", () => {});
+	globalBus.handle("test", "plugin.relatedTracks", async () => related ?? []);
 	globalBus.onInput(BUS_REQUEST.preloadRequest, (event) => {
 		globalBus.emitOutput({
 			type: BUS_OUTPUT.preloadReady,

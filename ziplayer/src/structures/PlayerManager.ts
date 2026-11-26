@@ -374,7 +374,7 @@ export class PlayerManager extends EventEmitter {
 		// resolving false) makes an unreachable/unknown playerId
 		// behave like a real timeout to `GlobalControllerRegistry.ping()`, which only treats a
 		// *rejected* request as unreachable.
-		this.bus.registerRpc<{ playerId?: string }, true>(CONTROLLER_RPC.runtimePing, (_request, ctx) => {
+		this.bus.handle<{ playerId?: string }, true>("PlayerManager", CONTROLLER_RPC.runtimePing, (_request, ctx) => {
 			const id = ctx.playerId;
 			const alive = this.playersByRoutingId.get(id)?.destroyed === false;
 			if (!alive) throw new Error(`runtime.ping: player "${id}" is not tracked by this PlayerManager`);
@@ -562,7 +562,7 @@ export class PlayerManager extends EventEmitter {
 			middleware,
 			context: { playerId, manager: this } as any,
 			resolvers: [
-				(track, session) => this.bus.requestRpc(playerId, PLAYER_RPC.streamResolve, { track }, { signal: session.signal }),
+				(track, session) => this.bus.dispatch(playerId, PLAYER_RPC.streamResolve, { track }, { signal: session.signal }),
 			],
 			debug: channel("TrackLoader"),
 		});
@@ -606,10 +606,10 @@ export class PlayerManager extends EventEmitter {
 		});
 		this.controllers.antiStuck?.attach(playerId, { ...options?.antiStuck, debug: channel("AntiStuckController") });
 		this.controllers.save?.attach(playerId, {
-			middleware: [async (track) => this.bus.requestRpc(playerId, PLAYER_RPC.trackMiddleware, { track })],
+			middleware: [async (track) => this.bus.dispatch(playerId, PLAYER_RPC.trackMiddleware, { track })],
 			middlewareContext: { playerId, manager: this } as any,
 			resolveStream: (track, options) =>
-				this.bus.requestRpc(playerId, PLAYER_RPC.pluginGetStream, { track }, { signal: options?.signal }),
+				this.bus.dispatch(playerId, PLAYER_RPC.pluginGetStream, { track }, { signal: options?.signal }),
 			resolveVideoStream: (track, options) => pluginManager.getVideo(track, { playerId, signal: options?.signal }),
 			debug: channel("SaveController"),
 		});
@@ -620,7 +620,7 @@ export class PlayerManager extends EventEmitter {
 			onFilterRemoved: (filter) => this.bus.event(playerId, { type: BUS_EVENT.filterRemoved, filter }),
 			onFiltersCleared: () => this.bus.event(playerId, { type: BUS_EVENT.filtersCleared }),
 			onProcessingError: (error) => {
-				void this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackReportFilterError, { error }).catch(() => undefined);
+				void this.bus.dispatch(playerId, CONTROLLER_RPC.playbackReportFilterError, { error }).catch(() => undefined);
 			},
 		});
 		this.controllers.session?.attach(playerId);
@@ -1405,7 +1405,7 @@ export class PlayerManager extends EventEmitter {
 		}
 
 		try {
-			const result = await this.bus.requestRpc(MANAGER_SEARCH_ID, PLAYER_RPC.search, { query, requestedBy });
+			const result = await this.bus.dispatch(MANAGER_SEARCH_ID, PLAYER_RPC.search, { query, requestedBy });
 
 			this.debug(`Search returned ${result.tracks.length} tracks (score: ${result.score?.score ?? "unknown"}%)`);
 

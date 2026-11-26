@@ -44,7 +44,7 @@ export class PlaybackStartController {
 		if (parentContext.signal.aborted) return false;
 		await this.stopPlayback(parentContext.signal, true);
 
-		this.bus.requestRpcSync(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
+		this.bus.dispatchSync(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
 
 		const session = this.sessionController.replace(this.playerId, track, { destroyPrevious: true });
 		const context = this.childContext(parentContext, session.sessionId, session.signal);
@@ -56,13 +56,12 @@ export class PlaybackStartController {
 			this.bus.event(this.playerId, { type: BUS_EVENT.trackLoaded, session: session.snapshot() });
 
 			const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(this.bus, this.playerId, "controller.forward.states");
-			const currentMode = fwd !== undefined ? fwd.mode : this.bus.querySync(this.playerId, PLAYER_QUERY.playbackMode);
-			if (currentMode === PlaybackMode.REMOTE && this.bus.hasRpc(PLAYER_RPC.playbackExitRemote)) {
-				await this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
+			if (fwd?.mode === PlaybackMode.REMOTE && this.bus.hasHandler(PLAYER_RPC.playbackExitRemote)) {
+				await this.bus.dispatch(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
 			}
 
 			session.setResource(resource);
-			await this.bus.requestRpc(
+			await this.bus.dispatch(
 				this.playerId,
 				CONTROLLER_RPC.playbackPlay,
 				{ resource, session, from: null, to: track },
@@ -89,13 +88,13 @@ export class PlaybackStartController {
 	public async start(track: Track, parentContext: PlayerMessageContext, from: Track | null = null): Promise<void> {
 		if (parentContext.signal.aborted) return;
 		const hasPreload =
-			this.bus.hasRpc(CONTROLLER_RPC.preloadHas) ?
-				this.bus.requestRpcSync<{ track: Track }, boolean>(this.playerId, CONTROLLER_RPC.preloadHas, { track })
+			this.bus.hasHandler(CONTROLLER_RPC.preloadHas) ?
+				this.bus.dispatchSync<{ track: Track }, boolean>(this.playerId, CONTROLLER_RPC.preloadHas, { track })
 			:	(this.adapters?.hasPreload?.(track) ?? false);
 		const transition = this.transitionEnabled();
 		if (!transition) await this.stopPlayback(parentContext.signal, !hasPreload);
 
-		this.bus.requestRpcSync(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
+		this.bus.dispatchSync(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
 
 		const session = this.sessionController.replace(this.playerId, track, { destroyPrevious: !transition });
 		const context = this.childContext(parentContext, session.sessionId, session.signal);
@@ -103,7 +102,7 @@ export class PlaybackStartController {
 		this.bus.event(this.playerId, { type: BUS_EVENT.trackLoading, session: session.snapshot() });
 
 		try {
-			const loaded = await this.bus.requestRpc<{ track: Track; session: PlaybackSession }, TrackLoadResult>(
+			const loaded = await this.bus.dispatch<{ track: Track; session: PlaybackSession }, TrackLoadResult>(
 				this.playerId,
 				CONTROLLER_RPC.trackLoadWithRecovery,
 				{ track, session },
@@ -114,7 +113,7 @@ export class PlaybackStartController {
 			this.bus.event(this.playerId, { type: BUS_EVENT.trackLoaded, session: session.snapshot() });
 			if (loaded.stream.remote && loaded.stream.handle?.play) {
 				session.setResource(null);
-				await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackRemoteAttach, { stream: loaded.stream });
+				await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackRemoteAttach, { stream: loaded.stream });
 				session.markPlaying(0);
 				this.consecutiveFailures = 0;
 				if (transition) this.sessionController.retirePendingPrevious(this.playerId);
@@ -124,24 +123,28 @@ export class PlaybackStartController {
 			}
 
 			const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(this.bus, this.playerId, "controller.forward.states");
-			const currentMode = fwd !== undefined ? fwd.mode : this.bus.querySync(this.playerId, PLAYER_QUERY.playbackMode);
-			if (currentMode === PlaybackMode.REMOTE && this.bus.hasRpc(PLAYER_RPC.playbackExitRemote)) {
-				await this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
+			if (fwd?.mode === PlaybackMode.REMOTE && this.bus.hasHandler(PLAYER_RPC.playbackExitRemote)) {
+				await this.bus.dispatch(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
 			}
 
-			const filterString = await this.bus.query(this.playerId, PLAYER_QUERY.filterString);
+			const filterEngine = readPlayerNamespace<{
+				getFilterString?: () => string;
+				lastFilteredStreamValue?: StreamInfo | null;
+				clearLastFilteredStream?: () => void;
+			}>(this.bus, this.playerId, "controller.filter.engines");
+			const filterString = filterEngine?.getFilterString?.() ?? "";
 			let activeStream = loaded.stream;
 			if (filterString) {
 				const filtered = await this.filterStreamThroughBus(loaded.stream, 0, context);
 				if (!filtered?.stream) throw new Error("Filter controller produced no stream");
 				activeStream = filtered;
 			}
-			const active = await this.bus.requestRpc<
+			const active = await this.bus.dispatch<
 				{ streamInfo: StreamInfo; session: PlaybackSession },
 				import("../types").ActiveStream
 			>(this.playerId, CONTROLLER_RPC.streamReplace, { streamInfo: activeStream, session });
 			if (context.signal.aborted || !this.isCurrentSession(session, context)) return;
-			const resource = await this.bus.requestRpc<
+			const resource = await this.bus.dispatch<
 				{ stream: import("stream").Readable; track: Track; inputType?: import("@discordjs/voice").StreamType },
 				AudioResource
 			>(
@@ -158,7 +161,7 @@ export class PlaybackStartController {
 				return;
 			}
 			session.setResource(resource);
-			await this.bus.requestRpc(
+			await this.bus.dispatch(
 				this.playerId,
 				CONTROLLER_RPC.playbackPlay,
 				{ resource, session, from, to: track },
@@ -186,9 +189,9 @@ export class PlaybackStartController {
 			if (this.consecutiveFailures >= controlledSkipThreshold) {
 				this.consecutiveFailures = 0;
 				this.bus.event(this.playerId, { type: BUS_EVENT.queueEnd });
-				if (this.bus.hasRpc(PLAYER_RPC.lifecycleScheduleLeave)) {
+				if (this.bus.hasHandler(PLAYER_RPC.lifecycleScheduleLeave)) {
 					void this.bus
-						.requestRpc(this.playerId, PLAYER_RPC.lifecycleScheduleLeave, {})
+						.dispatch(this.playerId, PLAYER_RPC.lifecycleScheduleLeave, {})
 						.catch((reportError) => reportStreamError(this.bus, this.playerId, track, reportError));
 				}
 			} else if (!parentContext.signal.aborted) {
@@ -241,6 +244,12 @@ export class PlaybackStartController {
 			{ type: PLAYER_ACTION.filterApplyAndSeek, streamInfo, position, requestId: context.requestId },
 			context,
 		);
-		return this.bus.query(this.playerId, PLAYER_QUERY.filteredStream);
+		const filterEngine = readPlayerNamespace<{
+			lastFilteredStreamValue?: StreamInfo | null;
+			clearLastFilteredStream?: () => void;
+		}>(this.bus, this.playerId, "controller.filter.engines");
+		const stream = filterEngine?.lastFilteredStreamValue ?? null;
+		filterEngine?.clearLastFilteredStream?.();
+		return stream;
 	}
 }

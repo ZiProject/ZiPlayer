@@ -144,7 +144,7 @@ test("PlaybackPlayController prioritizes TTS track and plays it via ttsPlay RPC"
 	let ttsPlayedTrack = null;
 	// Intercept ttsPlay RPC on the bus
 	const bus = player.bus;
-	bus.registerRpc(CONTROLLER_RPC.ttsPlay, async ({ track }) => {
+	bus.handle("test", CONTROLLER_RPC.ttsPlay, async ({ track }) => {
 		ttsPlayedTrack = track;
 	});
 
@@ -190,7 +190,7 @@ test("PlaybackPlayController does not call ttsPlay with a non-TTS track", async 
 
 	let ttsPlayCalled = false;
 	const bus = player.bus;
-	bus.registerRpc(CONTROLLER_RPC.ttsPlay, async () => {
+	bus.handle("test", CONTROLLER_RPC.ttsPlay, async () => {
 		ttsPlayCalled = true;
 	});
 

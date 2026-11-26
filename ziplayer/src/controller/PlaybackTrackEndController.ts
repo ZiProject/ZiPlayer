@@ -108,9 +108,9 @@ export class PlaybackTrackEndController {
 				previousTracks: Track[];
 				autoPlay: () => boolean;
 			}>(this.bus, this.playerId, "controller.queue.states");
-			const loopMode = q ? q.loopMode : this.bus.querySync(this.playerId, PLAYER_QUERY.queueLoop);
+			const loopMode = q?.loopMode ?? "off";
 			let next: Track | null = null;
-			let relatedTracks: Track[] = q ? q.relatedTracks : ((this.bus.querySync(this.playerId, PLAYER_QUERY.relatedTracks) as Track[] | null) ?? []);
+			let relatedTracks: Track[] = q?.relatedTracks ?? [];
 			let isFromQueueOrLoop = false;
 
 			if (loopMode === "track") {
@@ -122,15 +122,15 @@ export class PlaybackTrackEndController {
 					next = queueSnapshot[0];
 					isFromQueueOrLoop = true;
 				} else if (loopMode === "queue") {
-					const history = q ? q.previousTracks : ((this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks) as Track[] | null) ?? []);
+					const history = q?.previousTracks ?? [];
 					next = history[0] ?? endedSession.track;
 					isFromQueueOrLoop = true;
 				} else {
 					// Queue is empty -> generateRelated()
-					const previousTracks = q ? q.previousTracks : ((this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks) as Track[] | null) ?? []);
+					const previousTracks = q?.previousTracks ?? [];
 					const source = previousTracks.at(-1) ?? endedSession.track;
 					try {
-						relatedTracks = await this.bus.requestRpc<{ track?: Track | null }, Track[]>(
+						relatedTracks = await this.bus.dispatch<{ track?: Track | null }, Track[]>(
 							this.playerId,
 							CONTROLLER_RPC.playbackCreateRelatedTracks,
 							{
@@ -152,7 +152,7 @@ export class PlaybackTrackEndController {
 			if (!current.isActive() || this.lifecycleSignal.aborted) return;
 
 			// Emit willNext
-			this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
+			this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
 
 			// Emit willPlay
 			if (next) {
@@ -170,7 +170,7 @@ export class PlaybackTrackEndController {
 				if (queueNext) {
 					endedSession.markEnded();
 					try {
-						await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackStart, { track: queueNext, context, from });
+						await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackStart, { track: queueNext, context, from });
 						this.waitingForQueue = false;
 					} catch (error) {
 						this.waitingForQueue = true;
@@ -179,12 +179,12 @@ export class PlaybackTrackEndController {
 					return;
 				}
 			} else {
-				const autoPlay = Boolean(q ? q.autoPlay() : this.bus.querySync(this.playerId, PLAYER_QUERY.queueAutoPlay));
+				const autoPlay = Boolean(q?.autoPlay?.());
 				if (autoPlay && next) {
 					endedSession.markEnded();
-					this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
+					this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 					try {
-						await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
+						await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
 						this.waitingForQueue = false;
 					} catch (error) {
 						this.waitingForQueue = true;
@@ -222,7 +222,7 @@ export class PlaybackTrackEndController {
 			const context = this.createContext("PlaybackTrackEndController:queue-refill");
 			const next = await this.nextThroughBus(false, context);
 			if (!next || context.signal.aborted) return;
-			await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
+			await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
 			this.waitingForQueue = false;
 		} finally {
 			this.trackEndTransition = false;

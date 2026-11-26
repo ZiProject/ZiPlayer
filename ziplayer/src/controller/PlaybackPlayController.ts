@@ -60,9 +60,9 @@ export class PlaybackPlayController {
 	private async beforePlayHooks(
 		request: ExtensionPlayRequest,
 	): Promise<{ request: ExtensionPlayRequest; response: ExtensionPlayResponse }> {
-		if (this.bus.hasRpc(CONTROLLER_RPC.extensionBeforePlay)) {
+		if (this.bus.hasHandler(CONTROLLER_RPC.extensionBeforePlay)) {
 			try {
-				return await this.bus.requestRpc<
+				return await this.bus.dispatch<
 					ExtensionPlayRequest,
 					{ request: ExtensionPlayRequest; response: ExtensionPlayResponse }
 				>(this.playerId, CONTROLLER_RPC.extensionBeforePlay, request);
@@ -74,9 +74,9 @@ export class PlaybackPlayController {
 	}
 
 	private async afterPlayHooks(payload: ExtensionAfterPlayPayload): Promise<void> {
-		if (this.bus.hasRpc(CONTROLLER_RPC.extensionAfterPlay)) {
+		if (this.bus.hasHandler(CONTROLLER_RPC.extensionAfterPlay)) {
 			try {
-				await this.bus.requestRpc<ExtensionAfterPlayPayload, void>(this.playerId, CONTROLLER_RPC.extensionAfterPlay, payload);
+				await this.bus.dispatch<ExtensionAfterPlayPayload, void>(this.playerId, CONTROLLER_RPC.extensionAfterPlay, payload);
 			} catch (e) {
 				this.debug("[PlaybackPlayController] extensionAfterPlay error:", e);
 			}
@@ -110,7 +110,7 @@ export class PlaybackPlayController {
 					return { ok: true, track: session.track };
 				}
 				const queueState = readPlayerNamespace<{ tracks: Track[] }>(this.bus, this.playerId, "controller.queue.states");
-				const queueLength = queueState ? queueState.tracks.length : (this.bus.querySync(this.playerId, PLAYER_QUERY.queue) ?? []).length;
+				const queueLength = queueState?.tracks.length ?? 0;
 				if (queueLength === 0) return { ok: false, track: null };
 				await this.skipThroughBus(context);
 				return { ok: true, track: queryPlaybackSession(this.bus, this.playerId)?.track ?? null };
@@ -156,7 +156,7 @@ export class PlaybackPlayController {
 					tracksToAdd = hookTracks;
 					isPlaylist = hookResponse.isPlaylist ?? hookTracks.length > 1;
 				} else if (typeof effectiveRequest.query === "string") {
-					const result = await this.bus.requestRpc<
+					const result = await this.bus.dispatch<
 						{ query: string; requestedBy: TrackRequester; plugin?: string | string[] },
 						SearchResult
 					>(
@@ -185,7 +185,8 @@ export class PlaybackPlayController {
 				throw new Error("No tracks found");
 			}
 
-			const ttsInterruptEnabled = this.bus.querySync(this.playerId, PLAYER_QUERY.ttsInterrupt) ?? true;
+			const ttsState = readPlayerNamespace<{ interrupt?: boolean }>(this.bus, this.playerId, "controller.tts.states");
+			const ttsInterruptEnabled = ttsState?.interrupt ?? true;
 			const isTTS = (t: Track | undefined) => {
 				if (!t) return false;
 				try {
@@ -201,9 +202,9 @@ export class PlaybackPlayController {
 			};
 			const checkIsTTS = (t: Track | undefined): boolean => {
 				if (!t) return false;
-				if (this.bus.hasRpc(CONTROLLER_RPC.ttsIsTTS)) {
+				if (this.bus.hasHandler(CONTROLLER_RPC.ttsIsTTS)) {
 					return Boolean(
-						this.bus.requestRpcSync<{ track: Track }, boolean>(this.playerId, CONTROLLER_RPC.ttsIsTTS, {
+						this.bus.dispatchSync<{ track: Track }, boolean>(this.playerId, CONTROLLER_RPC.ttsIsTTS, {
 							track: t,
 						}),
 					);
@@ -234,8 +235,8 @@ export class PlaybackPlayController {
 			const isTTSTrack = !isPlaylist && tracksToAdd.length > 0 && ttsInterruptEnabled && checkIsTTS(tracksToAdd[0]);
 
 			if (isTTSTrack) {
-				if (this.bus.hasRpc(CONTROLLER_RPC.ttsPlay)) {
-					await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.ttsPlay, { track: tracksToAdd[0] }, { signal: context.signal });
+				if (this.bus.hasHandler(CONTROLLER_RPC.ttsPlay)) {
+					await this.bus.dispatch(this.playerId, CONTROLLER_RPC.ttsPlay, { track: tracksToAdd[0] }, { signal: context.signal });
 				} else {
 					await this.adapters?.playTTS?.(tracksToAdd[0]);
 				}
@@ -244,23 +245,23 @@ export class PlaybackPlayController {
 			}
 
 			if (isPlaylist) {
-				await this.bus.requestRpc(
+				await this.bus.dispatch(
 					this.playerId,
 					PLAYER_RPC.queueAddMultiple,
 					{ tracks: tracksToAdd },
 					{ signal: context.signal },
 				);
 			} else {
-				await this.bus.requestRpc(this.playerId, PLAYER_RPC.queueAdd, { track: tracksToAdd[0] }, { signal: context.signal });
+				await this.bus.dispatch(this.playerId, PLAYER_RPC.queueAdd, { track: tracksToAdd[0] }, { signal: context.signal });
 			}
 
 			const session = queryPlaybackSession(this.bus, this.playerId);
 			const isPlayingOrPaused = session?.status === "playing" || session?.status === "paused";
 
 			if (isPlayingOrPaused && !this.isWaitingForQueue()) {
-				if (this.bus.hasRpc(PLAYER_RPC.preloadNext)) {
+				if (this.bus.hasHandler(PLAYER_RPC.preloadNext)) {
 					void this.bus
-						.requestRpc(this.playerId, PLAYER_RPC.preloadNext, {}, { signal: context.signal })
+						.dispatch(this.playerId, PLAYER_RPC.preloadNext, {}, { signal: context.signal })
 						.catch((error: unknown) => this.debug("[PlaybackPlayController] Preload after queue add error:", error));
 				}
 				await reportPlayResult(true);

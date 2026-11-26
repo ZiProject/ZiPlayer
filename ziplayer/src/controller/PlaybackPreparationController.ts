@@ -56,19 +56,19 @@ export class PlaybackPreparationController {
 	/** Regenerates related tracks for the supplied track or the current track. */
 	public async createRelatedTracks(track?: Track | null): Promise<Track[]> {
 		const q = this.readQueueState();
-		const previous = q ? q.previousTracks : ((this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks) as Track[] | null) ?? []);
-		const source = track ?? previous.at(-1) ?? (q ? q.currentTrack : this.bus.querySync(this.playerId, PLAYER_QUERY.currentTrack));
+		const previous = q?.previousTracks ?? [];
+		const source = track ?? previous.at(-1) ?? q?.currentTrack ?? null;
 		if (!source) {
 			this.setQueueRelated([]);
 			return [];
 		}
 
-		if (!this.bus.hasRpc(PLAYER_RPC.pluginRelatedTracks)) {
+		if (!this.bus.hasHandler(PLAYER_RPC.pluginRelatedTracks)) {
 			this.setQueueRelated([]);
 			return [];
 		}
 
-		let related = await this.bus.requestRpc<{ track: Track; history?: Track[] }, Track[]>(
+		let related = await this.bus.dispatch<{ track: Track; history?: Track[] }, Track[]>(
 			this.playerId,
 			PLAYER_RPC.pluginRelatedTracks,
 			{
@@ -99,14 +99,13 @@ export class PlaybackPreparationController {
 			:	this.isCurrentSession(session, context);
 		if (context.signal.aborted || !stillValid()) return null;
 		const q = this.readQueueState();
-		const loopMode = q ? q.loopMode : this.bus.querySync(this.playerId, PLAYER_QUERY.queueLoop);
-		if (loopMode === "track") {
-			this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
+		if (q?.loopMode === "track") {
+			this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 			return null;
 		}
 
-		const queueNext = ((q ? q.nextTrack : this.bus.querySync(this.playerId, PLAYER_QUERY.queueNextTrack)) as Track | null) ?? null;
-		let related = ((q ? q.relatedTracks : this.bus.querySync(this.playerId, PLAYER_QUERY.relatedTracks)) as Track[] | null) ?? [];
+		const queueNext = (q?.nextTrack as Track | null) ?? null;
+		let related = (q?.relatedTracks as Track[] | null) ?? [];
 		if (!related.length && !this.queueSnapshot().length) {
 			try {
 				related = await this.createRelatedTracks(session.track);
@@ -116,7 +115,7 @@ export class PlaybackPreparationController {
 			}
 		}
 		if (!related.length) {
-			this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: queueNext });
+			this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: queueNext });
 			if (queueNext) {
 				this.bus.event(this.playerId, {
 					type: BUS_EVENT.willPlay,
@@ -131,14 +130,14 @@ export class PlaybackPreparationController {
 		const pool = related.slice(0, Math.min(5, related.length));
 		const next = queueNext ?? pool[Math.floor(Math.random() * pool.length)];
 		if (!next || !stillValid()) return null;
-		this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
+		this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
 		this.bus.event(this.playerId, {
 			type: BUS_EVENT.willPlay,
 			track: next,
 			upcomingTracks: this.queueSnapshot(),
 			relatedTracks: related,
 		});
-		const autoPlayEnabled = Boolean(q ? q.autoPlay() : this.bus.querySync(this.playerId, PLAYER_QUERY.queueAutoPlay));
+		const autoPlayEnabled = Boolean(q?.autoPlay?.());
 		if ((queueNext || autoPlayEnabled) && !allowEnded) {
 			await this.requestPreload(next, context);
 		}
@@ -148,13 +147,12 @@ export class PlaybackPreparationController {
 
 	private async prepareRelated(session: PlaybackSession, context: PlayerMessageContext): Promise<void> {
 		const q = this.readQueueState();
-		const previousTracks =
-			((q ? q.previousTracks : this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks)) as Track[] | null) ?? [];
+		const previousTracks = (q?.previousTracks as Track[] | null) ?? [];
 		const source = previousTracks.at(-1) ?? session.track;
 		if (!source || context.signal.aborted || !this.isCurrentSession(session, context)) return;
-		if (!this.bus.hasRpc(PLAYER_RPC.pluginRelatedTracks)) return;
+		if (!this.bus.hasHandler(PLAYER_RPC.pluginRelatedTracks)) return;
 		try {
-			let related = await this.bus.requestRpc<{ track: Track; history?: Track[] }, Track[]>(
+			let related = await this.bus.dispatch<{ track: Track; history?: Track[] }, Track[]>(
 				this.playerId,
 				PLAYER_RPC.pluginRelatedTracks,
 				{ track: source, history: previousTracks },

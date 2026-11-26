@@ -9,8 +9,6 @@ import type {
 	BusPoolResult,
 	BusPoolStatus,
 	BusRequestErrorReason,
-	BusRpcContext,
-	BusRpcOptions,
 	PlayerAction,
 	PlayerActionExecutionContext,
 	PlayerEvent,
@@ -18,9 +16,6 @@ import type {
 	PlayerEventType,
 	PlayerInput,
 	PlayerOutput,
-	PlayerQuery,
-	PlayerQueryHandler,
-	PlayerQueryMap,
 	PlayerRequestId,
 	PlayerRequestInputType,
 	PlayerRequestOptions,
@@ -97,8 +92,6 @@ export class BusRequestError extends Error {
 	}
 }
 
-type RpcHandler<TRequest, TResponse> = (request: TRequest, context: BusRpcContext) => TResponse | Promise<TResponse>;
-
 export interface BusDispatchOptions {
 	timeoutMs?: number;
 	ackTimeoutMs?: number;
@@ -119,7 +112,7 @@ export interface BusHandleContext {
  * Bus is an EventEmitter-based request/response pool shared by every player and controller.
  *
  * Flow:
- *   1. Caller (e.g. Player) drops a request into the pool (`bus.emit(BUS_CHANNEL.request, ...)` via `dispatch()`/`request()`/`requestRpc()`)
+ *   1. Caller (e.g. Player) drops a request into the pool (`bus.emit(BUS_CHANNEL.request, ...)` via `dispatch()`/`request()`)
  *      and waits on `bus.on(...)` for `ack`, `result`, `error`, or `rejected`.
  *   2. Controllers listen on `bus.on(BUS_CHANNEL.request, ...)`, ignore commands they do not handle,
  *      emit `bus.ack(...)` ("đã nhận và đang xử lý") for commands they own, execute, and emit
@@ -130,9 +123,8 @@ export interface BusHandleContext {
 export class Bus extends EventEmitter {
 	private readonly outputListeners = new Map<PlayerOutput["type"], Set<(event: PlayerOutput) => void>>();
 	private readonly eventListeners = new Map<PlayerEventType, Map<string, Set<(event: PlayerEvent) => void>>>();
-	private readonly registeredRpcTypes = new Map<string, Set<() => void>>();
+	private readonly registeredHandlers = new Map<string, Set<() => void>>();
 	private readonly registeredInputTypes = new Map<string, Set<() => void>>();
-	private readonly registeredQueryTypes = new Map<string, Set<() => void>>();
 	private readonly pendingRequests = new Set<() => void>();
 	private readonly inFlightRequests = new Map<string, { type: string; acked: boolean; settled: boolean; controller?: string }>();
 	private readonly playerIdAliases = new Map<string, string>();
@@ -246,6 +238,10 @@ export class Bus extends EventEmitter {
 		this.emit(BUS_CHANNEL.error, event);
 	}
 
+	public hasHandler(type: string): boolean {
+		return (this.registeredHandlers.get(type)?.size ?? 0) > 0;
+	}
+
 	/**
 	 * Registers a controller listener on `BUS_CHANNEL.request`.
 	 * The listener ignores requests that do not match `matcher`; when matched, it
@@ -256,8 +252,21 @@ export class Bus extends EventEmitter {
 		controllerName: string,
 		matcher: string | readonly string[] | ((request: BusPoolRequest<TPayload>) => boolean),
 		handler: (payload: TPayload, context: BusHandleContext) => TResult | Promise<TResult>,
-		options: { kind?: BusPoolRequest["kind"] } = {},
+		options: { kind?: BusPoolRequest["kind"]; replace?: boolean } = {},
 	): () => void {
+		if (this.disposed) return () => undefined;
+		const types =
+			typeof matcher === "string" ? [matcher]
+			: Array.isArray(matcher) ? [...matcher]
+			: [];
+		if (typeof matcher === "string" && options.replace !== false) {
+			const existing = this.registeredHandlers.get(matcher);
+			if (existing) {
+				for (const unsub of [...existing]) unsub();
+				existing.clear();
+			}
+		}
+
 		const matchFn =
 			typeof matcher === "function" ? matcher
 			: Array.isArray(matcher) ? (req: BusPoolRequest) => matcher.includes(req.type)
@@ -292,9 +301,19 @@ export class Bus extends EventEmitter {
 		};
 
 		this.on(BUS_CHANNEL.request, onRequest);
-		return () => {
+		const cleanup = () => {
 			this.off(BUS_CHANNEL.request, onRequest);
+			for (const t of types) this.registeredHandlers.get(t)?.delete(cleanup);
 		};
+		for (const t of types) {
+			let set = this.registeredHandlers.get(t);
+			if (!set) {
+				set = new Set();
+				this.registeredHandlers.set(t, set);
+			}
+			set.add(cleanup);
+		}
+		return cleanup;
 	}
 
 	/**
@@ -302,7 +321,31 @@ export class Bus extends EventEmitter {
 	 * for ACK + result/error, rejecting automatically if no controller acknowledges
 	 * within `ackTimeoutMs` or if `timeoutMs` expires.
 	 */
+	public dispatch<K extends keyof PlayerRpcMap>(
+		playerId: string,
+		type: K,
+		payload: PlayerRpcMap[K]["request"],
+		options?: BusDispatchOptions & { requestId?: PlayerRequestId },
+	): Promise<PlayerRpcMap[K]["response"]>;
 	public dispatch<TPayload = unknown, TResult = unknown>(
+		playerId: string,
+		type: string,
+		payload: TPayload,
+		options?: BusDispatchOptions & { requestId?: PlayerRequestId },
+	): Promise<TResult>;
+	public dispatch<TPayload = unknown, TResult = unknown>(
+		playerId: string,
+		type: string,
+		payload: TPayload,
+		options: BusDispatchOptions & { requestId?: PlayerRequestId } = {},
+	): Promise<TResult> {
+		if (this.latencyTrace?.enabled && (options.kind ?? "rpc") === "rpc") {
+			return this.latencyTrace.measureAsync("rpc", type, () => this.runDispatch<TPayload, TResult>(playerId, type, payload, options));
+		}
+		return this.runDispatch<TPayload, TResult>(playerId, type, payload, options);
+	}
+
+	private runDispatch<TPayload = unknown, TResult = unknown>(
 		playerId: string,
 		type: string,
 		payload: TPayload,
@@ -564,7 +607,31 @@ export class Bus extends EventEmitter {
 	 * synchronously and reads the synchronous `bus:ack` / `bus:result` / `bus:error`
 	 * emitted back onto the pool during the same `emit()` pass.
 	 */
+	public dispatchSync<K extends keyof PlayerRpcMap>(
+		playerId: string,
+		type: K,
+		payload: PlayerRpcMap[K]["request"],
+		options?: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean },
+	): PlayerRpcMap[K]["response"];
 	public dispatchSync<TPayload = unknown, TResult = unknown>(
+		playerId: string,
+		type: string,
+		payload: TPayload,
+		options?: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean },
+	): TResult;
+	public dispatchSync<TPayload = unknown, TResult = unknown>(
+		playerId: string,
+		type: string,
+		payload: TPayload,
+		options: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean } = {},
+	): TResult {
+		if (this.latencyTrace?.enabled && (options.kind ?? "rpc") === "rpc") {
+			return this.latencyTrace.measure("rpc", type, () => this.runDispatchSync<TPayload, TResult>(playerId, type, payload, options));
+		}
+		return this.runDispatchSync<TPayload, TResult>(playerId, type, payload, options);
+	}
+
+	private runDispatchSync<TPayload = unknown, TResult = unknown>(
 		playerId: string,
 		type: string,
 		payload: TPayload,
@@ -763,105 +830,6 @@ export class Bus extends EventEmitter {
 	}
 
 	// ---------------------------------------------------------------------
-	// RPC: routed through the EventEmitter pool (`bus.on(BUS_CHANNEL.request)`)
-	// ---------------------------------------------------------------------
-	public requestRpc<K extends keyof PlayerRpcMap>(
-		playerId: string,
-		type: K,
-		request: PlayerRpcMap[K]["request"],
-		options?: BusRpcOptions,
-	): Promise<PlayerRpcMap[K]["response"]>;
-	public requestRpc<TRequest, TResponse>(
-		playerId: string,
-		type: string,
-		request: TRequest,
-		options?: BusRpcOptions,
-	): Promise<TResponse>;
-	public requestRpc<TRequest, TResponse>(
-		playerId: string,
-		type: string,
-		request: TRequest,
-		options: BusRpcOptions = {},
-	): Promise<TResponse> {
-		const run = () =>
-			this.dispatch<TRequest, TResponse>(playerId, type, request, {
-				timeoutMs: options.timeoutMs,
-				ackTimeoutMs: options.ackTimeoutMs,
-				signal: options.signal,
-				kind: "rpc",
-			});
-		if (this.latencyTrace?.enabled) return this.latencyTrace.measureAsync("rpc", type, run);
-		return run();
-	}
-
-	/** Invoke a synchronous RPC through the pool without holding direct controller references. */
-	public requestRpcSync<K extends keyof PlayerRpcMap>(
-		playerId: string,
-		type: K,
-		request: PlayerRpcMap[K]["request"],
-	): PlayerRpcMap[K]["response"];
-	public requestRpcSync<TRequest, TResponse>(playerId: string, type: string, request: TRequest): TResponse;
-	public requestRpcSync<TRequest, TResponse>(playerId: string, type: string, request: TRequest): TResponse {
-		const operation = () => this.dispatchSync<TRequest, TResponse>(playerId, type, request, { kind: "rpc" });
-		if (this.latencyTrace?.enabled) return this.latencyTrace.measure("rpc", type, operation);
-		return operation();
-	}
-
-	public hasRpc(type: string): boolean {
-		return (this.registeredRpcTypes.get(type)?.size ?? 0) > 0;
-	}
-
-	/** Registers a controller RPC listener on the Bus pool. Replacing an existing type removes the prior listener for that type. */
-	public registerRpc<TRequest, TResponse>(
-		type: string,
-		handler: RpcHandler<TRequest, TResponse>,
-		controllerName = `rpc:${type}`,
-	): () => void {
-		if (this.disposed) return () => undefined;
-		const existing = this.registeredRpcTypes.get(type);
-		if (existing) {
-			for (const unsub of [...existing]) unsub();
-			existing.clear();
-		}
-		const onRequest = (envelope: BusPoolRequest<TRequest>) => {
-			if (this.disposed || envelope.type !== type) return;
-			if (envelope.kind && envelope.kind !== "rpc") return;
-			this.ack(envelope, controllerName);
-			const context: BusRpcContext = {
-				playerId: envelope.playerId,
-				requestId: envelope.requestId,
-				signal: envelope.signal,
-				timestamp: envelope.timestamp,
-			};
-			try {
-				const value = handler(envelope.payload, context);
-				if (value && typeof (value as Promise<TResponse>).then === "function") {
-					(value as Promise<TResponse>).then(
-						(res) => this.replyResult(envelope, res, controllerName),
-						(err) => this.replyError(envelope, err, controllerName),
-					);
-				} else {
-					this.replyResult(envelope, value, controllerName);
-				}
-			} catch (err) {
-				this.replyError(envelope, err, controllerName);
-			}
-		};
-		this.on(BUS_CHANNEL.request, onRequest);
-		const cleanup = () => {
-			this.off(BUS_CHANNEL.request, onRequest);
-			this.registeredRpcTypes.get(type)?.delete(cleanup);
-		};
-		let set = this.registeredRpcTypes.get(type);
-		if (!set) {
-			set = new Set();
-			this.registeredRpcTypes.set(type, set);
-		}
-		set.add(cleanup);
-		return cleanup;
-	}
-
-	// ---------------------------------------------------------------------
 	// Actions: broadcast onto the pool; every listening controller that
 	// handles the action acks and completes back onto the Bus.
 	// ---------------------------------------------------------------------
@@ -1009,73 +977,6 @@ export class Bus extends EventEmitter {
 		return this.addScopedListener(this.eventListeners, type, this.resolvePlayerId(playerId), listener as any);
 	}
 
-	// ---------------------------------------------------------------------
-	// Queries: routed through the pool (`bus.on(BUS_CHANNEL.request)`)
-	// ---------------------------------------------------------------------
-	/** Registered once by a shared (singleton) controller, never per player. */
-	public registerQuery<K extends PlayerQuery>(
-		query: K,
-		handler: PlayerQueryHandler<K>,
-		controllerName = `query:${query}`,
-	): () => void {
-		if (this.disposed) return () => undefined;
-		const onRequest = (envelope: BusPoolRequest<{ playerId: string }>) => {
-			if (this.disposed || envelope.kind !== "query" || envelope.type !== query) return;
-			const inflight = this.inFlightRequests.get(envelope.requestId);
-			if (inflight?.acked) return;
-			this.ack(envelope, controllerName);
-			try {
-				const value = handler(envelope.playerId);
-				if (value && typeof (value as Promise<PlayerQueryMap[K]>).then === "function") {
-					(value as Promise<PlayerQueryMap[K]>).then(
-						(res) => this.replyResult(envelope, res, controllerName),
-						(err) => this.replyError(envelope, err, controllerName),
-					);
-				} else {
-					this.replyResult(envelope, value, controllerName);
-				}
-			} catch (err) {
-				this.replyError(envelope, err, controllerName);
-			}
-		};
-		this.on(BUS_CHANNEL.request, onRequest);
-		const cleanup = () => {
-			this.off(BUS_CHANNEL.request, onRequest);
-			this.registeredQueryTypes.get(query)?.delete(cleanup);
-		};
-		let set = this.registeredQueryTypes.get(query);
-		if (!set) {
-			set = new Set();
-			this.registeredQueryTypes.set(query, set);
-		}
-		set.add(cleanup);
-		return cleanup;
-	}
-
-	public query<K extends PlayerQuery>(playerId: string, query: K): Promise<PlayerQueryMap[K]> {
-		if (this.disposed) return Promise.resolve(undefined as any);
-		const operation = () =>
-			this.dispatch<{ playerId: string }, PlayerQueryMap[K]>(playerId, query, { playerId }, { kind: "query" }).catch((err) => {
-				if (err instanceof BusRequestError && err.reason === "unhandled") return undefined as any;
-				throw err;
-			});
-		if (this.latencyTrace?.enabled) return this.latencyTrace.measureAsync("query", query, operation);
-		return operation();
-	}
-
-	public querySync<K extends PlayerQuery>(playerId: string, query: K): PlayerQueryMap[K] {
-		if (this.disposed) return undefined as any;
-		const operation = () =>
-			this.dispatchSync<{ playerId: string }, PlayerQueryMap[K]>(
-				playerId,
-				query,
-				{ playerId },
-				{ kind: "query", allowUnhandled: true },
-			);
-		if (this.latencyTrace?.enabled) return this.latencyTrace.measure("query", query, operation);
-		return operation();
-	}
-
 	/** Drop a player's event subscriptions. Shared, global controller registrations
 	 * are untouched — controllers detach through GlobalControllerRegistry first. */
 	public disposePlayer(playerId: string): void {
@@ -1093,12 +994,10 @@ export class Bus extends EventEmitter {
 		this.outputListeners.clear();
 		this.eventListeners.clear();
 		this.playerIdAliases.clear();
-		for (const set of this.registeredRpcTypes.values()) set.clear();
-		this.registeredRpcTypes.clear();
+		for (const set of this.registeredHandlers.values()) set.clear();
+		this.registeredHandlers.clear();
 		for (const set of this.registeredInputTypes.values()) set.clear();
 		this.registeredInputTypes.clear();
-		for (const set of this.registeredQueryTypes.values()) set.clear();
-		this.registeredQueryTypes.clear();
 		this.removeAllListeners();
 	}
 	public dispose(): void {

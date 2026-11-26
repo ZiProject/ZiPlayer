@@ -62,19 +62,21 @@ test("Bus supervises requests and rejects when no controller acknowledges within
 	bus.dispose();
 });
 
-test("Player getters read from PlayerDataRegistry without querySync and player.queue/filter are Bus facades", async (t) => {
+test("Player getters read from PlayerDataRegistry and Bus removes legacy query/rpc methods", async (t) => {
 	const mgr = new PlayerManager({ autoCleanup: false });
 	t.after(() => mgr.destroy());
 
 	const player = await mgr.create("guild-facade");
-	let querySyncCalls = 0;
-	const origQuerySync = player.bus.querySync.bind(player.bus);
-	player.bus.querySync = (...args) => {
-		querySyncCalls += 1;
-		return origQuerySync(...args);
-	};
 
-	// Reading getters must not touch querySync
+	// Legacy query/rpc methods are removed from Bus
+	assert.equal(player.bus.querySync, undefined);
+	assert.equal(player.bus.query, undefined);
+	assert.equal(player.bus.registerQuery, undefined);
+	assert.equal(player.bus.requestRpc, undefined);
+	assert.equal(player.bus.requestRpcSync, undefined);
+	assert.equal(player.bus.registerRpc, undefined);
+
+	// Reading getters works directly from PlayerDataRegistry
 	void player.currentTrack;
 	void player.volume;
 	void player.isPlaying;
@@ -88,13 +90,12 @@ test("Player getters read from PlayerDataRegistry without querySync and player.q
 	void player.extensionNames;
 	void player.getTime();
 	void player.getProgressBar();
-	assert.equal(querySyncCalls, 0, "Player getters must read from PlayerDataRegistry without calling querySync");
 
 	// player.queue and player.filter read directly from PlayerDataRegistry
 	assert.equal(player.queue, mgr.controllers.queue.states.get("guild-facade"));
 	assert.equal(player.filter, mgr.controllers.filter.engines.get("guild-facade"));
 
-	// Player.setVolume / Player.play / Player.search dispatch through Bus
+	// Player.setVolume dispatches through Bus
 	const busTypes = [];
 	player.bus.on(BUS_CHANNEL.request, (req) => busTypes.push(req.type));
 	player.setVolume(55);

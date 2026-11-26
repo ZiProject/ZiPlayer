@@ -31,48 +31,47 @@ export class StreamController {
 			this.abortCurrent(context.playerId, state);
 			void this.remoteStop(state);
 		});
-		bus.registerRpc<{ track?: Track; stream: StreamInfo }, boolean>(
+		bus.handle<{ track?: Track; stream: StreamInfo }, boolean>("StreamController",
 			CONTROLLER_RPC.playbackRemote,
 			async ({ track, stream }, ctx) => {
 				const state = this.states.get(ctx.playerId);
 				if (!state) return false;
 				const ok = await this.handleRemote(ctx.playerId, state, stream);
 				if (ok && track) {
-					bus.requestRpcSync(ctx.playerId, PLAYER_RPC.queueSetCurrent, { track });
+					bus.dispatchSync(ctx.playerId, PLAYER_RPC.queueSetCurrent, { track });
 					bus.event(ctx.playerId, { type: BUS_EVENT.trackStarted, session: null as any, track });
 				}
 				return ok;
 			},
 		);
-		bus.registerRpc<{ stream: StreamInfo }, boolean>(CONTROLLER_RPC.playbackRemoteAttach, ({ stream }, ctx) => {
+		bus.handle<{ stream: StreamInfo }, boolean>("StreamController", CONTROLLER_RPC.playbackRemoteAttach, ({ stream }, ctx) => {
 			const state = this.states.get(ctx.playerId);
 			return state ? this.handleRemote(ctx.playerId, state, stream) : false;
 		});
-		bus.registerRpc<void, boolean>(CONTROLLER_RPC.playbackRemotePause, (_req, ctx) =>
+		bus.handle<void, boolean>("StreamController", CONTROLLER_RPC.playbackRemotePause, (_req, ctx) =>
 			this.remotePause(this.states.get(ctx.playerId)),
 		);
-		bus.registerRpc<void, boolean>(CONTROLLER_RPC.playbackRemoteResume, (_req, ctx) =>
+		bus.handle<void, boolean>("StreamController", CONTROLLER_RPC.playbackRemoteResume, (_req, ctx) =>
 			this.remoteResume(this.states.get(ctx.playerId)),
 		);
-		bus.registerRpc<void, boolean>(CONTROLLER_RPC.playbackRemoteStop, (_req, ctx) =>
+		bus.handle<void, boolean>("StreamController", CONTROLLER_RPC.playbackRemoteStop, (_req, ctx) =>
 			this.remoteStop(this.states.get(ctx.playerId)),
 		);
-		bus.registerRpc<{ position: number }, boolean>(CONTROLLER_RPC.playbackRemoteSeek, ({ position }, ctx) =>
+		bus.handle<{ position: number }, boolean>("StreamController", CONTROLLER_RPC.playbackRemoteSeek, ({ position }, ctx) =>
 			this.remoteSeek(this.states.get(ctx.playerId), position),
 		);
-		bus.registerRpc<{ volume: number }, boolean>(CONTROLLER_RPC.playbackRemoteSetVolume, ({ volume }, ctx) =>
+		bus.handle<{ volume: number }, boolean>("StreamController", CONTROLLER_RPC.playbackRemoteSetVolume, ({ volume }, ctx) =>
 			this.remoteSetVolume(this.states.get(ctx.playerId), volume),
 		);
-		bus.registerRpc<void, void>(PLAYER_RPC.playbackExitRemote, (_req, ctx) => {
+		bus.handle<void, void>("StreamController", PLAYER_RPC.playbackExitRemote, (_req, ctx) => {
 			const state = this.states.get(ctx.playerId);
 			if (state) this.exitRemote(ctx.playerId, state);
 		});
-		bus.registerQuery(PLAYER_QUERY.remotePaused, (playerId) => this.states.get(playerId)?.remotePaused ?? false);
-		bus.registerRpc<void, void>(CONTROLLER_RPC.playbackDestroyCurrentStream, (_req, ctx) => {
+		bus.handle<void, void>("StreamController", CONTROLLER_RPC.playbackDestroyCurrentStream, (_req, ctx) => {
 			const state = this.states.get(ctx.playerId);
 			if (state) this.abortCurrent(ctx.playerId, state);
 		});
-		bus.registerRpc<{ streamInfo: StreamInfo; session: PlaybackSession }, ActiveStream>(
+		bus.handle<{ streamInfo: StreamInfo; session: PlaybackSession }, ActiveStream>("StreamController",
 			STREAM_RPC_REPLACE,
 			({ streamInfo, session }, ctx) => {
 				const state = this.states.get(ctx.playerId);
@@ -80,11 +79,8 @@ export class StreamController {
 				return this.replace(ctx.playerId, state, streamInfo, session);
 			},
 		);
-		bus.registerQuery(PLAYER_QUERY.streamStats, (playerId) => this.states.get(playerId)?.streamManager?.getStats() ?? null);
-		bus.registerQuery(PLAYER_QUERY.streamState, (playerId) => this.stateSnapshot(this.states.get(playerId)));
-		bus.registerQuery(PLAYER_QUERY.streamCurrent, (playerId) => this.states.get(playerId)?.active ?? null);
-		bus.registerRpc(PLAYER_RPC.streamState, (_req, ctx) => this.stateSnapshot(this.states.get(ctx.playerId)));
-		bus.registerRpc(PLAYER_RPC.streamCurrent, (_req, ctx) => this.states.get(ctx.playerId)?.active ?? null);
+		bus.handle("StreamController", PLAYER_RPC.streamState, (_req, ctx) => this.stateSnapshot(this.states.get(ctx.playerId)));
+		bus.handle("StreamController", PLAYER_RPC.streamCurrent, (_req, ctx) => this.states.get(ctx.playerId)?.active ?? null);
 	}
 
 	attach(playerId: string, streamManager?: StreamManager): void {
@@ -96,7 +92,7 @@ export class StreamController {
 				this.bus.event(playerId, {
 					type: BUS_EVENT.streamError,
 					error,
-					track: q !== undefined ? q.currentTrack : (this.bus.querySync(playerId, PLAYER_QUERY.currentTrack) as Track | null),
+					track: q?.currentTrack ?? null,
 				});
 			};
 			streamManager.on("streamError", onStreamError);
@@ -163,8 +159,8 @@ export class StreamController {
 		}
 		state.remoteHandle = nextHandle;
 		state.remotePaused = false;
-		if (this.bus.hasRpc(CONTROLLER_RPC.playbackModeSet)) {
-			this.bus.requestRpcSync(playerId, CONTROLLER_RPC.playbackModeSet, { mode: PlaybackMode.REMOTE });
+		if (this.bus.hasHandler(CONTROLLER_RPC.playbackModeSet)) {
+			this.bus.dispatchSync(playerId, CONTROLLER_RPC.playbackModeSet, { mode: PlaybackMode.REMOTE });
 		}
 		if (stream?.handle?.play) await stream.handle.play();
 		return true;
@@ -175,8 +171,8 @@ export class StreamController {
 		if (!handle && !state.remotePaused) return;
 		state.remoteHandle = null;
 		state.remotePaused = false;
-		if (this.bus.hasRpc(CONTROLLER_RPC.playbackModeSet)) {
-			this.bus.requestRpcSync(playerId, CONTROLLER_RPC.playbackModeSet, { mode: PlaybackMode.NATIVE });
+		if (this.bus.hasHandler(CONTROLLER_RPC.playbackModeSet)) {
+			this.bus.dispatchSync(playerId, CONTROLLER_RPC.playbackModeSet, { mode: PlaybackMode.NATIVE });
 		}
 		if (handle?.destroy) void handle.destroy().catch(() => {});
 	}

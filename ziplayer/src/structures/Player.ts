@@ -295,7 +295,7 @@ export class Player extends EventEmitter {
 		return this.readRegistry<{ volume: number }>("controller.volume.states")?.volume ?? 100;
 	}
 	public set volume(value: number) {
-		this.bus.requestRpcSync<{ value: number }, number>(this.playerId, PLAYER_RPC.volumeSet, { value });
+		this.bus.dispatchSync<{ value: number }, number>(this.playerId, PLAYER_RPC.volumeSet, { value });
 	}
 	public get previousTrack(): Track | null {
 		return this.readRegistry<{ history: Track[] }>("controller.queue.states")?.history.at(-1) ?? null;
@@ -324,7 +324,7 @@ export class Player extends EventEmitter {
 			typeof optionsOrRequestedBy === "string" ? { requestedBy: optionsOrRequestedBy }
 			: isSearchOptions(optionsOrRequestedBy) ? optionsOrRequestedBy
 			: { requestedBy: optionsOrRequestedBy };
-		return this.bus.requestRpc(
+		return this.bus.dispatch(
 			this.playerId,
 			PLAYER_RPC.search,
 			{ query, requestedBy: options.requestedBy, plugin: options.plugin },
@@ -332,19 +332,19 @@ export class Player extends EventEmitter {
 		);
 	}
 	public getCachedSearchResult(query: string): Promise<SearchResult | null> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.searchCacheGet, { query });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.searchCacheGet, { query });
 	}
 	public cacheSearchResult(query: string, result: SearchResult): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.searchCacheSet, { query, result });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.searchCacheSet, { query, result });
 	}
 	public clearExpiredSearchCache(): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.searchCachePurge, {});
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.searchCachePurge, {});
 	}
 	public debugSearchQuery(query: string): Promise<SearchDebugResult> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.searchDebug, { query });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.searchDebug, { query });
 	}
 	public createRelatedTracks(track?: Track | null): Promise<Track[]> {
-		return this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackCreateRelatedTracks, { track });
+		return this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackCreateRelatedTracks, { track });
 	}
 	public connect(
 		channel: VoiceChannel,
@@ -374,7 +374,7 @@ export class Player extends EventEmitter {
 			const conn = target as WebAudioConnection;
 			const id = options?.id ?? conn.sessionId;
 			const name = options?.name ?? `WebAudio (${conn.sessionId})`;
-			this.bus.requestRpcSync(this.playerId, PLAYER_RPC.connectionWebAudioRegister, { id, name, connection: conn });
+			this.bus.dispatchSync(this.playerId, PLAYER_RPC.connectionWebAudioRegister, { id, name, connection: conn });
 			return {
 				id,
 				name,
@@ -400,10 +400,10 @@ export class Player extends EventEmitter {
 		return reply.connection;
 	}
 	public async disconnectWebAudio(id: string): Promise<boolean> {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.connectionWebAudioDisconnect, { id });
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.connectionWebAudioDisconnect, { id });
 	}
 	public getWebAudioSubscribers() {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.connectionWebAudioList, undefined);
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.connectionWebAudioList, undefined);
 	}
 	/**
 	 * Disconnects the voice connection. With `{ silent: true }` the local connection is destroyed
@@ -499,8 +499,8 @@ export class Player extends EventEmitter {
 					const track = normalizeTrackMetadata(resource, resource.metadata, reqBy);
 					resource.metadata = track;
 
-					if (this.bus.hasRpc(CONTROLLER_RPC.playbackStartResource)) {
-						const started = await this.bus.requestRpc<{ resource: AudioResource; track: Track }, boolean>(
+					if (this.bus.hasHandler(CONTROLLER_RPC.playbackStartResource)) {
+						const started = await this.bus.dispatch<{ resource: AudioResource; track: Track }, boolean>(
 							this.playerId,
 							CONTROLLER_RPC.playbackStartResource,
 							{ resource, track },
@@ -508,10 +508,10 @@ export class Player extends EventEmitter {
 						);
 						if (generation !== this.playGeneration || combinedSignal.aborted || !started) return false;
 					} else {
-						if (this.bus.hasRpc(PLAYER_RPC.queueSetCurrent)) {
-							this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueSetCurrent, { track });
+						if (this.bus.hasHandler(PLAYER_RPC.queueSetCurrent)) {
+							this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueSetCurrent, { track });
 						}
-						await this.bus.requestRpc(
+						await this.bus.dispatch(
 							this.playerId,
 							CONTROLLER_RPC.playbackPlay,
 							{ resource, to: track },
@@ -530,7 +530,7 @@ export class Player extends EventEmitter {
 					return playResult;
 				}
 
-				const rpcResult = await this.bus.requestRpc<
+				const rpcResult = await this.bus.dispatch<
 					{ query: string | Track | SearchResult | null; requestedBy?: TrackRequester; plugin?: string | string[] },
 					{ ok: boolean; track: Track | null } | boolean
 				>(this.playerId, PLAYER_RPC.play, { query, requestedBy: reqBy, plugin: options.plugin }, { signal: combinedSignal });
@@ -673,40 +673,40 @@ export class Player extends EventEmitter {
 		return this.readRegistry<{ willNext: Track | null }>("controller.queue.states")?.willNext ?? null;
 	}
 	public preloadNextTrack(): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.preloadNext, undefined);
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.preloadNext, undefined);
 	}
 	public safeCancelPreload(): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.preloadCancelSafe, undefined);
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.preloadCancelSafe, undefined);
 	}
 	public preloadNext(): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.preloadNext, undefined);
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.preloadNext, undefined);
 	}
 	public cancelPreload(): void {
-		this.bus.requestRpcSync<void, void>(this.playerId, PLAYER_RPC.preloadCancel, undefined);
+		this.bus.dispatchSync<void, void>(this.playerId, PLAYER_RPC.preloadCancel, undefined);
 	}
 	public clearSlot(): void {
-		this.bus.requestRpcSync<void, void>(this.playerId, PLAYER_RPC.preloadClear, undefined);
+		this.bus.dispatchSync<void, void>(this.playerId, PLAYER_RPC.preloadClear, undefined);
 	}
 	public async fadeResourceVolume(resource: AudioResource, from: number, to: number, durationMs: number): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.transitionFade, { resource, from, to, durationMs });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.transitionFade, { resource, from, to, durationMs });
 	}
 	public async applyCrossfadeIn(resource: AudioResource, track: Track): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.transitionFadeIn, { resource, track });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.transitionFadeIn, { resource, track });
 	}
 	public async applyCrossfadeOutCurrent(): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.transitionFadeOutCurrent, undefined);
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.transitionFadeOutCurrent, undefined);
 	}
 	public async crossfadeSkipAndStop(): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.transitionSkipAndStop, undefined);
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.transitionSkipAndStop, undefined);
 	}
 	public getTrackMetadataValue(track: Track, key: string): any {
 		return track?.metadata?.[key];
 	}
 	public resolveSmartTransitionDuration(track: Track): number {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.transitionDuration, { from: this.currentTrack, to: track });
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.transitionDuration, { from: this.currentTrack, to: track });
 	}
 	public async maybeAlignToBeatBoundary(track?: Track): Promise<void> {
-		const wait = this.bus.requestRpcSync<{ track: Track | null; positionMs: number }, number>(
+		const wait = this.bus.dispatchSync<{ track: Track | null; positionMs: number }, number>(
 			this.playerId,
 			PLAYER_RPC.transitionBeatWait,
 			{ track: track ?? this.currentTrack, positionMs: this.getTime().current },
@@ -714,29 +714,29 @@ export class Player extends EventEmitter {
 		if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait));
 	}
 	public getTrackTargetVolume(track: Track): number {
-		return this.bus.requestRpcSync<{ track: Track | null }, number>(this.playerId, PLAYER_RPC.transitionTargetVolume, { track });
+		return this.bus.dispatchSync<{ track: Track | null }, number>(this.playerId, PLAYER_RPC.transitionTargetVolume, { track });
 	}
 	public attemptTrackRecovery(track: Track, session?: PlaybackSession): Promise<TrackLoadResult> {
 		if (!session) return Promise.reject(new Error("attemptTrackRecovery requires an active PlaybackSession"));
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackRecover, { track, session });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.playbackRecover, { track, session });
 	}
 	public promotePreloadToCurrent(track: Track): AudioResource | null {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.playbackPromotePreload, { track });
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.playbackPromotePreload, { track });
 	}
 	public createResource(stream: Stream.Readable, track: Track): AudioResource {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.resourceCreate, { stream, track });
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.resourceCreate, { stream, track });
 	}
 	public mergeTrackPreserveRef(target: Track, source: Track): Track {
 		Object.assign(target, source);
 		return target;
 	}
 	public async applyTrackMiddleware(track: Track): Promise<Track> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.trackMiddleware, { track });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.trackMiddleware, { track });
 	}
 	public async getStream(track: Track): Promise<StreamInfo | TrackLoadResult | null> {
 		const session = this.readRegistry<{ activeSession?: PlaybackSession | null }>("controller.playback.slots")?.activeSession;
-		if (session) return this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackLoadFreshCurrent, { track });
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.streamResolve, { track });
+		if (session) return this.bus.dispatch(this.playerId, PLAYER_RPC.playbackLoadFreshCurrent, { track });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.streamResolve, { track });
 	}
 	public isUnrecoverableStreamError(error: unknown): boolean {
 		const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
@@ -749,10 +749,10 @@ export class Player extends EventEmitter {
 		return this.action({ type: PLAYER_ACTION.play, track });
 	}
 	public loadFreshStream(track: Track, session: PlaybackSession): Promise<TrackLoadResult> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackLoadFresh, { track, session });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.playbackLoadFresh, { track, session });
 	}
 	public async playRemote(_track: Track, stream: any, ..._args: any[]): Promise<boolean> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackRemote, { track: _track, stream });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.playbackRemote, { track: _track, stream });
 	}
 	public ensureTTSPlayer(): boolean {
 		return Boolean(this.readRegistry<{ ttsPlayer?: unknown }>("controller.tts.states")?.ttsPlayer);
@@ -765,7 +765,7 @@ export class Player extends EventEmitter {
 			this.debug("[Player] Cannot previous while subscribed to another player");
 			return false;
 		}
-		const track = this.bus.requestRpcSync<void, Track | null>(this.playerId, PLAYER_RPC.queuePrevious, undefined);
+		const track = this.bus.dispatchSync<void, Track | null>(this.playerId, PLAYER_RPC.queuePrevious, undefined);
 		if (!track) return false;
 		this.clearLeaveTimeout();
 		return this.startTrack(track)
@@ -775,7 +775,7 @@ export class Player extends EventEmitter {
 	async save(track: Track, options?: SaveOptions | string): Promise<Stream.Readable> {
 		const signal = typeof options === "object" ? options?.signal : undefined;
 		try {
-			return await this.bus.requestRpc(this.playerId, PLAYER_RPC.save, { track, options }, { signal });
+			return await this.bus.dispatch(this.playerId, PLAYER_RPC.save, { track, options }, { signal });
 		} catch (error) {
 			this.debug("[Player] save error:", error);
 			this.emit("playerError", error as Error, track);
@@ -786,7 +786,7 @@ export class Player extends EventEmitter {
 		if (!track) throw new TypeError("A track is required to save video");
 		const signal = typeof options === "object" ? options?.signal : undefined;
 		try {
-			return await this.bus.requestRpc(this.playerId, PLAYER_RPC.saveVideo, { track, options }, { signal });
+			return await this.bus.dispatch(this.playerId, PLAYER_RPC.saveVideo, { track, options }, { signal });
 		} catch (error) {
 			this.debug("[Player] saveVideo error:", error);
 			this.emit("playerError", error as Error, track);
@@ -796,15 +796,15 @@ export class Player extends EventEmitter {
 	public loop(mode?: LoopMode | number): any {
 		return mode === undefined ?
 				(this.readRegistry<{ loopMode: LoopMode }>("controller.queue.states")?.loopMode ?? "off")
-			:	this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueLoop, { mode });
+			:	this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueLoop, { mode });
 	}
 	public autoPlay(enabled?: boolean): boolean {
 		return enabled === undefined ?
 				(this.readRegistry<{ autoPlay: () => boolean }>("controller.queue.states")?.autoPlay() ?? false)
-			:	this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueAutoPlay, { enabled });
+			:	this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueAutoPlay, { enabled });
 	}
 	public setWillNext(track: Track | null): Track | null {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track });
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track });
 	}
 	public setCurrentTrack(track: Track | null): void {
 		void this.action({ type: PLAYER_ACTION.queueSetCurrent, track });
@@ -815,18 +815,18 @@ export class Player extends EventEmitter {
 			return false;
 		}
 		if (!Number.isFinite(value) || value < 0 || value > 200) return false;
-		this.bus.requestRpcSync(this.playerId, PLAYER_RPC.volumeSet, { value });
+		this.bus.dispatchSync(this.playerId, PLAYER_RPC.volumeSet, { value });
 		return true;
 	}
 	public shuffle(): void {
-		this.bus.requestRpcSync<void, void>(this.playerId, PLAYER_RPC.queueShuffle, undefined);
+		this.bus.dispatchSync<void, void>(this.playerId, PLAYER_RPC.queueShuffle, undefined);
 	}
 	public clearQueue(): void {
 		if (this.playbackMode === PlaybackMode.FORWARD) {
 			this.debug("[Player] Cannot clearQueue while subscribed to another player");
 			return;
 		}
-		this.bus.requestRpcSync<void, void>(this.playerId, PLAYER_RPC.queueClear, undefined);
+		this.bus.dispatchSync<void, void>(this.playerId, PLAYER_RPC.queueClear, undefined);
 	}
 	public async insert(query: string | Track | Track[], index = 0, requestedBy?: TrackRequester): Promise<boolean> {
 		if (this.playbackMode === PlaybackMode.FORWARD) {
@@ -834,7 +834,7 @@ export class Player extends EventEmitter {
 			return false;
 		}
 		return this.bus
-			.requestRpc<{ query: string | Track | Track[]; index: number; requestedBy?: TrackRequester }, boolean>(
+			.dispatch<{ query: string | Track | Track[]; index: number; requestedBy?: TrackRequester }, boolean>(
 				this.playerId,
 				PLAYER_RPC.queueInsert,
 				{ query, index, requestedBy },
@@ -842,13 +842,13 @@ export class Player extends EventEmitter {
 			.catch(() => false);
 	}
 	public remove(index: number): Track | null {
-		return this.bus.requestRpcSync<{ index: number }, Track | null>(this.playerId, PLAYER_RPC.queueRemove, { index });
+		return this.bus.dispatchSync<{ index: number }, Track | null>(this.playerId, PLAYER_RPC.queueRemove, { index });
 	}
 	public scheduleLeave(): void {
-		this.bus.requestRpcSync(this.playerId, PLAYER_RPC.lifecycleScheduleLeave, {});
+		this.bus.dispatchSync(this.playerId, PLAYER_RPC.lifecycleScheduleLeave, {});
 	}
 	public clearLeaveTimeout(): void {
-		this.bus.requestRpcSync(this.playerId, PLAYER_RPC.lifecycleClearLeaveTimeout, undefined);
+		this.bus.dispatchSync(this.playerId, PLAYER_RPC.lifecycleClearLeaveTimeout, undefined);
 	}
 	public refreshPlayerResource(position = 0): Promise<boolean> {
 		return this.bus
@@ -877,7 +877,7 @@ export class Player extends EventEmitter {
 	public exitRemoteMode(): void {
 		if (this.playbackMode !== PlaybackMode.REMOTE) return;
 		this.debug("[Player] Exiting REMOTE mode, restoring native playback");
-		this.bus.requestRpcSync(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
+		this.bus.dispatchSync(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
 	}
 	public getSerializableState(): object {
 		return {
@@ -997,9 +997,6 @@ export class Player extends EventEmitter {
 	public action(action: PlayerActionMessage): Promise<void> {
 		return this.actionExecutor.enqueue(action);
 	}
-	public query<K extends PlayerQuery>(query: K): Promise<PlayerQueryMap[K]> {
-		return this.bus.query(this.playerId, query);
-	}
 	public subscribe(connection: VoiceConnection | WebAudioConnection | any): PlayerSubscription | undefined;
 	public subscribe<K extends PlayerEventType>(type: K, listener: (event: Extract<PlayerEvent, { type: K }>) => void): () => void;
 	public subscribe(targetOrType: VoiceConnection | WebAudioConnection | PlayerEventType | any, listener?: any): any {
@@ -1023,28 +1020,28 @@ export class Player extends EventEmitter {
 		return this.bus.subscribe(this.playerId, targetOrType, listener);
 	}
 	public addPlugin(plugin: BasePlugin): void {
-		this.bus.requestRpcSync<{ plugin: BasePlugin }, void>(this.playerId, PLAYER_RPC.pluginAdd, { plugin });
+		this.bus.dispatchSync<{ plugin: BasePlugin }, void>(this.playerId, PLAYER_RPC.pluginAdd, { plugin });
 	}
 	public removePlugin(name: string): boolean {
-		return this.bus.requestRpcSync<{ name: string }, boolean>(this.playerId, PLAYER_RPC.pluginRemove, { name });
+		return this.bus.dispatchSync<{ name: string }, boolean>(this.playerId, PLAYER_RPC.pluginRemove, { name });
 	}
 	public attachExtension(extension: BaseExtension): Promise<void> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.extensionAdd, { extension });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.extensionAdd, { extension });
 	}
 	public detachExtension(extension: BaseExtension): boolean {
-		return this.bus.requestRpcSync<{ extension: BaseExtension }, boolean>(this.playerId, PLAYER_RPC.extensionRemove, {
+		return this.bus.dispatchSync<{ extension: BaseExtension }, boolean>(this.playerId, PLAYER_RPC.extensionRemove, {
 			extension,
 		});
 	}
 
 	public subscribeTo(leader: Player | string, options?: { forwardMode?: boolean }): Promise<boolean> {
-		return this.bus.requestRpc(this.playerId, PLAYER_RPC.forwardSubscribe, { leader, options });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.forwardSubscribe, { leader, options });
 	}
 	public unsubscribeForward(reason?: string): boolean {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.forwardUnsubscribe, { reason });
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.forwardUnsubscribe, { reason });
 	}
 	public getForwardHealthStatus() {
-		return this.bus.requestRpcSync(this.playerId, PLAYER_RPC.forwardHealth, undefined);
+		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.forwardHealth, undefined);
 	}
 	/**
 	 * Teardown step 1 — abort workflow. Marks the player destroyed and cancels everything the facade
@@ -1055,8 +1052,8 @@ export class Player extends EventEmitter {
 		this.destroyed = true;
 		this.invalidatePlay();
 		this.actionExecutor.dispose();
-		if (this.bus.hasRpc(PLAYER_RPC.connectionWebAudioClear)) {
-			this.bus.requestRpcSync(this.playerId, PLAYER_RPC.connectionWebAudioClear, undefined);
+		if (this.bus.hasHandler(PLAYER_RPC.connectionWebAudioClear)) {
+			this.bus.dispatchSync(this.playerId, PLAYER_RPC.connectionWebAudioClear, undefined);
 		}
 	}
 	/**

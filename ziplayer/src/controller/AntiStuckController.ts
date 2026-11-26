@@ -162,11 +162,7 @@ export class AntiStuckController {
 			clearTimer(state);
 			state.generation++;
 		});
-		bus.registerQuery(PLAYER_QUERY.retryPolicy, (playerId) => {
-			const state = this.states.get(playerId);
-			return state ? policy(state) : {};
-		});
-		bus.registerRpc<AntiStuckReportRequest, boolean>(
+		bus.handle<AntiStuckReportRequest, boolean>("AntiStuckController",
 			CONTROLLER_RPC.antiStuckReport,
 			({ session, reason, handlers, immediate }, ctx) => {
 				const state = this.states.get(ctx.playerId);

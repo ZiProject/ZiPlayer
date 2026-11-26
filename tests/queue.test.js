@@ -196,7 +196,7 @@ test("QueueController setCurrentTrack routes through the shared bus", () => {
 	queue.setCurrentTrack(track);
 
 	assert.equal(queue.currentTrack.id, "current");
-	assert.deepEqual(bus.querySync(playerId, "currentTrack"), track);
+	assert.deepEqual(queue.currentTrack, track);
 
 	queue.dispose();
 });
@@ -213,7 +213,7 @@ test("QueueController serialize/restore routes through the shared bus", () => {
 	const serialized = queue.toJSON();
 
 	assert.ok(serialized);
-	assert.deepEqual(bus.querySync(playerId, "queueSerialized"), serialized);
+	assert.deepEqual(queue.toJSON(), serialized);
 
 	const { queue: restored } = makeQueue();
 

@@ -76,48 +76,38 @@ export class PlaybackController {
 		this.bus = bus;
 
 		const at = (playerId: string) => this.slots.get(playerId);
-		bus.registerRpc<{ resource: AudioResource; from: number; to: number; durationMs: number }, void>(
+		bus.handle<{ resource: AudioResource; from: number; to: number; durationMs: number }, void>("PlaybackController",
 			PLAYER_RPC.transitionFade,
 			({ resource, from, to, durationMs }, ctx) => this.fadeResourceVolume(ctx.playerId, resource, from, to, durationMs),
 		);
-		bus.registerRpc<{ resource: AudioResource; track: Track }, void>(PLAYER_RPC.transitionFadeIn, ({ resource, track }, ctx) =>
+		bus.handle<{ resource: AudioResource; track: Track }, void>("PlaybackController", PLAYER_RPC.transitionFadeIn, ({ resource, track }, ctx) =>
 			this.applyCrossfadeIn(ctx.playerId, resource, track),
 		);
-		bus.registerRpc<void, void>(PLAYER_RPC.transitionFadeOutCurrent, (_req, ctx) => this.applyCrossfadeOutCurrent(ctx.playerId));
-		bus.registerRpc<void, void>(PLAYER_RPC.transitionSkipAndStop, (_req, ctx) => this.crossfadeSkipAndStop(ctx.playerId));
-		bus.registerRpc<
+		bus.handle<void, void>("PlaybackController", PLAYER_RPC.transitionFadeOutCurrent, (_req, ctx) => this.applyCrossfadeOutCurrent(ctx.playerId));
+		bus.handle<void, void>("PlaybackController", PLAYER_RPC.transitionSkipAndStop, (_req, ctx) => this.crossfadeSkipAndStop(ctx.playerId));
+		bus.handle<
 			{ resource: AudioResource; session?: PlaybackSession; from?: Track | null; to?: Track; startPaused?: boolean },
-			void | Promise<void>
-		>(CONTROLLER_RPC.playbackPlay, ({ resource, session, from, to, startPaused }, ctx) =>
+			void
+		>("PlaybackController", CONTROLLER_RPC.playbackPlay, ({ resource, session, from, to, startPaused }, ctx) =>
 			this.play(ctx.playerId, resource, session, from, to, ctx.signal, startPaused),
 		);
-		bus.registerRpc<void, boolean>(CONTROLLER_RPC.playbackPause, (_req, ctx) => this.pause(ctx.playerId, ctx.signal));
-		bus.registerRpc<void, boolean>(CONTROLLER_RPC.playbackResume, (_req, ctx) => this.resume(ctx.playerId, ctx.signal));
-		bus.registerRpc<void, boolean>(CONTROLLER_RPC.playbackStop, (_req, ctx) => this.stop(ctx.playerId, ctx.signal));
-		bus.registerRpc<void, void>(CONTROLLER_RPC.playbackBeginResourceRefresh, (_req, ctx) =>
+		bus.handle<void, boolean>("PlaybackController", CONTROLLER_RPC.playbackPause, (_req, ctx) => this.pause(ctx.playerId, ctx.signal));
+		bus.handle<void, boolean>("PlaybackController", CONTROLLER_RPC.playbackResume, (_req, ctx) => this.resume(ctx.playerId, ctx.signal));
+		bus.handle<void, boolean>("PlaybackController", CONTROLLER_RPC.playbackStop, (_req, ctx) => this.stop(ctx.playerId, ctx.signal));
+		bus.handle<void, void>("PlaybackController", CONTROLLER_RPC.playbackBeginResourceRefresh, (_req, ctx) =>
 			this.beginResourceRefresh(ctx.playerId),
 		);
-		bus.registerRpc<void, void>(CONTROLLER_RPC.playbackEndResourceRefresh, (_req, ctx) => this.endResourceRefresh(ctx.playerId));
-		bus.registerRpc<{ error: Error }, void>(CONTROLLER_RPC.playbackReportFilterError, ({ error }, ctx) =>
+		bus.handle<void, void>("PlaybackController", CONTROLLER_RPC.playbackEndResourceRefresh, (_req, ctx) => this.endResourceRefresh(ctx.playerId));
+		bus.handle<{ error: Error }, void>("PlaybackController", CONTROLLER_RPC.playbackReportFilterError, ({ error }, ctx) =>
 			this.reportFilterError(ctx.playerId, error),
 		);
-		bus.registerRpc<{ stream: Readable; track: Track; inputType?: StreamType }, AudioResource>(
+		bus.handle<{ stream: Readable; track: Track; inputType?: StreamType }, AudioResource>("PlaybackController",
 			PLAYER_RPC.resourceCreate,
 			({ stream, track, inputType }, ctx) => {
 				if (!this.slots.has(ctx.playerId)) throw new Error("No PlaybackController registered for this player");
 				return this.createResource(ctx.playerId, stream, track, inputType, ctx.signal);
 			},
 		);
-		bus.registerQuery(PLAYER_QUERY.audioPlayer, (playerId) => at(playerId)?.audioPlayer as any);
-		bus.registerQuery(PLAYER_QUERY.currentResource, (playerId) => this.currentResource(playerId));
-		bus.registerQuery(PLAYER_QUERY.playbackSession, (playerId) => this.currentSessionSnapshot(playerId));
-		bus.registerQuery(PLAYER_QUERY.playerState, (playerId) => this.status(playerId) ?? AudioPlayerStatus.Idle);
-		bus.registerQuery(PLAYER_QUERY.isPlaying, (playerId) => this.status(playerId) === AudioPlayerStatus.Playing);
-		bus.registerQuery(PLAYER_QUERY.isPaused, (playerId) => this.status(playerId) === AudioPlayerStatus.Paused);
-		bus.registerQuery(PLAYER_QUERY.isIdle, (playerId) => this.status(playerId) === AudioPlayerStatus.Idle);
-		bus.registerQuery(PLAYER_QUERY.isBuffering, (playerId) => this.status(playerId) === AudioPlayerStatus.Buffering);
-		bus.registerQuery(PLAYER_QUERY.isLive, (playerId) => Boolean(this.currentSessionTrack(playerId)?.isLive));
-		bus.registerQuery(PLAYER_QUERY.position, (playerId) => this.position(playerId));
 	}
 
 	// ---------------------------------------------------------------------
@@ -157,7 +147,7 @@ export class PlaybackController {
 					try {
 						// `position()` refreshes from the resource clock; `session.position` is stale while paused.
 						const position = this.position(playerId) ?? session.position ?? 0;
-						await this.bus.requestRpc(
+						await this.bus.dispatch(
 							playerId,
 							PLAYER_RPC.playbackRefreshResource,
 							{ position },
@@ -347,8 +337,7 @@ export class PlaybackController {
 	}
 	public volumeValue(playerId: string): number {
 		const vol = readPlayerNamespace<{ volume: number }>(this.bus, playerId, "controller.volume.states");
-		if (vol !== undefined) return vol.volume;
-		return this.bus.querySync(playerId, PLAYER_QUERY.volume) ?? 100;
+		return vol?.volume ?? 100;
 	}
 
 	// ---------------------------------------------------------------------
@@ -357,7 +346,7 @@ export class PlaybackController {
 
 	private requestTransitionPlan(playerId: string, from: Track | null, to: Track | null): TransitionPlanResponse {
 		try {
-			return this.bus.requestRpcSync(playerId, CONTROLLER_RPC.transitionPlan, { from, to });
+			return this.bus.dispatchSync(playerId, CONTROLLER_RPC.transitionPlan, { from, to });
 		} catch {
 			return NO_TRANSITION;
 		}
@@ -365,7 +354,7 @@ export class PlaybackController {
 
 	private requestBeatWait(playerId: string, track: Track | null, positionMs: number): number {
 		try {
-			return this.bus.requestRpcSync(playerId, CONTROLLER_RPC.transitionBeatWait, { track, positionMs });
+			return this.bus.dispatchSync(playerId, CONTROLLER_RPC.transitionBeatWait, { track, positionMs });
 		} catch {
 			return 0;
 		}
@@ -373,7 +362,7 @@ export class PlaybackController {
 
 	private requestVolumeTarget(playerId: string, track?: Track | null): number {
 		try {
-			return this.bus.requestRpcSync(playerId, CONTROLLER_RPC.volumeTarget, { track });
+			return this.bus.dispatchSync(playerId, CONTROLLER_RPC.volumeTarget, { track });
 		} catch {
 			return 1;
 		}
@@ -397,7 +386,7 @@ export class PlaybackController {
 
 	private retirePendingSession(playerId: string): void {
 		try {
-			this.bus.requestRpcSync(playerId, CONTROLLER_RPC.playbackSessionRetirePending, {});
+			this.bus.dispatchSync(playerId, CONTROLLER_RPC.playbackSessionRetirePending, {});
 		} catch {}
 	}
 
@@ -407,7 +396,7 @@ export class PlaybackController {
 
 	private reportStuck(slot: PlaybackSlot, session: PlaybackSession, reason: string, immediate = false): Promise<boolean> {
 		if (!session.isActive()) return Promise.resolve(false);
-		return this.bus.requestRpc(
+		return this.bus.dispatch(
 			slot.playerId,
 			CONTROLLER_RPC.antiStuckReport,
 			{ session, reason, handlers: slot.recoveryHandlers, immediate },
@@ -744,8 +733,8 @@ export class PlaybackController {
 	}
 
 	public async pause(playerId: string, signal?: AbortSignal): Promise<boolean> {
-		const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
-		if (mode === PlaybackMode.REMOTE) return this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackRemotePause, {});
+		const mode = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states")?.mode;
+		if (mode === PlaybackMode.REMOTE) return this.bus.dispatch(playerId, CONTROLLER_RPC.playbackRemotePause, {});
 		const slot = this.slots.get(playerId);
 		if (!slot?.activeResource) return false;
 		if (signal?.aborted) throw this.outputAbortError();
@@ -758,8 +747,8 @@ export class PlaybackController {
 	}
 
 	public async resume(playerId: string, signal?: AbortSignal): Promise<boolean> {
-		const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
-		if (mode === PlaybackMode.REMOTE) return this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackRemoteResume, {});
+		const mode = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states")?.mode;
+		if (mode === PlaybackMode.REMOTE) return this.bus.dispatch(playerId, CONTROLLER_RPC.playbackRemoteResume, {});
 		const slot = this.slots.get(playerId);
 		if (!slot?.activeResource) return false;
 		if (signal?.aborted) throw this.outputAbortError();
@@ -772,13 +761,13 @@ export class PlaybackController {
 	}
 
 	public async stop(playerId: string, signal?: AbortSignal): Promise<boolean> {
-		const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
+		const mode = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states")?.mode;
 		if (mode === PlaybackMode.REMOTE) {
 			const pending = this.remoteStopPromises.get(playerId);
 			if (signal?.aborted) throw this.outputAbortError();
 			let operation = pending;
 			if (!operation) {
-				operation = this.bus.requestRpc<Record<string, never>, boolean>(playerId, CONTROLLER_RPC.playbackRemoteStop, {});
+				operation = this.bus.dispatch<Record<string, never>, boolean>(playerId, CONTROLLER_RPC.playbackRemoteStop, {});
 				this.remoteStopPromises.set(playerId, operation);
 				const clearPending = () => {
 					if (this.remoteStopPromises.get(playerId) === operation) this.remoteStopPromises.delete(playerId);
@@ -827,7 +816,7 @@ export class PlaybackController {
 		if (!Number.isFinite(position) || position < 0) return false;
 		if (session && !session.isActive()) return false;
 		try {
-			await this.bus.requestRpc(playerId, PLAYER_RPC.playbackRefreshResource, { position });
+			await this.bus.dispatch(playerId, PLAYER_RPC.playbackRefreshResource, { position });
 			return !session || session.isActive();
 		} catch {
 			return false;
@@ -835,7 +824,7 @@ export class PlaybackController {
 	}
 	public setVolume(playerId: string, value: number): number {
 		try {
-			return this.bus.requestRpcSync(playerId, CONTROLLER_RPC.volumeSet, { value });
+			return this.bus.dispatchSync(playerId, CONTROLLER_RPC.volumeSet, { value });
 		} catch {
 			return this.volumeValue(playerId);
 		}

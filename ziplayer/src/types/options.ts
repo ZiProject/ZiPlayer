@@ -116,7 +116,7 @@ export interface FilterControllerOptions {
  * registered on the bus (e.g. PreloadController / TTSController not wired up,
  * such as in standalone unit tests that construct a PlaybackOrchestrator
  * against a minimal bus). When the RPC exists on the bus it always takes
- * priority; adapters are only consulted via `bus.hasRpc(...)` graceful checks.
+ * priority; adapters are only consulted via `bus.hasHandler(...)` graceful checks.
  */
 export interface PlaybackOrchestratorAdapters {
 	hasPreload?: (track: Track) => boolean;

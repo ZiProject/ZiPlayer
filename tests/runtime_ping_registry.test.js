@@ -9,10 +9,10 @@ test('bus answers "runtime.ping" for a tracked, live player', async (t) => {
 	const mgr = new PlayerManager({ autoCleanup: false });
 	t.after(() => mgr.destroy());
 
-	assert.equal(mgr.bus.hasRpc(CONTROLLER_RPC.runtimePing), true, "a handler must be registered");
+	assert.equal(mgr.bus.hasHandler(CONTROLLER_RPC.runtimePing), true, "a handler must be registered");
 	await mgr.create("g-ping");
 
-	const ok = await mgr.bus.requestRpc("g-ping", CONTROLLER_RPC.runtimePing, { playerId: "g-ping" }, { timeoutMs: 500 });
+	const ok = await mgr.bus.dispatch("g-ping", CONTROLLER_RPC.runtimePing, { playerId: "g-ping" }, { timeoutMs: 500 });
 	assert.equal(ok, true);
 	assert.equal(await mgr.controllerRegistry.ping("g-ping"), true, "the heartbeat must accept an explicit alive response");
 });
@@ -35,13 +35,13 @@ test("runtime.ping response false is not treated as alive", async (t) => {
 	t.after(() => mgr.destroy());
 
 	await mgr.create("g-ping-false");
-	mgr.bus.registerRpc(CONTROLLER_RPC.runtimePing, () => false);
+	mgr.bus.handle("test", CONTROLLER_RPC.runtimePing, () => false);
 
 	assert.equal(await mgr.controllerRegistry.ping("g-ping-false"), false);
 	const entry = mgr.controllerRegistry.get("g-ping-false");
 	assert.ok(entry.unreachableSince, "false response must start unreachable tracking");
 
-	mgr.bus.registerRpc(CONTROLLER_RPC.runtimePing, () => true);
+	mgr.bus.handle("test", CONTROLLER_RPC.runtimePing, () => true);
 	assert.equal(await mgr.controllerRegistry.ping("g-ping-false"), true);
 	assert.equal(entry.unreachableSince, undefined, "a later explicit alive response must clear unreachable tracking");
 });
@@ -51,7 +51,7 @@ test('"runtime.ping" rejects for a playerId the manager no longer tracks', async
 	t.after(() => mgr.destroy());
 
 	await assert.rejects(() =>
-		mgr.bus.requestRpc("g-unknown", CONTROLLER_RPC.runtimePing, { playerId: "g-unknown" }, { timeoutMs: 500 }),
+		mgr.bus.dispatch("g-unknown", CONTROLLER_RPC.runtimePing, { playerId: "g-unknown" }, { timeoutMs: 500 }),
 	);
 });
 

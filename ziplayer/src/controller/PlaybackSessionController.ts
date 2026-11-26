@@ -18,8 +18,7 @@ export class PlaybackSessionController {
 	private disposed = false;
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, (playerId) => this.states.get(playerId)?.session ?? null);
-		bus.registerRpc<void, void>(CONTROLLER_RPC.playbackSessionRetirePending, (_req, ctx) =>
+		bus.handle<void, void>("PlaybackSessionController", CONTROLLER_RPC.playbackSessionRetirePending, (_req, ctx) =>
 			this.retirePendingPrevious(ctx.playerId),
 		);
 	}

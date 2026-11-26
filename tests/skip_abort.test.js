@@ -29,32 +29,27 @@ const createHarness = ({ autoPlay = false, related = [] } = {}) => {
 	sessionController.attach(playerId);
 	const played = [];
 
-	let transitionSettings = { enabled: false, durationMs: 0 };
-	bus.registerQuery("filterString", () => "");
-	bus.registerQuery("transitionSettings", () => transitionSettings);
-	bus.registerQuery("ttsInterrupt", () => false);
-	bus.registerQuery("previousTracks", () => []);
-	bus.registerRpc("resource.create", () => ({}));
-	bus.registerRpc("preload.has", () => false);
-	bus.registerRpc("preload.cancel", () => {});
-	bus.registerRpc("controller.stream.replace", ({ streamInfo }) => ({
+	bus.handle("test", "resource.create", () => ({}));
+	bus.handle("test", "preload.has", () => false);
+	bus.handle("test", "preload.cancel", () => {});
+	bus.handle("test", "controller.stream.replace", ({ streamInfo }) => ({
 		stream: streamInfo.stream,
 		inputType: streamInfo.inputType,
 	}));
-	bus.registerRpc("controller.track.loadWithRecovery", async (track) => ({ track, stream: { stream: null, remote: false } }));
-	bus.registerRpc("controller.track.resetRecovery", () => {});
-	bus.registerRpc("controller.transition.plan", () => ({
+	bus.handle("test", "controller.track.loadWithRecovery", async (track) => ({ track, stream: { stream: null, remote: false } }));
+	bus.handle("test", "controller.track.resetRecovery", () => {});
+	bus.handle("test", "controller.transition.plan", () => ({
 		enabled: false,
 		durationMs: 0,
 		waitForBeat: false,
 		beatAlignMaxWaitMs: 0,
 	}));
-	bus.registerRpc("controller.volume.target", () => 1);
-	bus.registerRpc("controller.playback.play", ({ session }) => {
+	bus.handle("test", "controller.volume.target", () => 1);
+	bus.handle("test", "controller.playback.play", ({ session }) => {
 		played.push(session.track.id);
 	});
-	bus.registerRpc("controller.playback.stop", () => {});
-	bus.registerRpc("plugin.relatedTracks", async () => related ?? []);
+	bus.handle("test", "controller.playback.stop", () => {});
+	bus.handle("test", "plugin.relatedTracks", async () => related ?? []);
 	bus.onInput(BUS_REQUEST.preloadRequest, (event) => {
 		bus.emitOutput({
 			type: BUS_OUTPUT.preloadReady,
@@ -160,7 +155,7 @@ test("Skip aborted during prepare phase returns false and does not commit new tr
 	const abortController = new AbortController();
 
 	// Intercept transition fade to simulate async prepare phase and abort midway
-	harness.bus.registerRpc("transition.fadeOutCurrent", async () => {
+	harness.bus.handle("test", "transition.fadeOutCurrent", async () => {
 		abortController.abort();
 		await new Promise((r) => setTimeout(r, 10));
 	});
@@ -191,7 +186,7 @@ test("Queued skip aborted externally resolves false without mutating playback or
 	const loadGate = new Promise((resolve) => {
 		releaseLoad = resolve;
 	});
-	harness.bus.registerRpc("controller.track.loadWithRecovery", async (track) => {
+	harness.bus.handle("test", "controller.track.loadWithRecovery", async (track) => {
 		notifyLoadStarted();
 		await loadGate;
 		return { track, stream: { stream: null, remote: false } };

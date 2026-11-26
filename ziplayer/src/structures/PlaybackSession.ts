@@ -13,8 +13,7 @@ export function createIdleSnapshot(): PlaybackSessionSnapshot {
 /** Returns the player's current playback session, or `null` when none exists. */
 export function queryPlaybackSession(bus: Bus, playerId: string): PlaybackSession | null {
 	const state = readPlayerNamespace<{ session?: PlaybackSession | null }>(bus, playerId, "controller.playbackSession.states");
-	if (state !== undefined) return state.session ?? null;
-	return bus.querySync(playerId, PLAYER_QUERY.playbackSessionInternal) ?? null;
+	return state?.session ?? null;
 }
 
 /**

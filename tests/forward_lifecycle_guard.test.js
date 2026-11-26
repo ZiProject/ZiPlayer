@@ -1,20 +1,18 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus, createSharedControllers, PlaybackMode, BUS_EVENT, PLAYER_QUERY } = require("../ziplayer/dist");
+const { Bus, createSharedControllers, PlaybackMode, BUS_EVENT, playerDataMap } = require("../ziplayer/dist");
 
 test("forward mode ignores queue-empty leave and clears pending timers", async (t) => {
 	const bus = new Bus();
 	const { lifecycle } = createSharedControllers({ bus });
 	const playerId = "g1";
-	let mode = PlaybackMode.NATIVE;
-	let queue = [];
-	let isPlaying = false;
+	const forwardState = { mode: PlaybackMode.NATIVE };
+	const queueState = { tracks: [] };
 	let requestCount = 0;
 
-	bus.registerQuery(PLAYER_QUERY.playbackMode, () => mode);
-	bus.registerQuery(PLAYER_QUERY.queue, () => queue);
-	bus.registerQuery(PLAYER_QUERY.isPlaying, () => isPlaying);
+	playerDataMap(bus, "controller.forward.states").set(playerId, forwardState);
+	playerDataMap(bus, "controller.queue.states").set(playerId, queueState);
 
 	const originalRequest = bus.request.bind(bus);
 	bus.request = (...args) => {
@@ -24,17 +22,17 @@ test("forward mode ignores queue-empty leave and clears pending timers", async (
 
 	lifecycle.attach(playerId, { leaveOnEmpty: true, leaveTimeout: 50 }, () => undefined);
 
-	mode = PlaybackMode.FORWARD;
-	queue = [];
-	bus.publish(playerId, BUS_EVENT.queueChanged, queue);
+	forwardState.mode = PlaybackMode.FORWARD;
+	queueState.tracks = [];
+	bus.publish(playerId, BUS_EVENT.queueChanged, queueState.tracks);
 	lifecycle.scheduleLeave(playerId, "queue-empty");
 	assert.equal(requestCount, 0);
 
-	mode = PlaybackMode.NATIVE;
+	forwardState.mode = PlaybackMode.NATIVE;
 	lifecycle.scheduleLeave(playerId, "queue-empty");
 	assert.equal(requestCount, 0);
 
-	mode = PlaybackMode.FORWARD;
+	forwardState.mode = PlaybackMode.FORWARD;
 	bus.publish(playerId, BUS_EVENT.forwardModeStart, {});
 	await new Promise((resolve) => setTimeout(resolve, 120));
 	assert.equal(requestCount, 0);
@@ -51,9 +49,8 @@ test("queue-end leave is not blocked by a stale current track", async (t) => {
 	const playerId = "stale-current-track";
 	let requestCount = 0;
 
-	bus.registerQuery(PLAYER_QUERY.playbackMode, () => PlaybackMode.NATIVE);
-	bus.registerQuery(PLAYER_QUERY.currentTrack, () => ({ id: "ended-track" }));
-	bus.registerQuery(PLAYER_QUERY.queue, () => []);
+	playerDataMap(bus, "controller.forward.states").set(playerId, { mode: PlaybackMode.NATIVE });
+	playerDataMap(bus, "controller.queue.states").set(playerId, { tracks: [], currentTrack: { id: "ended-track" } });
 	bus.request = async () => {
 		requestCount++;
 	};

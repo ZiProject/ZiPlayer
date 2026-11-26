@@ -208,15 +208,12 @@ export class FilterEngine {
 				this.playerId,
 				"controller.playback.slots",
 			);
-			const hasActiveResource =
-				playbackSlot !== undefined ?
-					Boolean(playbackSlot.activeSession?.resource ?? playbackSlot.activeResource)
-				:	Boolean(this.bus.querySync(this.playerId, PLAYER_QUERY.currentResource));
+			const hasActiveResource = Boolean(playbackSlot?.activeSession?.resource ?? playbackSlot?.activeResource);
 			if (!hasActiveResource) {
 				return true;
 			}
 			return this.bus
-				.requestRpc(this.playerId, PLAYER_RPC.playbackRefreshResource, { position: 0 })
+				.dispatch(this.playerId, PLAYER_RPC.playbackRefreshResource, { position: 0 })
 				.then(() => true)
 				.catch(() => false);
 		}
@@ -446,25 +443,7 @@ export class FilterController {
 		bus.onAction((action, context) => {
 			return this.engines.get(context.playerId)?.handleAction(action, context.signal);
 		});
-		bus.registerQuery(PLAYER_QUERY.filterState, (playerId) => this.engines.get(playerId) ?? null);
-		bus.registerQuery(PLAYER_QUERY.filterString, (playerId) => this.engines.get(playerId)?.getFilterString() ?? "");
-		bus.registerQuery(PLAYER_QUERY.filteredStream, (playerId) => {
-			const engine = this.engines.get(playerId);
-			if (!engine) return null;
-			const stream = engine.lastFilteredStreamValue;
-			engine.clearLastFilteredStream();
-			return stream;
-		});
-		bus.registerQuery(
-			PLAYER_QUERY.filterList,
-			(playerId) =>
-				this.engines
-					.get(playerId)
-					?.getActiveFilters()
-					.map((f) => f.name) ?? [],
-		);
-		bus.registerQuery(PLAYER_QUERY.filters, (playerId) => this.engines.get(playerId)?.getActiveFilters() ?? []);
-		bus.registerRpc(
+		bus.handle("FilterController",
 			PLAYER_RPC.filterList,
 			(_req, ctx) =>
 				this.engines
@@ -472,29 +451,29 @@ export class FilterController {
 					?.getActiveFilters()
 					.map((f) => f.name) ?? [],
 		);
-		bus.registerRpc<{ filter: string; value: unknown }, any>(PLAYER_RPC.filterSet, async ({ filter, value }, ctx) => {
+		bus.handle<{ filter: string; value: unknown }, any>("FilterController", PLAYER_RPC.filterSet, async ({ filter, value }, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;
 			const enabled =
 				typeof value === "string" ? !["", "false", "0", "off", "no"].includes(value.trim().toLowerCase()) : Boolean(value);
 			return enabled ? engine.applyFilter(filter) : engine.removeFilter(filter);
 		});
-		bus.registerRpc<{ filter: string | AudioFilter }, boolean>(PLAYER_RPC.filterApply, async ({ filter }, ctx) => {
+		bus.handle<{ filter: string | AudioFilter }, boolean>("FilterController", PLAYER_RPC.filterApply, async ({ filter }, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;
 			return engine.applyFilter(filter);
 		});
-		bus.registerRpc<{ filters: (string | AudioFilter)[] }, boolean>(PLAYER_RPC.filterApplyMany, async ({ filters }, ctx) => {
+		bus.handle<{ filters: (string | AudioFilter)[] }, boolean>("FilterController", PLAYER_RPC.filterApplyMany, async ({ filters }, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;
 			return engine.applyFilters(filters);
 		});
-		bus.registerRpc<{ filterName: string }, boolean>(PLAYER_RPC.filterRemove, async ({ filterName }, ctx) => {
+		bus.handle<{ filterName: string }, boolean>("FilterController", PLAYER_RPC.filterRemove, async ({ filterName }, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;
 			return engine.removeFilter(filterName);
 		});
-		bus.registerRpc<void, boolean>(PLAYER_RPC.filterClear, async (_req, ctx) => {
+		bus.handle<void, boolean>("FilterController", PLAYER_RPC.filterClear, async (_req, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;
 			return engine.clearAll();
