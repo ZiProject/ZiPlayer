@@ -40,13 +40,13 @@ export interface RelatedTracksOptions {
  * const plugin: SourcePlugin = {
  *   name: "YouTube",
  *   version: "1.0.0"
- *   priority: 0, // Optional, default is 0. Lower priority plugins are tried first in getStream fallback.
+ *   priority: 0, // Optional, default is 0. Higher priority plugins are tried first (search ordering and getStream fallback).
  * };
  */
 export interface SourcePlugin {
 	name: string;
 	version: string;
-	priority?: number; // Higher = run first, default is 0. Lower priority plugins are tried first in getStream fallback.
+	priority?: number; // Higher = run first, default is 0. Plugins are sorted by descending priority, then registration order.
 	canHandle(query: string): boolean;
 	search(query: string, requestedBy: string, signal?: AbortSignal): Promise<SearchResult>;
 	getStream(track: Track, signal?: AbortSignal): Promise<StreamInfo>;

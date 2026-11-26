@@ -12,9 +12,11 @@ export abstract class BasePlugin implements SourcePlugin {
 	/** Optional direct video resolver for plugins that expose video media. */
 	getVideo?(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
 
-	getFallback?(track: Track, signal?: AbortSignal): Promise<StreamInfo> {
-		throw new Error("getFallback not implemented");
-	}
+	/**
+	 * Optional fallback resolver. Intentionally has no default body: a default would make every plugin look like it
+	 * can resolve streams, which defeats `PluginManager.hasStreamCandidate()` and wastes a failing call per resolve.
+	 */
+	getFallback?(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
 
 	getRelatedTracks?(trackURL: Track, opts?: RelatedTracksOptions): Promise<Track[]> {
 		return Promise.resolve([]);

@@ -1,6 +1,14 @@
 import { BasePlugin } from "./BasePlugin";
 import { withTimeout } from "../utils/timeout";
-import type { Track, StreamInfo, SearchResult, VideoResolveOptions, TrackResolveContext, PluginManagerOptions } from "../types";
+import type {
+	Track,
+	StreamInfo,
+	SearchResult,
+	VideoResolveOptions,
+	TrackResolveContext,
+	PluginManagerOptions,
+	RawStreamInfo,
+} from "../types";
 import { normalizeStreamInfo } from "../types";
 import type { PlayerManager } from "../structures/PlayerManager";
 import type { Player } from "../structures/Player";
@@ -297,6 +305,80 @@ export function extractMediaId(input: string): ExtractedMediaId | null {
 	}
 }
 
+function abortError(): Error {
+	return new DOMException("Aborted", "AbortError");
+}
+
+/** One shared in-flight request (search or stream resolve) plus the controller handed to the plugin doing the work. */
+interface Flight<T> {
+	promise: Promise<T>;
+	controller: AbortController;
+	refs: number;
+}
+
+/**
+ * Joins (or starts) the in-flight request stored under `key`.
+ *
+ * Concurrent callers share one request. The plugin only sees the flight's own signal, which is aborted once
+ * every joined caller that can abort has aborted; a caller without a signal keeps the flight alive.
+ */
+function joinFlight<T>(
+	flights: Map<string, Flight<T>>,
+	key: string,
+	start: (signal: AbortSignal) => Promise<T>,
+	callerSignal?: AbortSignal,
+): Promise<T> {
+	if (callerSignal?.aborted) return Promise.reject(abortError());
+	let flight = flights.get(key);
+	if (!flight) {
+		const controller = new AbortController();
+		const created: Flight<T> = { controller, refs: 0, promise: undefined as unknown as Promise<T> };
+		created.promise = start(controller.signal).finally(() => {
+			if (flights.get(key) === created) flights.delete(key);
+		});
+		flights.set(key, created);
+		flight = created;
+	}
+	const joined = flight;
+	joined.refs++;
+	if (!callerSignal) return joined.promise;
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => {
+			joined.refs--;
+			if (joined.refs <= 0) joined.controller.abort();
+			reject(abortError());
+		};
+		callerSignal.addEventListener("abort", onAbort, { once: true });
+		joined.promise.then(
+			(value) => {
+				callerSignal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error) => {
+				callerSignal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
+function abortFlights<T>(flights: Map<string, Flight<T>>): void {
+	for (const flight of flights.values()) flight.controller.abort();
+	flights.clear();
+}
+
+/** Releases whatever a plugin resolved after the caller already gave up (timeout or abort). */
+function disposeLateStream(info: unknown): void {
+	const late = info as { stream?: { destroy?: () => void; destroyed?: boolean }; handle?: { destroy?: () => unknown } } | null;
+	if (!late) return;
+	try {
+		if (late.stream && typeof late.stream.destroy === "function" && !late.stream.destroyed) late.stream.destroy();
+	} catch {}
+	try {
+		if (late.handle && typeof late.handle.destroy === "function") void late.handle.destroy();
+	} catch {}
+}
+
 interface StreamCacheEntry {
 	streamInfo: StreamInfo;
 	timestamp: number;
@@ -311,7 +393,7 @@ interface PluginRuntime {
 	pluginRegistrationIndex: Map<string, number>;
 	disabledPlugins: Set<string>;
 	streamCache: Map<string, StreamCacheEntry>;
-	pendingStreams: Map<string, Promise<StreamInfo | null>>;
+	pendingStreams: Map<string, Flight<StreamInfo | null>>;
 }
 
 const createPluginRuntime = (): PluginRuntime => ({
@@ -334,7 +416,7 @@ export class PluginManager {
 	private readonly defaultRuntime = createPluginRuntime();
 	private readonly searchCache = new TtlCache<SearchResult>(PLUGIN_SEARCH_CACHE_TTL_MS);
 	private readonly STREAM_CACHE_TTL = STREAM_CACHE_TTL_MS;
-	private pendingSearches: Map<string, Promise<SearchResult | null>> = new Map(); // Dedupe search requests
+	private pendingSearches: Map<string, Flight<SearchResult | null>> = new Map(); // Dedupe search requests
 	private destroyed = false;
 
 	constructor(options?: PluginManagerOptions);
@@ -466,7 +548,7 @@ export class PluginManager {
 		this.pluginRegistrationIndex.clear();
 		this.registrationCounter = 0;
 		this.searchCache.clear();
-		this.pendingSearches.clear();
+		abortFlights(this.pendingSearches);
 		this.clearRuntime(this.defaultRuntime, true);
 		for (const runtime of this.runtimes.values()) this.clearRuntime(runtime, true);
 		this.runtimes.clear();
@@ -487,7 +569,8 @@ export class PluginManager {
 		runtime.pluginRegistrationIndex.clear();
 		runtime.disabledPlugins.clear();
 		runtime.streamCache.clear();
-		runtime.pendingStreams.clear();
+		if (destroyStreams) abortFlights(runtime.pendingStreams);
+		else runtime.pendingStreams.clear();
 	}
 
 	attachPlayer(playerId: string, streamManager: StreamManager, extractorTimeout?: number): void {
@@ -514,7 +597,11 @@ export class PluginManager {
 	private clearPlayerSearchState(playerId: string): void {
 		const prefix = `${playerId}:`;
 		this.searchCache.deleteByPrefix(prefix);
-		for (const key of this.pendingSearches.keys()) if (key.startsWith(prefix)) this.pendingSearches.delete(key);
+		for (const [key, flight] of this.pendingSearches) {
+			if (!key.startsWith(prefix)) continue;
+			flight.controller.abort();
+			this.pendingSearches.delete(key);
+		}
 	}
 
 	clearPlayerPlugins(playerId: string): void {
@@ -545,6 +632,38 @@ export class PluginManager {
 	setStreamManager(manager: StreamManager): void {
 		this.defaultRuntime.streamManager = manager;
 	}
+	/**
+	 * Runs one plugin call with a timeout and a signal the plugin can honour.
+	 *
+	 * The plugin receives its own controller, aborted on timeout or when `parent` aborts, so slow work is cancelled
+	 * instead of continuing in the background. A stream that still arrives after the caller gave up is destroyed.
+	 */
+	private async callPlugin<T>(
+		run: (signal: AbortSignal) => Promise<T>,
+		timeoutMs: number,
+		message: string,
+		parent?: AbortSignal,
+	): Promise<T> {
+		if (parent?.aborted) throw abortError();
+		const controller = new AbortController();
+		const onParentAbort = () => controller.abort();
+		parent?.addEventListener("abort", onParentAbort, { once: true });
+		const aborted = new Promise<never>((_, reject) => {
+			controller.signal.addEventListener("abort", () => reject(abortError()), { once: true });
+		});
+		aborted.catch(() => {});
+		const work = Promise.resolve().then(() => run(controller.signal));
+		try {
+			return await withTimeout(Promise.race([work, aborted]), timeoutMs, message);
+		} catch (error) {
+			controller.abort();
+			work.then(disposeLateStream, () => {});
+			throw error;
+		} finally {
+			parent?.removeEventListener("abort", onParentAbort);
+		}
+	}
+
 	//#region Search advanced scoring
 
 	private getSearchCacheKey(query: string, requestedBy: string, pluginsKey?: string, playerId?: string): string {
@@ -617,34 +736,15 @@ export class PluginManager {
 			return cached;
 		}
 
-		// Check in-flight request
+		// Join (or start) the in-flight request; plugins are cancelled once every caller has aborted
 		const dedupeKey = this.getSearchCacheKey(trimmedQuery, requestedBy, pluginsKey, playerId);
-		let searchPromise = this.pendingSearches.get(dedupeKey);
-		if (!searchPromise) {
-			searchPromise = this.searchInternal(trimmedQuery, requestedBy, selectedPluginNames, pluginsKey, playerId).finally(() => {
-				if (this.pendingSearches.get(dedupeKey) === searchPromise) this.pendingSearches.delete(dedupeKey);
-			});
-			this.pendingSearches.set(dedupeKey, searchPromise);
-		} else {
-			this.debug(`[Search] Waiting for in-flight request: ${trimmedQuery}`);
-		}
-
-		if (!effectiveSignal) return searchPromise;
-
-		return new Promise<SearchResult | null>((resolve, reject) => {
-			const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
-			if (effectiveSignal.aborted) return onAbort();
-			effectiveSignal.addEventListener("abort", onAbort, { once: true });
-			searchPromise!
-				.then((result) => {
-					effectiveSignal.removeEventListener("abort", onAbort);
-					resolve(result);
-				})
-				.catch((err) => {
-					effectiveSignal.removeEventListener("abort", onAbort);
-					reject(err);
-				});
-		});
+		if (this.pendingSearches.has(dedupeKey)) this.debug(`[Search] Waiting for in-flight request: ${trimmedQuery}`);
+		return joinFlight(
+			this.pendingSearches,
+			dedupeKey,
+			(flightSignal) => this.searchInternal(trimmedQuery, requestedBy, selectedPluginNames, pluginsKey, playerId, flightSignal),
+			effectiveSignal,
+		);
 	}
 
 	private async searchInternal(
@@ -653,6 +753,7 @@ export class PluginManager {
 		selectedPluginNames?: string[] | null,
 		pluginsKey?: string,
 		playerId?: string,
+		signal?: AbortSignal,
 	): Promise<SearchResult | null> {
 		const timeoutMs =
 			playerId ? (this.runtimes.get(playerId)?.extractorTimeout ?? 15000) : (this.options.extractorTimeout ?? 15000);
@@ -678,7 +779,12 @@ export class PluginManager {
 		const settled = await Promise.allSettled(
 			plugins.map(async (plugin) => {
 				try {
-					const result = await withTimeout(plugin.search(query, requestedBy), timeoutMs, `Search timeout for ${plugin.name}`);
+					const result = await this.callPlugin(
+						(pluginSignal) => plugin.search(query, requestedBy, pluginSignal),
+						timeoutMs,
+						`Search timeout for ${plugin.name}`,
+						signal,
+					);
 
 					if (!result?.tracks?.length) {
 						return null;
@@ -862,7 +968,8 @@ export class PluginManager {
 	}
 
 	private setCachedStream(track: Track, streamInfo: StreamInfo, runtime: PluginRuntime): void {
-		if (!this.options.enableCache || this.destroyed || runtime.destroyed || streamInfo.remote) return;
+		if (!this.options.enableCache || this.destroyed || runtime.destroyed || streamInfo.remote || streamInfo.cacheable === false)
+			return;
 
 		const key = this.getStreamCacheKey(track);
 		runtime.streamCache.set(key, {
@@ -878,23 +985,16 @@ export class PluginManager {
 		primary: BasePlugin,
 		runtime: PluginRuntime,
 		playerId?: string,
+		callerSignal?: AbortSignal,
 	): Promise<StreamInfo | null> {
 		const key = this.getStreamCacheKey(track);
-
-		if (runtime.pendingStreams.has(key)) {
-			this.debug(`[StreamDedupe] Waiting for existing request: ${track.title}`);
-			return runtime.pendingStreams.get(key)!;
-		}
-
-		const promise = this.getStreamInternal(track, primary, false, runtime, playerId);
-		runtime.pendingStreams.set(key, promise);
-
-		try {
-			const result = await promise;
-			return result;
-		} finally {
-			if (runtime.pendingStreams.get(key) === promise) runtime.pendingStreams.delete(key);
-		}
+		if (runtime.pendingStreams.has(key)) this.debug(`[StreamDedupe] Waiting for existing request: ${track.title}`);
+		return joinFlight(
+			runtime.pendingStreams,
+			key,
+			(flightSignal) => this.getStreamInternal(track, primary, false, runtime, playerId, flightSignal),
+			callerSignal,
+		);
 	}
 
 	private async getStreamInternal(
@@ -903,6 +1003,7 @@ export class PluginManager {
 		fresh = false,
 		runtime: PluginRuntime = this.defaultRuntime,
 		playerId?: string,
+		signal?: AbortSignal,
 	): Promise<StreamInfo | null> {
 		// Reuse existing stream from StreamManager
 		if (!fresh && runtime.streamManager) {
@@ -936,8 +1037,6 @@ export class PluginManager {
 		 *   3. if failed -> plugin.getFallback()
 		 */
 		const tryPlugin = async (plugin: BasePlugin): Promise<{ result: StreamInfo | null; similarity: number }> => {
-			const controller = new AbortController();
-
 			let result: StreamInfo | null = null;
 
 			// =========================================================
@@ -947,10 +1046,11 @@ export class PluginManager {
 				try {
 					this.debug(`[Stream] ${plugin.name} trying direct stream`);
 
-					const rawResult = await withTimeout(
-						plugin.getStream(track, controller.signal),
+					const rawResult = await this.callPlugin(
+						(pluginSignal) => plugin.getStream(track, pluginSignal),
 						timeoutMs,
 						`${plugin.name} getStream timeout`,
+						signal,
 					);
 					result = rawResult ? normalizeStreamInfo(track, rawResult) : null;
 
@@ -980,6 +1080,7 @@ export class PluginManager {
 						this.debug(`[Stream] ${plugin.name} no direct stream returned`);
 					}
 				} catch (error) {
+					if (signal?.aborted) throw abortError();
 					this.debug(`[Stream] ${plugin.name} getStream failed:`, error instanceof Error ? error.message : error);
 				}
 			}
@@ -991,10 +1092,11 @@ export class PluginManager {
 				try {
 					this.debug(`[Stream] ${plugin.name} trying fallback resolver`);
 
-					const rawResult = await withTimeout(
-						plugin.getFallback(track, controller.signal),
+					const rawResult = await this.callPlugin(
+						(pluginSignal) => plugin.getFallback!(track, pluginSignal),
 						timeoutMs,
 						`${plugin.name} fallback timeout`,
+						signal,
 					);
 					result = rawResult ? normalizeStreamInfo(track, rawResult) : null;
 
@@ -1013,6 +1115,7 @@ export class PluginManager {
 
 					this.debug(`[Stream] ${plugin.name} fallback returned no stream`);
 				} catch (error) {
+					if (signal?.aborted) throw abortError();
 					this.debug(`[Stream] ${plugin.name} fallback failed:`, error instanceof Error ? error.message : error);
 				}
 			}
@@ -1055,6 +1158,7 @@ export class PluginManager {
 		let attempt = 0;
 
 		for (const plugin of fallbackPlugins) {
+			if (signal?.aborted) throw abortError();
 			attempt++;
 
 			if (attempt > (this.options.maxFallbackAttempts ?? 3)) {
@@ -1111,8 +1215,10 @@ export class PluginManager {
 			return null;
 		}
 		const playerId = options?.context?.playerId;
+		const callerSignal = options?.context?.signal;
 		const runtime = playerId ? this.runtimes.get(playerId) : this.defaultRuntime;
 		if (!runtime || runtime.destroyed) return null;
+		if (callerSignal?.aborted) throw abortError();
 
 		// Step 1: Check provenance (Track.source)
 		let primary: BasePlugin | undefined;
@@ -1142,8 +1248,8 @@ export class PluginManager {
 			return null;
 		}
 
-		if (options?.fresh) return this.getStreamInternal(track, primary, true, runtime, playerId);
-		return this.getStreamWithDedupe(track, primary, runtime, playerId);
+		if (options?.fresh) return this.getStreamInternal(track, primary, true, runtime, playerId, callerSignal);
+		return this.getStreamWithDedupe(track, primary, runtime, playerId, callerSignal);
 	}
 
 	hasStreamCandidate(track: Track, playerId?: string): boolean {
@@ -1211,24 +1317,23 @@ export class PluginManager {
 
 		if (results.length === 0) return [];
 
-		const unique = new Map<string, Track>();
+		const unique = new Map<string, { track: Track; recentAuthor: boolean }>();
 		for (const t of results) {
 			const author = normalize(t.author || t.metadata?.author || "");
 			// Tránh lặp lại bài hát trong lịch sử HOẶC lặp lại nghệ sĩ vừa phát (nếu có nhiều lựa chọn khác)
 			const isRecentlyPlayedAuthor = Boolean(author && recentAuthors.has(author));
 
 			if (!unique.has(t.url) && t.url !== currentTrackUrl && !historyUrls.has(t.url)) {
-				// Nếu là nghệ sĩ vừa phát, gắn flag để giảm điểm hoặc xử lý sau
-				(t as any)._isRecentAuthor = isRecentlyPlayedAuthor;
-				unique.set(t.url, t);
+				// Nghệ sĩ vừa phát bị giảm điểm; giữ cờ ngoài Track để không rò vào dữ liệu trả về
+				unique.set(t.url, { track: t, recentAuthor: isRecentlyPlayedAuthor });
 			}
 		}
 
 		const ranked = Array.from(unique.values())
-			.map((t) => {
+			.map(({ track: t, recentAuthor }) => {
 				let score = scoreTrack(track, t);
 				// Phạt điểm nếu cùng nghệ sĩ vừa phát
-				if ((t as any)._isRecentAuthor) score -= 50;
+				if (recentAuthor) score -= 50;
 				return { track: t, score };
 			})
 			.filter((item) => item.score >= minSimilarityScore)
@@ -1258,25 +1363,31 @@ export class PluginManager {
 				.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0)),
 		].filter((plugin, index, list) => list.indexOf(plugin) === index && typeof plugin.getVideo === "function");
 
-		for (const plugin of candidates) {
-			const controller = new AbortController();
-			const onAbort = () => controller.abort(options.signal?.reason);
-			options.signal?.addEventListener("abort", onAbort, { once: true });
+		const timeoutMs =
+			options.playerId ?
+				(this.runtimes.get(options.playerId)?.extractorTimeout ?? this.options.extractorTimeout ?? 50000)
+			:	(this.options.extractorTimeout ?? 50000);
 
+		for (const plugin of candidates) {
+			if (options.signal?.aborted) throw abortError();
 			try {
 				if (plugin === primary && plugin.validate && !plugin.validate(track.url ?? "")) continue;
 
 				this.debug(`[Video] ${plugin.name} resolving video: ${track.title}`);
-				const result = await withTimeout(plugin.getVideo!(track, controller.signal), 50000, `${plugin.name} getVideo timeout`);
+				const result = await this.callPlugin(
+					(pluginSignal) => plugin.getVideo!(track, pluginSignal),
+					timeoutMs,
+					`${plugin.name} getVideo timeout`,
+					options.signal,
+				);
 
 				if (result?.stream) {
 					this.debug(`[Video] ${plugin.name} video stream ready: ${track.title}`);
 					return normalizeStreamInfo(track, result);
 				}
 			} catch (error) {
+				if (options.signal?.aborted) throw abortError();
 				this.debug(`[Video] ${plugin.name} getVideo failed:`, error instanceof Error ? error.message : error);
-			} finally {
-				options.signal?.removeEventListener("abort", onAbort);
 			}
 		}
 
