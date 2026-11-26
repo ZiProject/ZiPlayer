@@ -185,7 +185,7 @@ function sourceFilesOfSymbol(symbol, checker) {
 
 function createExportProgram() {
 	const sourceFiles = [];
-	for (const directory of ["core/src", "plugins/src", "extensions/src"]) {
+	for (const directory of ["ziplayer/src", "plugins/src", "extensions/src"]) {
 		const absoluteDirectory = path.join(repoDir, directory);
 		if (fs.existsSync(absoluteDirectory)) {
 			sourceFiles.push(...ts.sys.readDirectory(absoluteDirectory, [".ts", ".tsx"], undefined, undefined, undefined));
