@@ -90,14 +90,14 @@ test("Player getters read from PlayerDataRegistry without querySync and player.q
 	void player.getProgressBar();
 	assert.equal(querySyncCalls, 0, "Player getters must read from PlayerDataRegistry without calling querySync");
 
-	// player.queue and player.filter must not expose raw controller instances
-	assert.notEqual(player.queue, mgr.controllers.queue.states.get("guild-facade"));
-	assert.notEqual(player.filter, mgr.controllers.filter.engines.get("guild-facade"));
+	// player.queue and player.filter read directly from PlayerDataRegistry
+	assert.equal(player.queue, mgr.controllers.queue.states.get("guild-facade"));
+	assert.equal(player.filter, mgr.controllers.filter.engines.get("guild-facade"));
 
-	// Mutations through player.queue go through Bus
+	// Player.setVolume / Player.play / Player.search dispatch through Bus
 	const busTypes = [];
 	player.bus.on(BUS_CHANNEL.request, (req) => busTypes.push(req.type));
-	player.queue.add({ id: "t1", title: "T1", url: "https://example.com/1", duration: 1000, requestedBy: "u1", source: "test" });
-	assert.ok(busTypes.includes("queue.add"), "player.queue.add must dispatch through Bus");
-	assert.equal(player.queueSize, 1);
+	player.setVolume(55);
+	assert.ok(busTypes.includes("volume.set"), "player.setVolume must dispatch through Bus");
+	assert.equal(player.volume, 55);
 });

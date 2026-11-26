@@ -1,7 +1,7 @@
 import { PlaybackMode, type Track, type ForwardHealthStatus } from "../types";
 import { AudioPlayerStatus } from "@discordjs/voice";
 import type { Bus } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { PLAYER_QUERY, PLAYER_RPC, BUS_EVENT, PLAYER_ACTION, CONTROLLER_RPC } from "../structures/BusContract";
 import type { DebugLogger } from "../types";
 
@@ -108,11 +108,25 @@ export class ForwardController {
 		const issues: string[] = [];
 		if (role === "leader") {
 			for (const followerId of state.followers) {
-				if (!this.bus.querySync(followerId, PLAYER_QUERY.voiceConnection)) issues.push(followerId);
+				const followerConn = readPlayerNamespace<{ connection?: any }>(this.bus, followerId, "controller.connection.slots");
+				const hasConn = followerConn ? Boolean(followerConn.connection) : Boolean(this.bus.querySync(followerId, PLAYER_QUERY.voiceConnection));
+				if (!hasConn) issues.push(followerId);
 			}
 		} else if (role === "follower" && !state.leaderId) {
 			issues.push("missing leader");
 		}
+		const myConnSlot = readPlayerNamespace<{ connection?: any }>(this.bus, playerId, "controller.connection.slots");
+		const myPlaybackSlot = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+		const connectionState =
+			myConnSlot !== undefined ?
+				(myConnSlot.connection?.state?.status ?? null)
+			:	this.bus.querySync(playerId, PLAYER_QUERY.connectionState);
+		const audioPlayerState =
+			myPlaybackSlot?.audioPlayer ?
+				(myPlaybackSlot.audioPlayer.state?.status ?? AudioPlayerStatus.Idle)
+			: this.bus.querySync(playerId, PLAYER_QUERY.isPlaying) ? AudioPlayerStatus.Playing
+			: this.bus.querySync(playerId, PLAYER_QUERY.isPaused) ? AudioPlayerStatus.Paused
+			: AudioPlayerStatus.Idle;
 		return {
 			guildId: playerId,
 			healthy: role === "leader" ? true : issues.length === 0,
@@ -121,11 +135,8 @@ export class ForwardController {
 			details: {
 				leaderId: state.leaderId,
 				followerCount: state.followers.size,
-				connectionState: this.bus.querySync(playerId, PLAYER_QUERY.connectionState),
-				audioPlayerState:
-					this.bus.querySync(playerId, PLAYER_QUERY.isPlaying) ? AudioPlayerStatus.Playing
-					: this.bus.querySync(playerId, PLAYER_QUERY.isPaused) ? AudioPlayerStatus.Paused
-					: AudioPlayerStatus.Idle,
+				connectionState,
+				audioPlayerState,
 			},
 		};
 	}
@@ -160,18 +171,26 @@ export class ForwardController {
 		const leaderId = typeof rawLeaderId === "string" ? this.bus.resolvePlayerId(rawLeaderId) : rawLeaderId;
 		if (!leaderId || leaderId === playerId || !this.states.has(leaderId)) return false;
 
-		const leaderMode = this.bus.querySync(leaderId, PLAYER_QUERY.playbackMode);
+		const leaderForward = this.states.get(leaderId);
+		const leaderMode = leaderForward?.mode ?? this.bus.querySync(leaderId, PLAYER_QUERY.playbackMode);
 		const leaderLeader =
-			this.bus.querySync(leaderId, PLAYER_QUERY.forwardLeaderId) ?? this.bus.querySync(leaderId, PLAYER_QUERY.forwardLeader);
+			leaderForward?.leaderId ??
+			this.bus.querySync(leaderId, PLAYER_QUERY.forwardLeaderId) ??
+			this.bus.querySync(leaderId, PLAYER_QUERY.forwardLeader);
 		if (leaderMode === PlaybackMode.FORWARD || leaderLeader) return false;
 
 		// Only the follower needs a Discord voice connection (it is what plays the leader's audio).
 		// The leader just has to own an AudioPlayer: it may feed WebAudio outputs only.
-		const myConn = this.bus.querySync(playerId, PLAYER_QUERY.voiceConnection);
+		const myConnSlot = readPlayerNamespace<{ connection?: any }>(this.bus, playerId, "controller.connection.slots");
+		const myConn = myConnSlot !== undefined ? myConnSlot.connection : this.bus.querySync(playerId, PLAYER_QUERY.voiceConnection);
 		if (!myConn) return false;
 
-		const leaderAudioPlayer = this.bus.querySync(leaderId, PLAYER_QUERY.audioPlayer);
-		const playerAudioPlayer = this.bus.querySync(playerId, PLAYER_QUERY.audioPlayer);
+		const leaderPlayback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, leaderId, "controller.playback.slots");
+		const playerPlayback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+		const leaderAudioPlayer =
+			leaderPlayback !== undefined ? leaderPlayback.audioPlayer : this.bus.querySync(leaderId, PLAYER_QUERY.audioPlayer);
+		const playerAudioPlayer =
+			playerPlayback !== undefined ? playerPlayback.audioPlayer : this.bus.querySync(playerId, PLAYER_QUERY.audioPlayer);
 		if (!leaderAudioPlayer || !playerAudioPlayer) return false;
 
 		this.unsubscribeForward(playerId, `replaced by ${leaderId}`);
@@ -188,12 +207,17 @@ export class ForwardController {
 			}
 			this.clearFollowers(playerId, `leader changed to ${leaderId}`);
 			this.bus.requestRpcSync(playerId, PLAYER_RPC.queueClear, undefined);
-			const track = this.bus.querySync(leaderId, PLAYER_QUERY.currentTrack) as Track | null | undefined;
+			const leaderQueue = readPlayerNamespace<{ currentTrack?: Track | null }>(this.bus, leaderId, "controller.queue.states");
+			const track = (
+				leaderQueue !== undefined ? leaderQueue.currentTrack : this.bus.querySync(leaderId, PLAYER_QUERY.currentTrack)
+			) as Track | null | undefined;
 			if (track) this.bus.requestRpcSync(playerId, PLAYER_RPC.queueSetCurrent, { track });
 			if (state.mode === PlaybackMode.FORWARD) {
 				this.bus.requestRpcSync(playerId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer: leaderAudioPlayer });
 			}
-			const leaderVolume = this.bus.querySync(leaderId, PLAYER_QUERY.volume);
+			const leaderVolumeState = readPlayerNamespace<{ volume?: number }>(this.bus, leaderId, "controller.volume.states");
+			const leaderVolume =
+				leaderVolumeState !== undefined ? leaderVolumeState.volume : this.bus.querySync(leaderId, PLAYER_QUERY.volume);
 			if (typeof leaderVolume === "number") this.bus.requestRpcSync(playerId, PLAYER_RPC.volumeSet, { value: leaderVolume });
 
 			const leaderObj =
@@ -221,7 +245,8 @@ export class ForwardController {
 		state.leaderId = undefined;
 		state.mode = PlaybackMode.NATIVE;
 		try {
-			const audioPlayer = this.bus.querySync(playerId, PLAYER_QUERY.audioPlayer);
+			const playback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+			const audioPlayer = playback !== undefined ? playback.audioPlayer : this.bus.querySync(playerId, PLAYER_QUERY.audioPlayer);
 			if (audioPlayer) this.bus.requestRpcSync(playerId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer });
 		} catch {}
 		this.bus.requestRpcSync(playerId, PLAYER_RPC.queueClear, undefined);
@@ -261,7 +286,9 @@ export class ForwardController {
 
 		unsubs.push(
 			this.bus.subscribe(leaderId, BUS_EVENT.trackStarted, (event) => {
-				const leaderAudioPlayer = this.bus.querySync(leaderId, PLAYER_QUERY.audioPlayer);
+				const leaderPlayback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, leaderId, "controller.playback.slots");
+				const leaderAudioPlayer =
+					leaderPlayback !== undefined ? leaderPlayback.audioPlayer : this.bus.querySync(leaderId, PLAYER_QUERY.audioPlayer);
 				for (const fId of this.state(leaderId).followers) {
 					try {
 						this.bus.requestRpcSync(fId, PLAYER_RPC.queueClear, undefined);
@@ -332,7 +359,9 @@ export class ForwardController {
 			this.bus.subscribe(leaderId, BUS_EVENT.playerStop, () => {
 				for (const fId of this.state(leaderId).followers) {
 					try {
-						const followerAudioPlayer = this.bus.querySync(fId, PLAYER_QUERY.audioPlayer);
+						const followerPlayback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, fId, "controller.playback.slots");
+						const followerAudioPlayer =
+							followerPlayback !== undefined ? followerPlayback.audioPlayer : this.bus.querySync(fId, PLAYER_QUERY.audioPlayer);
 						if (followerAudioPlayer) {
 							this.bus.requestRpcSync(fId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer: followerAudioPlayer });
 						}

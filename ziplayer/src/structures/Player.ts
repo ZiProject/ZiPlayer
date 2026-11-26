@@ -40,7 +40,6 @@ import type { AudioResource, AudioPlayer } from "@discordjs/voice";
 import type { PlaybackSession } from "./PlaybackSession";
 import { BUS_CHANNEL, BUS_EVENT, BUS_REQUEST, CONTROLLER_RPC, PLAYER_ACTION, PLAYER_RPC } from "./BusContract";
 import { PlayerData, PlayerDataRegistry } from "./PlayerDataRegistry";
-import { PREDEFINED_FILTERS, type AudioFilter } from "../types";
 import type { PlayerQueue } from "../controller/QueueController";
 import { isAbortError } from "../utils/errors";
 
@@ -113,8 +112,6 @@ export class Player extends EventEmitter {
 	private playGeneration = 0;
 	private playAbortController: AbortController | null = null;
 	private readonly busUnsubscribers: Array<() => void> = [];
-	private queueFacade: PlayerQueue | null = null;
-	private filterFacade: FilterEngine | null = null;
 
 	public constructor(
 		playerId: string,
@@ -249,156 +246,22 @@ export class Player extends EventEmitter {
 	public get forwardFollowers(): ReadonlySet<any> {
 		return this.readRegistry<{ followers: Set<string> }>("controller.forward.states")?.followers ?? new Set();
 	}
-	private createQueueFacade(): PlayerQueue {
-		const state = () => {
-			const s = this.readRegistry<any>("controller.queue.states");
-			if (!s) throw new Error(`Queue is not available for player "${this.playerId}" (destroyed or not attached)`);
-			return s;
-		};
-		const rpcSync = <TReq, TRes>(type: any, req: TReq): TRes => this.bus.requestRpcSync<TReq, TRes>(this.playerId, type, req);
-		const facade: any = {
-			get tracks() {
-				return state().tracks;
-			},
-			get history() {
-				return state().history;
-			},
-			get currentTrack() {
-				return state().currentTrack;
-			},
-			get willNext() {
-				return state().willNext;
-			},
-			get related() {
-				return state().related;
-			},
-			get loopMode() {
-				return state().loopMode;
-			},
-			get nextTrack() {
-				return state().nextTrack;
-			},
-			get current() {
-				return state().current;
-			},
-			get previousTracks() {
-				return state().previousTracks;
-			},
-			get previousTracksCount() {
-				return state().previousTracksCount;
-			},
-			get tracksList() {
-				return state().tracksList;
-			},
-			get relatedTracks() {
-				return state().relatedTracks;
-			},
-			get size() {
-				return state().size;
-			},
-			get isEmpty() {
-				return state().isEmpty;
-			},
-			get lastTrack() {
-				return state().lastTrack;
-			},
-			add: (track: Track) => rpcSync(PLAYER_RPC.queueAdd, { track }),
-			addMultiple: (tracks: Track[]) => rpcSync(PLAYER_RPC.queueAddMultiple, { tracks }),
-			insert: (track: Track, index?: number) => {
-				const s = state();
-				if (index === undefined) return rpcSync(PLAYER_RPC.queueAdd, { track });
-				return s.insert(track, index);
-			},
-			insertMultiple: (tracks: Track[], index?: number) => state().insertMultiple(tracks, index),
-			remove: (index: number) => rpcSync(PLAYER_RPC.queueRemove, { index }),
-			removeMultiple: (indices: number[]) => rpcSync(PLAYER_RPC.queueRemoveMultiple, { indices }),
-			removeWhere: (predicate: (track: Track, index: number) => boolean) => rpcSync(PLAYER_RPC.queueRemoveWhere, { predicate }),
-			next: (ignoreLoop = false) => state().next(ignoreLoop),
-			restoreNext: (previousCurrent: Track | null, nextTrack: Track | null) =>
-				rpcSync(PLAYER_RPC.queueRestoreNext, { previousCurrent, nextTrack }),
-			previous: () => rpcSync(PLAYER_RPC.queuePrevious, undefined),
-			jumpToHistory: (stepsBack: number) => state().jumpToHistory(stepsBack),
-			setLoop: (mode: LoopMode | number) => rpcSync(PLAYER_RPC.queueLoop, { mode }),
-			loop: (mode?: LoopMode | number) => (mode === undefined ? state().loopMode : rpcSync(PLAYER_RPC.queueLoop, { mode })),
-			isLooping: () => state().isLooping(),
-			getLoopMode: () => state().getLoopMode(),
-			setAutoPlay: (enabled: boolean) => rpcSync(PLAYER_RPC.queueAutoPlay, { enabled }),
-			autoPlay: (enabled?: boolean) =>
-				enabled === undefined ? state().autoPlay() : rpcSync(PLAYER_RPC.queueAutoPlay, { enabled }),
-			shuffle: () => rpcSync(PLAYER_RPC.queueShuffle, undefined),
-			move: (fromIndex: number, toIndex: number) => rpcSync(PLAYER_RPC.queueMove, { fromIndex, toIndex }),
-			swap: (indexA: number, indexB: number) => rpcSync(PLAYER_RPC.queueSwap, { indexA, indexB }),
-			clear: () => rpcSync(PLAYER_RPC.queueClear, undefined),
-			clearHistory: () => rpcSync(PLAYER_RPC.queueClearHistory, undefined),
-			reset: () => rpcSync(PLAYER_RPC.queueReset, undefined),
-			snapshot: () => state().snapshot(),
-			getTracks: () => state().getTracks(),
-			getTrack: (index: number) => state().getTrack(index),
-			findTracks: (predicate: (track: Track) => boolean) => state().findTracks(predicate),
-			indexOf: (identifier: string | Track) => state().indexOf(identifier),
-			has: (identifier: string | Track) => state().has(identifier),
-			setCurrent: (track: Track | null) => rpcSync(PLAYER_RPC.queueSetCurrent, { track }),
-			setCurrentTrack: (track: Track | null) => rpcSync(PLAYER_RPC.queueSetCurrent, { track }),
-			setWillNext: (track: Track | null) => rpcSync(PLAYER_RPC.queueWillNext, { track }),
-			clearWillNext: () => rpcSync(PLAYER_RPC.queueWillNext, { track: null }),
-			willNextTrack: (track?: Track) => (track !== undefined ? rpcSync(PLAYER_RPC.queueWillNext, { track }) : state().willNext),
-			setRelated: (tracks: Track[]) => state().setRelated(tracks),
-			relatedTracksState: (tracks?: Track[]) => state().relatedTracksState(tracks),
-			toJSON: () => rpcSync(PLAYER_RPC.queueSerialize, undefined),
-			fromJSON: (value: any) => rpcSync(PLAYER_RPC.queueRestore, { state: value }),
-		};
-		return facade as PlayerQueue;
-	}
-
-	private createFilterFacade(): FilterEngine {
-		const engine = () => {
-			const e = this.readRegistry<FilterEngine>("controller.filter.engines");
-			if (!e) throw new Error(`Filter engine is not available for player "${this.playerId}" (destroyed or not attached)`);
-			return e;
-		};
-		const facade: any = {
-			get StreamType() {
-				return engine().StreamType;
-			},
-			get lastFilteredStreamValue() {
-				return engine().lastFilteredStreamValue;
-			},
-			getFilterString: () => engine().getFilterString(),
-			getActiveFilters: () => engine().getActiveFilters(),
-			hasFilter: (filterName: string) => engine().hasFilter(filterName),
-			getAvailableFilters: () => Object.values(PREDEFINED_FILTERS),
-			getFiltersByCategory: (category: string) =>
-				Object.values(PREDEFINED_FILTERS).filter((filter) => filter.category === category),
-			applyFilter: (filter?: string | AudioFilter) =>
-				filter ? this.bus.requestRpc(this.playerId, PLAYER_RPC.filterApply, { filter }) : Promise.resolve(false),
-			applyFilters: (filters: (string | AudioFilter)[]) =>
-				this.bus.requestRpc(this.playerId, PLAYER_RPC.filterApplyMany, { filters }),
-			removeFilter: (filterName: string) => this.bus.requestRpc(this.playerId, PLAYER_RPC.filterRemove, { filterName }),
-			clearAll: () => this.bus.requestRpc(this.playerId, PLAYER_RPC.filterClear, undefined),
-			clearFilters: () => this.bus.requestRpc(this.playerId, PLAYER_RPC.filterClear, undefined),
-		};
-		return facade as FilterEngine;
-	}
-
 	/**
 	 * Queue of this player (add / insert / remove / move / swap / shuffle / loop / history ...).
 	 *
-	 * Reads directly from `PlayerDataRegistry` and dispatches mutations through the Bus.
+	 * Reads directly from `PlayerDataRegistry`, so it always points at the state the shared
+	 * `QueueController` keeps for this `playerId`; the Player never stores a queue of its own.
 	 * Throws once the player has been destroyed (its queue state is released).
 	 */
 	public get queue(): PlayerQueue {
-		if (!this.readRegistry("controller.queue.states")) {
-			throw new Error(`Queue is not available for player "${this.playerId}" (destroyed or not attached)`);
-		}
-		this.queueFacade ??= this.createQueueFacade();
-		return this.queueFacade;
+		const queue = this.readRegistry<PlayerQueue>("controller.queue.states");
+		if (!queue) throw new Error(`Queue is not available for player "${this.playerId}" (destroyed or not attached)`);
+		return queue;
 	}
 	public get filter(): FilterEngine {
-		if (!this.readRegistry("controller.filter.engines")) {
-			throw new Error(`Filter engine is not available for player "${this.playerId}" (destroyed or not attached)`);
-		}
-		this.filterFacade ??= this.createFilterFacade();
-		return this.filterFacade;
+		const engine = this.readRegistry<FilterEngine>("controller.filter.engines");
+		if (!engine) throw new Error(`Filter engine is not available for player "${this.playerId}" (destroyed or not attached)`);
+		return engine;
 	}
 	public get queueSize(): number {
 		return this.readRegistry<{ tracks: Track[] }>("controller.queue.states")?.tracks.length ?? 0;
@@ -1244,8 +1107,6 @@ export class Player extends EventEmitter {
 		this.invalidatePlay();
 		this.actionExecutor.dispose();
 		for (const unsub of this.busUnsubscribers.splice(0)) unsub();
-		this.queueFacade = null;
-		this.filterFacade = null;
 		this.bus.publish(this.playerId, BUS_EVENT.destroyed);
 		if (!deferDataDisposal) PlayerDataRegistry.for(this.bus).disposePlayer(this.routingPlayerId);
 		this.bus.disposePlayer(this.playerId);

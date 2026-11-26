@@ -1,4 +1,5 @@
 import type { Bus } from "../structures/Bus";
+import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { PlayerMessageContext, Track } from "../types";
 import type { PlaybackPreparationControllerOptions } from "../types";
@@ -41,10 +42,22 @@ export class PlaybackPreparationController {
 		await this.prepareAutoplay(session, context);
 	}
 
+	private readQueueState() {
+		return readPlayerNamespace<{
+			previousTracks: Track[];
+			currentTrack: Track | null;
+			loopMode: string;
+			nextTrack: Track | null;
+			relatedTracks: Track[];
+			autoPlay: () => boolean;
+		}>(this.bus, this.playerId, "controller.queue.states");
+	}
+
 	/** Regenerates related tracks for the supplied track or the current track. */
 	public async createRelatedTracks(track?: Track | null): Promise<Track[]> {
-		const previous = (this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks) as Track[] | null) ?? [];
-		const source = track ?? previous.at(-1) ?? this.bus.querySync(this.playerId, PLAYER_QUERY.currentTrack);
+		const q = this.readQueueState();
+		const previous = q ? q.previousTracks : ((this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks) as Track[] | null) ?? []);
+		const source = track ?? previous.at(-1) ?? (q ? q.currentTrack : this.bus.querySync(this.playerId, PLAYER_QUERY.currentTrack));
 		if (!source) {
 			this.setQueueRelated([]);
 			return [];
@@ -85,13 +98,15 @@ export class PlaybackPreparationController {
 				!context.signal.aborted && (this.isLatestSession?.(session) ?? true)
 			:	this.isCurrentSession(session, context);
 		if (context.signal.aborted || !stillValid()) return null;
-		if (this.bus.querySync(this.playerId, PLAYER_QUERY.queueLoop) === "track") {
+		const q = this.readQueueState();
+		const loopMode = q ? q.loopMode : this.bus.querySync(this.playerId, PLAYER_QUERY.queueLoop);
+		if (loopMode === "track") {
 			this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 			return null;
 		}
 
-		const queueNext = (this.bus.querySync(this.playerId, PLAYER_QUERY.queueNextTrack) as Track | null) ?? null;
-		let related = (this.bus.querySync(this.playerId, PLAYER_QUERY.relatedTracks) as Track[] | null) ?? [];
+		const queueNext = ((q ? q.nextTrack : this.bus.querySync(this.playerId, PLAYER_QUERY.queueNextTrack)) as Track | null) ?? null;
+		let related = ((q ? q.relatedTracks : this.bus.querySync(this.playerId, PLAYER_QUERY.relatedTracks)) as Track[] | null) ?? [];
 		if (!related.length && !this.queueSnapshot().length) {
 			try {
 				related = await this.createRelatedTracks(session.track);
@@ -123,7 +138,7 @@ export class PlaybackPreparationController {
 			upcomingTracks: this.queueSnapshot(),
 			relatedTracks: related,
 		});
-		const autoPlayEnabled = Boolean(this.bus.querySync(this.playerId, PLAYER_QUERY.queueAutoPlay));
+		const autoPlayEnabled = Boolean(q ? q.autoPlay() : this.bus.querySync(this.playerId, PLAYER_QUERY.queueAutoPlay));
 		if ((queueNext || autoPlayEnabled) && !allowEnded) {
 			await this.requestPreload(next, context);
 		}
@@ -132,7 +147,9 @@ export class PlaybackPreparationController {
 	}
 
 	private async prepareRelated(session: PlaybackSession, context: PlayerMessageContext): Promise<void> {
-		const previousTracks = (this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks) as Track[] | null) ?? [];
+		const q = this.readQueueState();
+		const previousTracks =
+			((q ? q.previousTracks : this.bus.querySync(this.playerId, PLAYER_QUERY.previousTracks)) as Track[] | null) ?? [];
 		const source = previousTracks.at(-1) ?? session.track;
 		if (!source || context.signal.aborted || !this.isCurrentSession(session, context)) return;
 		if (!this.bus.hasRpc(PLAYER_RPC.pluginRelatedTracks)) return;

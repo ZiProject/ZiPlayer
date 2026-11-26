@@ -3,7 +3,7 @@ import { Readable } from "stream";
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { StreamManager } from "../structures/StreamManager";
 import type { Bus } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC, BUS_EVENT } from "../structures/BusContract";
 import { createAbortError, isAbortError } from "../utils/errors";
 
@@ -91,12 +91,14 @@ export class StreamController {
 		this.detach(playerId);
 		const state: StreamState = { active: null, remoteHandle: null, remotePaused: false, streamManager };
 		if (streamManager) {
-			const onStreamError = ({ error }: { error: Error }) =>
+			const onStreamError = ({ error }: { error: Error }) => {
+				const q = readPlayerNamespace<{ currentTrack: Track | null }>(this.bus, playerId, "controller.queue.states");
 				this.bus.event(playerId, {
 					type: BUS_EVENT.streamError,
 					error,
-					track: this.bus.querySync(playerId, PLAYER_QUERY.currentTrack) as Track | null,
+					track: q !== undefined ? q.currentTrack : (this.bus.querySync(playerId, PLAYER_QUERY.currentTrack) as Track | null),
 				});
+			};
 			streamManager.on("streamError", onStreamError);
 			state.detachStreamError = () => streamManager.off("streamError", onStreamError);
 		}

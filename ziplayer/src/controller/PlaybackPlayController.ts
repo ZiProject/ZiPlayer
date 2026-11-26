@@ -1,4 +1,5 @@
 import type { Bus, BusRpcContext } from "../structures/Bus";
+import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type {
 	PlayerMessageContext,
 	SearchResult,
@@ -108,7 +109,8 @@ export class PlaybackPlayController {
 				if (session?.status === "playing" || session?.status === "paused") {
 					return { ok: true, track: session.track };
 				}
-				const queueLength = (this.bus.querySync(this.playerId, PLAYER_QUERY.queue) ?? []).length;
+				const queueState = readPlayerNamespace<{ tracks: Track[] }>(this.bus, this.playerId, "controller.queue.states");
+				const queueLength = queueState ? queueState.tracks.length : (this.bus.querySync(this.playerId, PLAYER_QUERY.queue) ?? []).length;
 				if (queueLength === 0) return { ok: false, track: null };
 				await this.skipThroughBus(context);
 				return { ok: true, track: queryPlaybackSession(this.bus, this.playerId)?.track ?? null };

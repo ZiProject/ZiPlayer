@@ -1,6 +1,6 @@
 import { AudioPlayerStatus } from "@discordjs/voice";
 import { createPlayerRequestId, type Bus } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { BUS_EVENT, BUS_OUTPUT, BUS_REQUEST, PLAYER_ACTION, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
 import { PlaybackMode, type LifecycleControllerOptions } from "../types";
 import type { DebugLogger } from "../types";
@@ -130,7 +130,8 @@ export class LifecycleController {
 				state.debug?.(`[LifecycleController] cancelling leave (${reason}): forward mode active`);
 				return;
 			}
-			const queue = this.bus.querySync(playerId, PLAYER_QUERY.queue) ?? [];
+			const queueState = readPlayerNamespace<any>(this.bus, playerId, "controller.queue.states");
+			const queue = queueState?.tracks ?? this.bus.querySync(playerId, PLAYER_QUERY.queue) ?? [];
 			if (state.isPlaying || queue.length > 0) {
 				state.debug?.(`[LifecycleController] cancelling leave (${reason}): player is playing or has queued tracks`);
 				return;
@@ -207,16 +208,27 @@ export class LifecycleController {
 	}
 
 	private isPlaybackPaused(playerId: string): boolean {
-		if (this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) === PlaybackMode.REMOTE) {
-			return this.bus.querySync(playerId, PLAYER_QUERY.remotePaused) ?? false;
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		const mode = forward?.mode ?? this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
+		if (mode === PlaybackMode.REMOTE) {
+			const stream = readPlayerNamespace<{ remotePaused?: boolean }>(this.bus, playerId, "controller.stream.states");
+			return stream ? Boolean(stream.remotePaused) : (this.bus.querySync(playerId, PLAYER_QUERY.remotePaused) ?? false);
 		}
+		const playback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+		if (playback?.audioPlayer) return playback.audioPlayer.state?.status === AudioPlayerStatus.Paused;
 		return this.bus.querySync(playerId, PLAYER_QUERY.isPaused);
 	}
 
 	private isPlaybackActive(playerId: string): boolean {
-		if (this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) === PlaybackMode.REMOTE) {
-			return Boolean(this.bus.querySync(playerId, PLAYER_QUERY.currentTrack)) && !this.isPlaybackPaused(playerId);
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		const mode = forward?.mode ?? this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
+		if (mode === PlaybackMode.REMOTE) {
+			const queue = readPlayerNamespace<{ currentTrack?: any }>(this.bus, playerId, "controller.queue.states");
+			const current = queue ? queue.currentTrack : this.bus.querySync(playerId, PLAYER_QUERY.currentTrack);
+			return Boolean(current) && !this.isPlaybackPaused(playerId);
 		}
+		const playback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+		if (playback?.audioPlayer) return playback.audioPlayer.state?.status === AudioPlayerStatus.Playing;
 		return this.bus.querySync(playerId, PLAYER_QUERY.isPlaying);
 	}
 
@@ -249,7 +261,9 @@ export class LifecycleController {
 	}
 
 	private isForward(playerId: string): boolean {
-		return this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) === PlaybackMode.FORWARD;
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		const mode = forward?.mode ?? this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
+		return mode === PlaybackMode.FORWARD;
 	}
 
 	private async disconnect(playerId: string, state: LifecycleState, reason: string): Promise<void> {

@@ -1,4 +1,5 @@
 import type { Bus } from "../structures/Bus";
+import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlayerMessageContext } from "../types";
 import type { PlaybackSkipControllerOptions } from "../types";
 import { toError } from "../utils/errors";
@@ -74,7 +75,15 @@ export class PlaybackSkipController {
 			} catch (error) {
 				if (context.signal.aborted) return false;
 				// If ttsSkip failed unexpectedly, proceed only if TTS is genuinely inactive
-				const ttsActive = Boolean(this.bus.querySync(this.playerId, PLAYER_QUERY.ttsIsActive));
+				const ttsState = readPlayerNamespace<{ disposed?: boolean; currentItem?: unknown; queue?: unknown[] }>(
+					this.bus,
+					this.playerId,
+					"controller.tts.states",
+				);
+				const ttsActive =
+					ttsState !== undefined ?
+						Boolean(!ttsState.disposed && (ttsState.currentItem !== null || (ttsState.queue?.length ?? 0) > 0))
+					:	Boolean(this.bus.querySync(this.playerId, PLAYER_QUERY.ttsIsActive));
 				if (ttsActive) {
 					return true;
 				}

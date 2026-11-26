@@ -1,6 +1,6 @@
 import type { AudioResource } from "@discordjs/voice";
 import type { Bus, PlayerAction, PlayerActionExecutionContext } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { Track, VolumeControllerOptions } from "../types";
 import { PlaybackMode } from "../types";
 import {
@@ -104,7 +104,8 @@ export class VolumeController {
 			this.applyLoudness(playerId, active.resource, active.track, active.gain ?? 1);
 		}
 
-		const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
+		const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		const mode = fwd !== undefined ? fwd.mode : this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
 		if (mode === PlaybackMode.REMOTE) {
 			void this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackRemoteSetVolume, { volume: state.volume });
 		}

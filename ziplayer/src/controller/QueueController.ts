@@ -1,6 +1,6 @@
 import type { LoopMode, SearchResult, Track, TrackRequester } from "../types";
 import type { Bus, PlayerAction, PlayerActionExecutionContext } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { BUS_EVENT, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
 import { toError } from "../utils/errors";
 import { createIdleSnapshot } from "../structures/PlaybackSession";
@@ -395,7 +395,15 @@ export class QueueState {
 			return true;
 		} catch (error) {
 			if (this.bus && this.playerId) {
-				const session = this.bus.querySync(this.playerId, PLAYER_QUERY.playbackSession);
+				const playbackSlot = readPlayerNamespace<{ activeSession?: { snapshot: () => any } | null }>(
+					this.bus,
+					this.playerId,
+					"controller.playback.slots",
+				);
+				const session =
+					playbackSlot !== undefined ?
+						(playbackSlot.activeSession?.snapshot() ?? null)
+					:	this.bus.querySync(this.playerId, PLAYER_QUERY.playbackSession);
 				this.bus.event(this.playerId, {
 					type: BUS_EVENT.trackError,
 					session: session ?? createIdleSnapshot(),

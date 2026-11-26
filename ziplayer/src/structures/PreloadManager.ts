@@ -1,7 +1,7 @@
 import { type Track, type StreamInfo, type StreamSlot, type PromotedPreload, normalizeStreamInfo } from "../types";
 import type { StreamManager } from "./StreamManager";
 import { Bus } from "./Bus";
-import { playerDataMap } from "./PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "./PlayerDataRegistry";
 import { PLAYER_QUERY, PLAYER_RPC } from "./BusContract";
 import type { DebugLogger } from "../types";
 
@@ -91,6 +91,12 @@ export class PreloadManager {
 	private getNextTrack(slot: PreloadPlayerSlot): Track | null {
 		if (slot.deps.getNextTrack) return slot.deps.getNextTrack() ?? null;
 		if (!this.bus) return null;
+		const q = readPlayerNamespace<{ loopMode?: string; currentTrack?: Track | null; nextTrack?: Track | null }>(
+			this.bus,
+			slot.playerId,
+			"controller.queue.states",
+		);
+		if (q) return q.loopMode === "track" ? (q.currentTrack ?? null) : (q.nextTrack ?? null);
 		return this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) === "track" ?
 				this.bus.querySync(slot.playerId, PLAYER_QUERY.queueCurrent)
 			:	this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
@@ -103,7 +109,8 @@ export class PreloadManager {
 	private removeTrack(slot: PreloadPlayerSlot, track: Track): boolean {
 		if (slot.deps.removeTrackFromQueue) return slot.deps.removeTrackFromQueue(track);
 		if (!this.bus) return false;
-		const next = this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
+		const q = readPlayerNamespace<{ nextTrack?: Track | null }>(this.bus, slot.playerId, "controller.queue.states");
+		const next = q ? (q.nextTrack ?? null) : this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
 		const same =
 			next === track ||
 			(next?.id !== undefined && track.id !== undefined && next.id === track.id) ||
@@ -203,7 +210,8 @@ export class PreloadManager {
 				debug(`[Preload] Skipped unplayable track: ${nextTrack.title}`);
 				this.removeTrack(slot, nextTrack);
 				this.clearPreloadSlot(id);
-				const loop = this.bus ? this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) : "off";
+				const q = this.bus ? readPlayerNamespace<{ loopMode?: string }>(this.bus, slot.playerId, "controller.queue.states") : undefined;
+				const loop = q ? q.loopMode : (this.bus ? this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) : "off");
 				if (loop !== "track") {
 					slot.preloadNext = true;
 				}

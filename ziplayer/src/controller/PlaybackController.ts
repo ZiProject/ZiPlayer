@@ -8,7 +8,7 @@ import {
 } from "@discordjs/voice";
 import { Readable } from "stream";
 import type { Bus } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { Track, PlaybackControllerOptions } from "../types";
 import { PlaybackMode } from "../types";
@@ -346,6 +346,8 @@ export class PlaybackController {
 		return session.position;
 	}
 	public volumeValue(playerId: string): number {
+		const vol = readPlayerNamespace<{ volume: number }>(this.bus, playerId, "controller.volume.states");
+		if (vol !== undefined) return vol.volume;
 		return this.bus.querySync(playerId, PLAYER_QUERY.volume) ?? 100;
 	}
 

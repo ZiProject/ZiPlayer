@@ -2,6 +2,7 @@ import type { AudioResource } from "@discordjs/voice";
 import type { Track, PlaybackSessionStatus, PlaybackSessionSnapshot, PlayerSessionId } from "../types";
 import { createPlayerSessionId } from "./Bus";
 import type { Bus } from "./Bus";
+import { readPlayerNamespace } from "./PlayerDataRegistry";
 import { PLAYER_QUERY } from "./BusContract";
 
 /** Snapshot used as a fallback when an event needs a session but none is active. */
@@ -11,6 +12,8 @@ export function createIdleSnapshot(): PlaybackSessionSnapshot {
 
 /** Returns the player's current playback session, or `null` when none exists. */
 export function queryPlaybackSession(bus: Bus, playerId: string): PlaybackSession | null {
+	const state = readPlayerNamespace<{ session?: PlaybackSession | null }>(bus, playerId, "controller.playbackSession.states");
+	if (state !== undefined) return state.session ?? null;
 	return bus.querySync(playerId, PLAYER_QUERY.playbackSessionInternal) ?? null;
 }
 

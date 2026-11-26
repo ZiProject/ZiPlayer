@@ -6,7 +6,7 @@ import type { PluginManager } from "../plugins";
 import type { ExtensionManager } from "../extensions";
 import type { Bus } from "../structures/Bus";
 import type { PlaybackSession } from "../structures/PlaybackSession";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import {
 	CONTROLLER_RPC,
 	PLAYER_QUERY,
@@ -392,6 +392,8 @@ export class TTSController {
 	}
 
 	private getConnection(playerId: string): VoiceConnection | null {
+		const slot = readPlayerNamespace<{ connection: VoiceConnection | null }>(this.bus, playerId, "controller.connection.slots");
+		if (slot !== undefined) return slot.connection ?? null;
 		return this.bus.querySync(playerId, PLAYER_QUERY.voiceConnection) ?? null;
 	}
 

@@ -1,5 +1,6 @@
 import type { AudioResource } from "@discordjs/voice";
 import type { Bus } from "../structures/Bus";
+import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { PlaybackSession } from "../structures/PlaybackSession";
 import type { PlaybackSessionController } from "./PlaybackSessionController";
 import { CONTROLLER_RPC, PLAYER_ACTION, BUS_EVENT, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
@@ -54,7 +55,8 @@ export class PlaybackStartController {
 			if (context.signal.aborted || !this.isCurrentSession(session, context)) return false;
 			this.bus.event(this.playerId, { type: BUS_EVENT.trackLoaded, session: session.snapshot() });
 
-			const currentMode = this.bus.querySync(this.playerId, PLAYER_QUERY.playbackMode);
+			const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(this.bus, this.playerId, "controller.forward.states");
+			const currentMode = fwd !== undefined ? fwd.mode : this.bus.querySync(this.playerId, PLAYER_QUERY.playbackMode);
 			if (currentMode === PlaybackMode.REMOTE && this.bus.hasRpc(PLAYER_RPC.playbackExitRemote)) {
 				await this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
 			}
@@ -121,7 +123,8 @@ export class PlaybackStartController {
 				return;
 			}
 
-			const currentMode = this.bus.querySync(this.playerId, PLAYER_QUERY.playbackMode);
+			const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(this.bus, this.playerId, "controller.forward.states");
+			const currentMode = fwd !== undefined ? fwd.mode : this.bus.querySync(this.playerId, PLAYER_QUERY.playbackMode);
 			if (currentMode === PlaybackMode.REMOTE && this.bus.hasRpc(PLAYER_RPC.playbackExitRemote)) {
 				await this.bus.requestRpc(this.playerId, PLAYER_RPC.playbackExitRemote, undefined);
 			}

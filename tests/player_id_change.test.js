@@ -12,14 +12,10 @@ test("changing a player ID preserves player state and updates manager lookups", 
 	t.after(() => manager.destroy());
 
 	const player = await manager.create("guild-before");
-	assert.ok(
-		player.data.get("@ziplayer/controller.queue.states"),
-		"controller state must be written directly into player.data",
-	);
-	assert.notEqual(
+	assert.equal(
 		player.data.get("@ziplayer/controller.queue.states"),
 		player.queue,
-		"player.queue must be a Bus facade, not the raw controller QueueState",
+		"controller state must be written directly into player.data",
 	);
 	player.setVolume(37);
 	player.queue.add(makeTrack("queued-track"));
@@ -32,7 +28,7 @@ test("changing a player ID preserves player state and updates manager lookups", 
 	assert.equal(manager.get("guild-after"), player);
 	assert.equal(manager.has("guild-after"), true);
 	await assert.rejects(manager.create("guild-before"), /reserved by an active player/);
-	assert.ok(player.data.get("@ziplayer/controller.queue.states"));
+	assert.equal(player.data.get("@ziplayer/controller.queue.states"), player.queue);
 	player.data.set("application.cache", { value: 1 });
 	assert.deepEqual(player.data.get("application.cache"), { value: 1 });
 	assert.equal(player.volume, 37);
