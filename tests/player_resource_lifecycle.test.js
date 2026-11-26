@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager, createOpusAudioResource, PLAYER_QUERY } = require("../core/dist");
+const { PlayerManager, createOpusAudioResource, PLAYER_QUERY } = require("../ziplayer/dist");
 
 const { VoiceConnectionStatus } = require("@discordjs/voice");
 

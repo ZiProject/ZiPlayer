@@ -38,7 +38,7 @@ export interface SourceExtension {
 export type ExtensionMethod = "beforePlay" | "afterPlay" | "provideSearch" | "provideStream";
 
 import type { Bus } from "../structures/Bus";
-import type { TrackRequester } from "./core";
+import type { TrackRequester } from "./ziplayer";
 
 /**
  * Context for the extension

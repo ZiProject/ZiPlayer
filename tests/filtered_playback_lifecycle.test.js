@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const { StreamType } = require("@discordjs/voice");
 const ffmpegPath = require("ffmpeg-static");
-const { FilterEngine, Bus, PlaybackController } = require("../core/dist");
+const { FilterEngine, Bus, PlaybackController } = require("../ziplayer/dist");
 const { makeWav } = require("./helpers/wav");
 
 test("FilterEngine passes stream through untouched when no filters and no seek requested", async () => {
@@ -156,7 +156,7 @@ test("FilterEngine applies active filter when seeking a recreatable stream", asy
 });
 
 test("initialFilters are preserved on player creation without being rolled back", async () => {
-	const { PlayerManager } = require("../core/dist");
+	const { PlayerManager } = require("../ziplayer/dist");
 	const manager = new PlayerManager();
 	try {
 		const player = await manager.create("guild-initial-filters", {
@@ -175,7 +175,7 @@ test("initialFilters are preserved on player creation without being rolled back"
 });
 
 test("player.filter.applyFilter() before playback succeeds and retains filter", async () => {
-	const { PlayerManager } = require("../core/dist");
+	const { PlayerManager } = require("../ziplayer/dist");
 	const manager = new PlayerManager();
 	try {
 		const player = await manager.create("guild-pre-playback-filter");

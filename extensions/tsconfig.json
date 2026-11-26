@@ -17,7 +17,7 @@
 		"emitDecoratorMetadata": true,
 		"resolveJsonModule": true,
 		"paths": {
-			"ziplayer": ["../core/dist/index"]
+			"ziplayer": ["../ziplayer/dist/index"]
 		}
 	},
 	"include": ["src/*"],

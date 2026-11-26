@@ -8,7 +8,7 @@ const {
 	createOpusAudioResource,
 	demuxOggOpusToPackets,
 	demuxWebmOpusToPackets,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 const { createTrackedAudioPlayer: createAudioPlayer } = require("./helpers/audio-player");
 
 function createPlayerWithAudioPlayer(playerId) {

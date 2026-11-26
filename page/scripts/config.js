@@ -6,10 +6,10 @@ module.exports = {
 	// Files để parse JSDoc
 	files: {
 		core: [
-			"../core/src/structures/PlayerManager.ts",
-			"../core/src/structures/Player.ts",
-			"../core/src/structures/Queue.ts",
-			"../core/src/types/index.ts",
+			"../ziplayer/src/structures/PlayerManager.ts",
+			"../ziplayer/src/structures/Player.ts",
+			"../ziplayer/src/structures/Queue.ts",
+			"../ziplayer/src/types/index.ts",
 		],
 		extensions: ["../extension/src/lavalinkExt.ts", "../extension/src/voiceExt.ts", "../extension/src/lyricsExt.ts"],
 		plugins: [
@@ -72,7 +72,7 @@ module.exports = {
 
 	// Watch patterns
 	watch: {
-		patterns: ["../core/src/**/*.ts", "../extension/src/**/*.ts", "../plugins/src/**/*.ts"],
+		patterns: ["../ziplayer/src/**/*.ts", "../extension/src/**/*.ts", "../plugins/src/**/*.ts"],
 		ignored: ["node_modules", "*.test.ts", "*.spec.ts"],
 	},
 

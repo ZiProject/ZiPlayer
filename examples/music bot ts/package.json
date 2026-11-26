@@ -34,7 +34,7 @@
 		"ffmpeg-static": "^5.2.0",
 		"libsodium-wrappers": "^0.7.15",
 		"opusscript": "^0.1.1",
-		"ziplayer": "file:../../core"
+		"ziplayer": "file:../../ziplayer"
 	},
 	"devDependencies": {
 		"@types/node": "^20.0.0",

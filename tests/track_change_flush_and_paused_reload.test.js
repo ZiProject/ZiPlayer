@@ -10,7 +10,7 @@ const {
 	AntiStuckController,
 	WebAudioConnection,
 	CONTROLLER_RPC,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (predicate, timeoutMs = 2000) => {

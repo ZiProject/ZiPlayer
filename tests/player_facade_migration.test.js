@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus, Player, PlayerManager, PlaybackMode, PLAYER_ACTION, PLAYER_QUERY } = require("../core/dist");
+const { Bus, Player, PlayerManager, PlaybackMode, PLAYER_ACTION, PLAYER_QUERY } = require("../ziplayer/dist");
 
 test("player.filter exposes filter engine and queryState", async (t) => {
 	const mgr = new PlayerManager();

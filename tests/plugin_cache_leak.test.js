@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("stream");
 
-const { PlayerManager, BasePlugin } = require("../core/dist");
+const { PlayerManager, BasePlugin } = require("../ziplayer/dist");
 
 class FakePlugin extends BasePlugin {
 	name = "fake";

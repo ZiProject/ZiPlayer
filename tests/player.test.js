@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PlayerManager } = require("../core/dist");
+const { PlayerManager } = require("../ziplayer/dist");
 
 test("Player setVolume constraints and event", async (t) => {
 	const mgr = new PlayerManager();

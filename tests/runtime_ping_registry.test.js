@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PlayerManager, CONTROLLER_RPC } = require("../core/dist");
+const { PlayerManager, CONTROLLER_RPC } = require("../ziplayer/dist");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

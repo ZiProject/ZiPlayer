@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus } = require("../core/dist");
+const { Bus } = require("../ziplayer/dist");
 
 test("requestRpc timeout aborts the handler's signal instead of leaving it running", async () => {
 	const bus = new Bus();

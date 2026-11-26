@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { defaults, VolumeController, Bus } = require("../core/dist");
+const { defaults, VolumeController, Bus } = require("../ziplayer/dist");
 
 test("Loudness default constants match specification (6 dB boost, 12 dB cut, 1.0 limiter ceiling)", () => {
 	assert.equal(defaults.loudness.maxBoostDb, 6);

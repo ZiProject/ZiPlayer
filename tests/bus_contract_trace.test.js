@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { BUS_REQUEST, BUS_OUTPUT, traceBusSignal } = require("../core/dist");
+const { BUS_REQUEST, BUS_OUTPUT, traceBusSignal } = require("../ziplayer/dist");
 
 // BUS_REQUEST/BUS_OUTPUT values used to bake a human-readable "[Player]->[Connection]:connect"
 // flow diagram directly into the wire value that Bus/Player/controllers switch on. That's now

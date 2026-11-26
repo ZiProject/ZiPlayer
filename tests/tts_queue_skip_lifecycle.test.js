@@ -14,7 +14,7 @@ const {
 	PLAYER_RPC,
 	PLAYER_ACTION,
 	BUS_EVENT,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 function createMockAudioPlayer() {
 	const emitter = new EventEmitter();

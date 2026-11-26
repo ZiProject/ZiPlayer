@@ -1,4 +1,4 @@
-const { PlayerManager } = require("@ziplayer/core");
+const { PlayerManager } = require("@ziplayer/ziplayer");
 const { YouTubePlugin, TTSPlugin } = require("@ziplayer/plugins");
 
 // Example demonstrating the new search optimization features

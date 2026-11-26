@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PlayerManager } = require("../core/dist");
+const { PlayerManager } = require("../ziplayer/dist");
 
 const MANAGER_SEARCH_ID = "__ziplayer_search__";
 

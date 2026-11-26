@@ -1,8 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { normalizeStreamInfo, PlayerManager } = require("../core/dist");
-const { BasePlugin } = require("../core/dist/plugins/BasePlugin");
+const { normalizeStreamInfo, PlayerManager } = require("../ziplayer/dist");
+const { BasePlugin } = require("../ziplayer/dist/plugins/BasePlugin");
 
 test("normalizeStreamInfo assigns default destroy hook that cleans up stream and handle", () => {
 	const stream = new Readable({ read() {} });

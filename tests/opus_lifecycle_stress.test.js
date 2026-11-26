@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const childProcess = require("node:child_process");
 const { Readable } = require("node:stream");
-const { Player, Bus, WebAudioConnection, createOpusAudioResource, PlaybackController } = require("../core/dist");
+const { Player, Bus, WebAudioConnection, createOpusAudioResource, PlaybackController } = require("../ziplayer/dist");
 const { VoiceConnectionStatus } = require("@discordjs/voice");
 const { createTrackedAudioPlayer: createAudioPlayer } = require("./helpers/audio-player");
 

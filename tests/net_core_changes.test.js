@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager } = require("../core/dist");
+const { PlayerManager } = require("../ziplayer/dist");
 
 test("manager.resolveStream resolves through plugins without creating a player", async (t) => {
 	const calls = [];
@@ -84,7 +84,7 @@ test("disconnect({ silent: true }) releases the connection without leaving the c
 });
 
 test("extension streams are cached unless they opt out with cacheable: false", async (t) => {
-	const { BaseExtension } = require("../core/dist");
+	const { BaseExtension } = require("../ziplayer/dist");
 	const counts = { cached: 0, single: 0 };
 	const make = (key, extra) =>
 		class extends BaseExtension {

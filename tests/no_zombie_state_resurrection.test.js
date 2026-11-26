@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PlayerManager } = require("../core/dist");
+const { PlayerManager } = require("../ziplayer/dist");
 
 // `ForwardController` and `PlaybackSessionController` both had a private lazy `state(playerId)`
 // getter that silently created (and permanently kept) a Map entry for any playerId it was asked

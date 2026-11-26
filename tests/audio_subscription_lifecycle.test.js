@@ -16,7 +16,7 @@ const {
 	VolumeController,
 	TransitionController,
 	SaveController,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 const createContext = () => ({
 	requestId: "test-req",

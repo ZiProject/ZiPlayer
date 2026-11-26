@@ -21,7 +21,7 @@ const {
 	WEB_AUDIO_PROTOCOL_VERSION_V1,
 	WEB_AUDIO_FLAG_CODEC_OPUS,
 	PLAYER_RPC,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 const { VoiceConnectionStatus, StreamType } = require("@discordjs/voice");
 const { createTrackedAudioPlayer: createAudioPlayer } = require("./helpers/audio-player");
 

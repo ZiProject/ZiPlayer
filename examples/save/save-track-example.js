@@ -1,4 +1,4 @@
-const { PlayerManager } = require("@ziplayer/core");
+const { PlayerManager } = require("@ziplayer/ziplayer");
 const { YouTubePlugin } = require("@ziplayer/plugins");
 const fs = require("fs");
 const path = require("path");

@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager, BasePlugin, CONTROLLER_RPC, PLAYER_RPC, PLAYER_QUERY } = require("../core/dist");
+const { PlayerManager, BasePlugin, CONTROLLER_RPC, PLAYER_RPC, PLAYER_QUERY } = require("../ziplayer/dist");
 
 class MockTTSPlugin extends BasePlugin {
 	name = "tts";

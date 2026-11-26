@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { PassThrough } = require("node:stream");
-const { StreamManager } = require("../core/dist");
+const { StreamManager } = require("../ziplayer/dist");
 
 const track = { id: "active-stream", title: "Active stream", source: "test" };
 

@@ -116,7 +116,7 @@ jobs:
           npm -C extensions run build
 
       - name: Bootstrap root package
-        run: npm install --no-save --package-lock=false --no-audit --no-fund ./core
+        run: npm install --no-save --package-lock=false --no-audit --no-fund ./ziplayer
 
       - name: Run tests
         id: tests

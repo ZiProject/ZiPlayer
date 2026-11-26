@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { PlayerManager, PlaybackMode } = require("../core/dist");
+const { PlayerManager, PlaybackMode } = require("../ziplayer/dist");
 
 test("playRemote establishes REMOTE mode and delegates controls to remote handle", async (t) => {
 	const mgr = new PlayerManager();

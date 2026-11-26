@@ -1,4 +1,4 @@
-export * from "./core";
+export * from "./ziplayer";
 export * from "./debug";
 export * from "./plugin";
 export * from "./extension";

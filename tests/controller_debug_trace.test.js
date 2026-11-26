@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createSharedControllers, BUS_REQUEST, BUS_OUTPUT, traceBusSignal } = require("../core/dist");
+const { createSharedControllers, BUS_REQUEST, BUS_OUTPUT, traceBusSignal } = require("../ziplayer/dist");
 
 // `debugSink` used to be an accepted-but-unused parameter of `createSharedControllers`.
 // ConnectionController/PreloadController/ResourceRefreshController/AntiStuckController now log

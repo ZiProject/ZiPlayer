@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { createOpusAudioResource, demuxOggOpusToPackets, demuxWebmOpusToPackets } = require("../core/dist");
+const { createOpusAudioResource, demuxOggOpusToPackets, demuxWebmOpusToPackets } = require("../ziplayer/dist");
 
 function createOggPage(headerType, granulePosition, serialNumber, pageSeq, segments) {
 	const segmentTable = [];

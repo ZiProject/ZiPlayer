@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createSharedControllers } = require("../core/dist");
+const { createSharedControllers } = require("../ziplayer/dist");
 
 // Failure accounting is bounded per player to prevent unbounded growth over long uptimes.
 // Drive the internal bookkeeping directly rather than the full recovery flow, which emits bus

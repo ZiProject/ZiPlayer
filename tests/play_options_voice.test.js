@@ -10,7 +10,7 @@ const {
 	BUS_OUTPUT,
 	PLAYER_QUERY,
 	BasePlugin,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 test("assertVoiceChannel validates GuildVoice channels and rejects other channel types", () => {
 	// Valid GuildVoice channels (type: 2 or type: 'GuildVoice')

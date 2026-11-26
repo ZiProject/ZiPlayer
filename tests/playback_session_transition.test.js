@@ -16,7 +16,7 @@ const {
 	CONTROLLER_RPC,
 	PLAYER_QUERY,
 	PLAYER_RPC,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 const waitFor = async (predicate) => {
 	for (let attempt = 0; attempt < 50; attempt++) {
@@ -460,7 +460,7 @@ test("Bus materializes seek and queueEnd public events", () => {
 });
 
 test("PreloadManager manages StreamInfo directly without AudioResource and preserves stream metadata on promotion", async () => {
-	const { PreloadManager, StreamManager } = require("../core/dist");
+	const { PreloadManager, StreamManager } = require("../ziplayer/dist");
 	const { Readable } = require("stream");
 
 	const streamManager = new StreamManager();

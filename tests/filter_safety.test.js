@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
 
-const { FilterEngine, isSafeCustomFilter } = require("../core/dist");
+const { FilterEngine, isSafeCustomFilter } = require("../ziplayer/dist");
 
 test("isSafeCustomFilter accepts ordinary audio filter graphs", () => {
 	for (const filter of [

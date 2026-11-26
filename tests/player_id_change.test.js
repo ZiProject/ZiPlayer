@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { BUS_EVENT, PlayerManager } = require("../core/dist");
+const { BUS_EVENT, PlayerManager } = require("../ziplayer/dist");
 
 function makeTrack(id) {
 	return { id, title: id, url: `https://example.com/${id}`, duration: 1, requestedBy: "tester", source: "test" };

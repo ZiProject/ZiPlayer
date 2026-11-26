@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PlayerManager } = require("../core/dist");
+const { PlayerManager } = require("../ziplayer/dist");
 
 const waitFor = async (predicate) => {
 	for (let attempt = 0; attempt < 100; attempt++) {
@@ -191,7 +191,7 @@ test("player.queue throws after the player is destroyed", async (t) => {
 });
 
 test("PlaybackOrchestrator.dispose() resolves only after every player state finished cleanup", async () => {
-	const { Bus, PlaybackSessionController, createPlaybackOrchestrator } = require("../core/dist");
+	const { Bus, PlaybackSessionController, createPlaybackOrchestrator } = require("../ziplayer/dist");
 	const bus = new Bus();
 	const sessionController = new PlaybackSessionController(bus);
 	const orchestrator = createPlaybackOrchestrator(bus, { sessionController });
@@ -216,7 +216,7 @@ test("PlaybackOrchestrator.dispose() resolves only after every player state fini
 });
 
 test("PlaybackOrchestrator.dispose() cleans other player states when one fails, then reports the failure", async () => {
-	const { Bus, PlaybackSessionController, createPlaybackOrchestrator } = require("../core/dist");
+	const { Bus, PlaybackSessionController, createPlaybackOrchestrator } = require("../ziplayer/dist");
 	const bus = new Bus();
 	const sessionController = new PlaybackSessionController(bus);
 	const orchestrator = createPlaybackOrchestrator(bus, { sessionController });
@@ -380,7 +380,7 @@ test("a failed create() releases what it attached and the guild can be created a
 });
 
 test("createSharedControllers builds the whole set from a Bus alone (no PlayerManager needed)", () => {
-	const { Bus, createSharedControllers } = require("../core/dist");
+	const { Bus, createSharedControllers } = require("../ziplayer/dist");
 	const bus = new Bus();
 	const controllers = createSharedControllers({ bus });
 

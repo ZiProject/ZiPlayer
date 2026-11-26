@@ -1,4 +1,4 @@
-﻿const { PlayerManager } = require("../../core/dist");
+﻿const { PlayerManager } = require("../../ziplayer/dist");
 const { YouTubePlugin } = require("../../plugins/dist");
 const { Client, GatewayIntentBits } = require("discord.js");
 require("dotenv").config();

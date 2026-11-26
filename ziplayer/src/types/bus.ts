@@ -188,16 +188,15 @@ export type PlayerEventArgsMap = {
 	) ?
 		[]
 	: K extends (
-
-			| "TRACK_LOADING"
-			| "TRACK_LOADED"
-			| "TRACK_STARTED"
-			| "TRACK_END"
-			| "STREAM_ABORTED"
-			| "playbackStateChanged"
-			| "playbackSessionCreated"
-			| "RECOVERY_STARTED"
-			| "RECOVERY_FAILED"
+		| "TRACK_LOADING"
+		| "TRACK_LOADED"
+		| "TRACK_STARTED"
+		| "TRACK_END"
+		| "STREAM_ABORTED"
+		| "playbackStateChanged"
+		| "playbackSessionCreated"
+		| "RECOVERY_STARTED"
+		| "RECOVERY_FAILED"
 	) ?
 		[PlaybackSessionSnapshot]
 	: K extends "TRACK_ERROR" ? [PlaybackSessionSnapshot, Error]
@@ -277,7 +276,7 @@ export interface PlayerRpcMap {
 	play: {
 		request: {
 			query: string | Track | SearchResult | null;
-			requestedBy?: import("./core").TrackRequester;
+			requestedBy?: import("./ziplayer").TrackRequester;
 			plugin?: string | string[];
 		};
 		response: { ok: boolean; track: Track | null } | boolean;
@@ -291,7 +290,7 @@ export interface PlayerRpcMap {
 	"connection.webAudio.clear": { request: undefined; response: void };
 	"connection.webAudio.list": { request: undefined; response: WebAudioSubscriberInfo[] };
 	search: {
-		request: { query: string; requestedBy?: import("./core").TrackRequester; plugin?: string | string[] };
+		request: { query: string; requestedBy?: import("./ziplayer").TrackRequester; plugin?: string | string[] };
 		response: SearchResult;
 	};
 	"search.cache.get": { request: { query: string }; response: SearchResult | null };
@@ -305,7 +304,7 @@ export interface PlayerRpcMap {
 	"queue.clear": { request: undefined; response: void };
 	"queue.addMultiple": { request: { tracks: Track[] }; response: number };
 	"queue.insert": {
-		request: { query: string | Track | Track[]; index?: number; requestedBy?: import("./core").TrackRequester };
+		request: { query: string | Track | Track[]; index?: number; requestedBy?: import("./ziplayer").TrackRequester };
 		response: boolean;
 	};
 	"queue.remove": { request: { index: number }; response: Track | null };

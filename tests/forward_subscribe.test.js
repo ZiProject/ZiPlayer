@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus, createSharedControllers, PlaybackMode, PLAYER_QUERY } = require("../core/dist");
+const { Bus, createSharedControllers, PlaybackMode, PLAYER_QUERY } = require("../ziplayer/dist");
 
 /**
  * Fake queries are registered BEFORE createSharedControllers (the bus answers from the first

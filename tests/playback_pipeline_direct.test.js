@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { Readable } = require("node:stream");
 const { StreamType, AudioPlayerStatus } = require("@discordjs/voice");
-const { Bus, PlaybackController, PlayerManager } = require("../core/dist");
+const { Bus, PlaybackController, PlayerManager } = require("../ziplayer/dist");
 
 function createMockAudioPlayer() {
 	return Object.assign(new EventEmitter(), {

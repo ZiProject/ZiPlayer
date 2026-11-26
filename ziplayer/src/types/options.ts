@@ -50,7 +50,7 @@ export interface PlaybackPlayControllerOptions {
 }
 export interface SaveControllerOptions {
 	middleware?: TrackMiddleware[];
-	middlewareContext: import("./core").TrackMiddlewareContext;
+	middlewareContext: import("./ziplayer").TrackMiddlewareContext;
 	resolveStream: (track: Track, options?: { signal?: AbortSignal }) => Promise<StreamInfo | null | undefined>;
 	resolveVideoStream: (track: Track, options?: { signal?: AbortSignal }) => Promise<StreamInfo | null | undefined>;
 	ffmpegPath?: string | null;

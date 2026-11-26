@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { QueueController, PlayerAction, Bus } = require("../core/dist");
+const { QueueController, PlayerAction, Bus } = require("../ziplayer/dist");
 
 function makeTrack(id = "t1", title = "Track 1") {
 	return {

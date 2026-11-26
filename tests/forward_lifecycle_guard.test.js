@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus, createSharedControllers, PlaybackMode, BUS_EVENT, PLAYER_QUERY } = require("../core/dist");
+const { Bus, createSharedControllers, PlaybackMode, BUS_EVENT, PLAYER_QUERY } = require("../ziplayer/dist");
 
 test("forward mode ignores queue-empty leave and clears pending timers", async (t) => {
 	const bus = new Bus();

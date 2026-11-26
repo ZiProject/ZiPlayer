@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PlayerManager } = require("../core/dist");
+const { PlayerManager } = require("../ziplayer/dist");
 
 // `PlayerManager.attachPlayerControllers()` is called exactly once per playerId in normal
 // operation (guarded by `players.has(guildId)` checks), but nothing previously stopped a caller
@@ -101,7 +101,7 @@ test("attach() re-run for an already-attached playerId does not orphan the old r
 test("attach() re-run for an already-attached playerId does not duplicate PlayerEventBridge bus subscriptions", async (t) => {
 	const mgr = new PlayerManager({ autoCleanup: false });
 	t.after(() => mgr.destroy());
-	const { BUS_EVENT } = require("../core/dist");
+	const { BUS_EVENT } = require("../ziplayer/dist");
 
 	mgr.attachPlayerControllers(PLAYER_ID, {});
 	mgr.attachPlayerControllers(PLAYER_ID, {});

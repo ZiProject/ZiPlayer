@@ -12,7 +12,7 @@ const {
 	Player,
 	PlayerEventBridge,
 	PlayerEventDebug,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 const waitFor = async (predicate, timeoutMs = 1000) => {
 	const start = Date.now();

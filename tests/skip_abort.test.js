@@ -10,7 +10,7 @@ const {
 	QueueController,
 	PlaybackSessionController,
 	Player,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 const waitFor = async (predicate) => {
 	for (let attempt = 0; attempt < 50; attempt++) {

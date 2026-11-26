@@ -10,7 +10,7 @@ const {
 	PlaybackMode,
 	PLAYER_ACTION,
 	PLAYER_QUERY,
-} = require("../core/dist");
+} = require("../ziplayer/dist");
 
 test("leaveOnEmpty waits for an empty voice channel and disconnects despite active playback", async (t) => {
 	const bus = new Bus();

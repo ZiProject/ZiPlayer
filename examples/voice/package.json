@@ -16,6 +16,6 @@
 		"@ziplayer/plugin": "file:../../plugins",
 		"discord.js": "^14.22.1",
 		"dotenv": "^17.2.2",
-		"ziplayer": "file:../../core"
+		"ziplayer": "file:../../ziplayer"
 	}
 }

@@ -63,7 +63,9 @@ async function playInGuild(guildId: string, voiceChannel: VoiceChannel, query: s
 		leaveOnEnd: true,
 		leaveOnEmpty: true,
 		volume: 80,
-		userdata: {/*User store data*/},
+		userdata: {
+			/*User store data*/
+		},
 	});
 
 	if (!player.connection) await player.connect(voiceChannel);
@@ -161,7 +163,7 @@ These are synchronous reads. Register manager-wide events with the typed `manage
 | `playerDestroy`               | `(player)`                |
 
 The first event argument is the affected `Player`, which is useful when one manager serves multiple guilds. See `ManagerEvents` in
-[`src/types/core.ts`](src/types/core.ts) for the complete event list and exact argument types.
+[`src/types/ziplayer.ts`](src/types/ziplayer.ts) for the complete event list and exact argument types.
 
 ### Lifecycle and Configuration
 
@@ -177,8 +179,8 @@ The first event argument is the affected `Player`, which is useful when one mana
 - A managed player's public ID can be changed at runtime with `player.changePlayerId(newId)` or
   `manager.changePlayerId(currentId, newId)`. This preserves the current controller state and playback; it changes manager lookup
   identity only and does not migrate the Discord voice connection to another guild.
-- The canonical option definitions are `PlayerManagerOptions` and `PlayerOptions` in [`src/types/core.ts`](src/types/core.ts).
-  Prefer those definitions over guessing option names or defaults.
+- The canonical option definitions are `PlayerManagerOptions` and `PlayerOptions` in
+  [`src/types/ziplayer.ts`](src/types/ziplayer.ts). Prefer those definitions over guessing option names or defaults.
 
 ### Unified Browser and Discord Audio Output (Shared AudioResource and Volume)
 

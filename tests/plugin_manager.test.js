@@ -1,8 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { PluginManager } = require("../core/dist/plugins");
-const { BasePlugin } = require("../core/dist/plugins/BasePlugin");
+const { PluginManager } = require("../ziplayer/dist/plugins");
+const { BasePlugin } = require("../ziplayer/dist/plugins/BasePlugin");
 
 class DummyPlugin extends BasePlugin {
 	constructor() {

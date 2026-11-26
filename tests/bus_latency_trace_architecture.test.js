@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus, BusLatencyTrace } = require("../core/dist");
+const { Bus, BusLatencyTrace } = require("../ziplayer/dist");
 
 test("Bus does not own latency trace state and BusLatencyTrace records without logging", () => {
 	const bus = new Bus();

@@ -1,4 +1,4 @@
-import { PlayerManager } from "@ziplayer/core";
+import { PlayerManager } from "@ziplayer/ziplayer";
 import { YouTubePlugin } from "@ziplayer/plugins";
 import fs from "fs";
 import path from "path";

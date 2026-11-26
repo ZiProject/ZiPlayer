@@ -12,6 +12,6 @@
 	"dependencies": {
 		"@ziplayer/extension": "file:../../extensions",
 		"@ziplayer/plugin": "file:../../plugins",
-		"ziplayer": "file:../../core"
+		"ziplayer": "file:../../ziplayer"
 	}
 }

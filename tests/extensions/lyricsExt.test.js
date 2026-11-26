@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { ExtensionManager, PlayerManager } = require("../../core/dist");
+const { ExtensionManager, PlayerManager } = require("../../ziplayer/dist");
 const { lyricsExt } = require("../../extension/dist");
 
 function makeTrack(id = "t1", title = "Track 1", author) {
