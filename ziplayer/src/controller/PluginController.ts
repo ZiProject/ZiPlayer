@@ -1,4 +1,5 @@
 import type { Bus } from "../structures/Bus";
+import { playerDataMap } from "../structures/PlayerDataRegistry";
 import { PluginManager } from "../plugins";
 import type { BasePlugin } from "../plugins/BasePlugin";
 import type { PlayerManager } from "../structures/PlayerManager";
@@ -13,6 +14,10 @@ import type { DebugLogger } from "../types";
 export class PluginController {
 	private readonly playerIds = new Set<string>();
 	private readonly pluginManager: PluginManager;
+	private readonly bus: Bus;
+	private get playerPlugins(): Map<string, BasePlugin[]> {
+		return playerDataMap(this.bus, "controller.plugin.list");
+	}
 
 	constructor(
 		bus: Bus,
@@ -21,6 +26,7 @@ export class PluginController {
 		debug?: DebugLogger,
 		options: Omit<PluginManagerOptions, "debug"> = {},
 	) {
+		this.bus = bus;
 		this.pluginManager = new PluginManager(null, owner, { ...options, debug });
 		for (const pluginOption of plugins) {
 			try {
@@ -102,18 +108,23 @@ export class PluginController {
 		if (this.playerIds.has(playerId)) this.detach(playerId);
 		this.pluginManager.attachPlayer(playerId, streamManager, options.extractorTimeout);
 		this.playerIds.add(playerId);
+		this.syncPlayerPlugins(playerId);
 		return this.pluginManager;
 	}
 	registerPlugin(playerId: string, plugin: BasePlugin): void {
 		const manager = this.manager(playerId);
 		if (!manager) throw new Error(`PluginController has no manager for player "${playerId}"`);
 		manager.registerPlayerPlugin(playerId, plugin);
+		this.syncPlayerPlugins(playerId);
 	}
 	registerSharedPlugin(plugin: BasePlugin): void {
 		this.pluginManager.register(plugin);
+		for (const playerId of this.playerIds) this.syncPlayerPlugins(playerId);
 	}
 	unregisterSharedPlugin(name: string): boolean {
-		return this.pluginManager.unregister(name);
+		const removed = this.pluginManager.unregister(name);
+		for (const playerId of this.playerIds) this.syncPlayerPlugins(playerId);
+		return removed;
 	}
 	getPlugins(): BasePlugin[] {
 		return this.pluginManager.getAll();
@@ -123,7 +134,12 @@ export class PluginController {
 	}
 	detach(playerId: string): void {
 		if (!this.playerIds.delete(playerId)) return;
+		this.playerPlugins.delete(playerId);
 		this.pluginManager.detachPlayer(playerId);
+	}
+	private syncPlayerPlugins(playerId: string): void {
+		if (!this.playerIds.has(playerId)) return;
+		this.playerPlugins.set(playerId, this.pluginManager.getAll(playerId));
 	}
 	public getManager(playerId: string): PluginManager | undefined {
 		return this.playerIds.has(playerId) ? this.pluginManager : undefined;

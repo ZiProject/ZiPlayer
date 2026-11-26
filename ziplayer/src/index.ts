@@ -4,7 +4,9 @@ export { Player, assertVoiceChannel } from "./structures/Player";
 export type { PlayerWebAudioRegistration } from "./structures/Player";
 export { PlayerManager } from "./structures/PlayerManager";
 export { Bus } from "./structures/Bus";
+export { PlayerData, PlayerDataRegistry, playerDataMap } from "./structures/PlayerDataRegistry";
 export {
+	BUS_CHANNEL,
 	BUS_REQUEST,
 	BUS_OUTPUT,
 	CONTROLLER_RPC,
@@ -15,6 +17,7 @@ export {
 	traceBusSignal,
 } from "./structures/BusContract";
 export type {
+	BusChannelKey,
 	BusRequestKey,
 	BusOutputKey,
 	ControllerRpcKey,

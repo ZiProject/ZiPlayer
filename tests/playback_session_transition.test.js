@@ -386,30 +386,35 @@ test("TrackLoader rejects new loads after dispose", async () => {
 test("Player.getTime follows the active session across track transitions and seek", () => {
 	const bus = new Bus();
 	const guildId = "test-guild";
+	const { PlayerDataRegistry } = require("../ziplayer/dist");
+	const registry = PlayerDataRegistry.for(bus);
+	const playbackSlots = registry.playerDataMap("controller.playback.slots");
+	const queueStates = registry.playerDataMap("controller.queue.states");
+
 	let activeSession = new PlaybackSession();
 	const track1 = { id: "track-1", title: "Track 1", duration: 180000 };
 	const track2 = { id: "track-2", title: "Track 2", duration: 240000 };
 
-	bus.registerQuery("playbackSession", () => activeSession.snapshot());
-	bus.registerQuery("position", () => activeSession.position);
-	bus.registerQuery("currentTrack", () => activeSession.track);
-
 	activeSession.begin(track1);
 	activeSession.markPlaying();
 	activeSession.updatePosition(12000);
-	const player = Object.create(Player.prototype);
-	player.bus = bus;
-	player.guildId = guildId;
+	playbackSlots.set(guildId, { activeSession });
+	queueStates.set(guildId, { currentTrack: track1 });
+
+	const player = new Player(guildId, bus);
 	assert.equal(player.getTime().current, 12000);
 
 	activeSession = new PlaybackSession();
 	activeSession.begin(track2);
 	activeSession.markPlaying();
+	playbackSlots.set(guildId, { activeSession });
+	queueStates.set(guildId, { currentTrack: track2 });
 	assert.equal(activeSession.position, 0);
 	assert.equal(player.getTime().current, 0);
 
 	activeSession.updatePosition(42000);
 	assert.equal(player.getTime().current, 42000);
+	player.destroy();
 });
 
 test("stop invalidates an in-flight play RPC", async () => {

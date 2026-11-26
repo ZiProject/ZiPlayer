@@ -2,7 +2,7 @@ import { EventEmitter } from "events";
 import { LRUCache } from "lru-cache";
 import { Player } from "./Player";
 import { Bus } from "./Bus";
-import { PlayerData, PlayerDataRegistry } from "./PlayerDataRegistry";
+import { PlayerData, PlayerDataRegistry, playerDataMap } from "./PlayerDataRegistry";
 import {
 	PlaybackMode,
 	PlayerManagerOptions,
@@ -138,46 +138,93 @@ export declare interface PlayerManager {
 }
 
 class PlayerMonitoring {
-	constructor(private readonly controllers: SharedControllerSet) {}
+	constructor(private readonly bus: Bus) {}
 
 	getSnapshot(): PlayerStats {
-		const playback = this.controllers.playback?.aggregateSnapshot() ?? { playing: 0, paused: 0, idle: 0, total: 0 };
-		const queue = this.controllers.queue?.aggregateSnapshot() ?? { totalTracks: 0 };
-		const streams = this.controllers.stream?.aggregateSnapshot() ?? { active: 0, loading: 0 };
-		const preload = this.controllers.preload?.aggregateSnapshot() ?? { active: 0 };
-		const transitions = this.controllers.transition?.aggregateSnapshot() ?? { active: 0 };
-		const forward = this.controllers.forward?.aggregateSnapshot() ?? { leader: 0, follower: 0, healthStatus: [] };
-		const players = this.controllers.playback?.countAttached() ?? this.controllers.connection?.countAttached() ?? 0;
-		const connectedPlayers = this.controllers.connection?.countConnected() ?? 0;
+		const playbackSlots = playerDataMap<any>(this.bus, "controller.playback.slots");
+		const queueStates = playerDataMap<any>(this.bus, "controller.queue.states");
+		const streamStates = playerDataMap<any>(this.bus, "controller.stream.states");
+		const preloadStates = playerDataMap<any>(this.bus, "controller.preload.states");
+		const transitionStates = playerDataMap<any>(this.bus, "controller.transition.states");
+		const forwardStates = playerDataMap<any>(this.bus, "controller.forward.states");
+		const connectionSlots = playerDataMap<any>(this.bus, "controller.connection.slots");
+
+		let playing = 0;
+		let paused = 0;
+		let idle = 0;
+		for (const slot of playbackSlots.values()) {
+			const status = slot?.audioPlayer?.state?.status;
+			if (status === "playing") playing++;
+			else if (status === "paused") paused++;
+			else idle++;
+		}
+
+		let totalTracks = 0;
+		for (const state of queueStates.values()) {
+			totalTracks += state?.tracks?.length ?? 0;
+		}
+
+		let activeStreams = 0;
+		let loadingStreams = 0;
+		for (const state of streamStates.values()) {
+			if (state?.active) activeStreams++;
+			const stats = state?.streamManager?.getStats?.();
+			if (stats && typeof stats.active === "number") activeStreams += stats.active;
+			if (stats && typeof stats.loading === "number") loadingStreams += stats.loading;
+		}
+
+		let activePreload = 0;
+		for (const state of preloadStates.values()) {
+			if (state?.preload || state?.generation) activePreload++;
+		}
+
+		let activeTransitions = 0;
+		for (const settings of transitionStates.values()) {
+			if (settings?.enabled) activeTransitions++;
+		}
+
+		let leader = 0;
+		let follower = 0;
+		const forwardHealthStatus: any[] = [];
+		for (const [playerId, state] of forwardStates.entries()) {
+			const role = state?.followers?.size > 0 ? "leader" : state?.leaderId ? "follower" : "none";
+			if (role === "leader") leader++;
+			if (role === "follower") follower++;
+			forwardHealthStatus.push({
+				guildId: playerId,
+				healthy: true,
+				role,
+				issues: [],
+				details: {
+					leaderId: state?.leaderId,
+					followerCount: state?.followers?.size ?? 0,
+					connectionState: connectionSlots.get(playerId)?.connection?.state?.status,
+				},
+			});
+		}
+
+		let connectedPlayers = 0;
+		for (const slot of connectionSlots.values()) {
+			if (slot?.connection || (slot?.webAudioOutputs?.size ?? 0) > 0) connectedPlayers++;
+		}
+
+		const players = playbackSlots.size || connectionSlots.size;
 
 		return {
 			players,
 			totalPlayers: players,
-			playback: {
-				playing: playback.playing,
-				paused: playback.paused,
-				idle: playback.idle,
-			},
-			streams: {
-				active: streams.active,
-				loading: streams.loading,
-			},
-			queues: {
-				totalTracks: queue.totalTracks,
-			},
-			preload: {
-				active: preload.active,
-			},
-			transitions: {
-				active: transitions.active,
-			},
-			leader: forward.leader,
-			follower: forward.follower,
-			activePlayers: playback.playing,
-			pausedPlayers: playback.paused,
+			playback: { playing, paused, idle },
+			streams: { active: activeStreams, loading: loadingStreams },
+			queues: { totalTracks },
+			preload: { active: activePreload },
+			transitions: { active: activeTransitions },
+			leader,
+			follower,
+			activePlayers: playing,
+			pausedPlayers: paused,
 			connectedPlayers,
-			totalTracksInQueue: queue.totalTracks,
-			forwardHealthStatus: forward.healthStatus,
+			totalTracksInQueue: totalTracks,
+			forwardHealthStatus,
 		};
 	}
 }
@@ -344,7 +391,7 @@ export class PlayerManager extends EventEmitter {
 				}
 			}
 		});
-		this.monitoring = new PlayerMonitoring(this.controllers);
+		this.monitoring = new PlayerMonitoring(this.bus);
 
 		this.extensions = options.extensions || [];
 		this.extractorTimeout = options.extractorTimeout ?? 10000;
@@ -559,9 +606,10 @@ export class PlayerManager extends EventEmitter {
 		});
 		this.controllers.antiStuck?.attach(playerId, { ...options?.antiStuck, debug: channel("AntiStuckController") });
 		this.controllers.save?.attach(playerId, {
-			middleware: [async (track) => this.controllers.trackLoader.applyMiddleware(playerId, track)],
+			middleware: [async (track) => this.bus.requestRpc(playerId, PLAYER_RPC.trackMiddleware, { track })],
 			middlewareContext: { playerId, manager: this } as any,
-			resolveStream: (track, options) => pluginManager.getStream(track, { context: { playerId, signal: options?.signal } }),
+			resolveStream: (track, options) =>
+				this.bus.requestRpc(playerId, PLAYER_RPC.pluginGetStream, { track }, { signal: options?.signal }),
 			resolveVideoStream: (track, options) => pluginManager.getVideo(track, { playerId, signal: options?.signal }),
 			debug: channel("SaveController"),
 		});

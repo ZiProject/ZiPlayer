@@ -257,10 +257,85 @@ export type PlayerRequestProgress<K extends PlayerRequestInputType> =
 	PlayerRequestReply<K> extends { progress: infer P } ? P : never;
 export interface PlayerRequestOptions<K extends PlayerRequestInputType = PlayerRequestInputType> {
 	timeoutMs?: number;
+	ackTimeoutMs?: number;
 	signal?: AbortSignal;
 	onProgress?: (event: PlayerRequestProgress<K>) => void;
 }
 export type BusRequestErrorReason = "timeout" | "aborted" | "disposed" | "unhandled";
+
+export type BusPoolPhase = "request" | "ack" | "progress" | "result" | "error" | "rejected" | "timeout";
+
+export interface BusPoolRequest<TPayload = any> {
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly payload: TPayload;
+	readonly timestamp: number;
+	readonly signal: AbortSignal;
+	readonly kind?: "request" | "rpc" | "action" | "query";
+}
+
+export interface BusPoolAck {
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly controller: string;
+	readonly timestamp: number;
+}
+
+export interface BusPoolProgress<TProgress = any> {
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly controller?: string;
+	readonly progress: TProgress;
+	readonly timestamp: number;
+}
+
+export interface BusPoolResult<TResult = any> {
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly controller?: string;
+	readonly result: TResult;
+	readonly timestamp: number;
+}
+
+export interface BusPoolError {
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly controller?: string;
+	readonly error: Error;
+	readonly timestamp: number;
+}
+
+export interface BusPoolRejected {
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly reason: BusRequestErrorReason;
+	readonly error: Error;
+	readonly timestamp: number;
+}
+
+export interface BusPoolStatus {
+	readonly phase: BusPoolPhase;
+	readonly requestId: PlayerRequestId;
+	readonly playerId: string;
+	readonly type: string;
+	readonly controller?: string;
+	readonly reason?: BusRequestErrorReason;
+	readonly message?: string;
+	readonly durationMs?: number;
+	readonly timestamp: number;
+}
+
+export interface BusOptions {
+	ackTimeoutMs?: number;
+	defaultTimeoutMs?: number;
+	latencyTrace?: import("../controller/BusLatencyTrace").BusLatencyTrace;
+}
 
 export interface BusRpcContext {
 	readonly playerId: string;
@@ -270,6 +345,7 @@ export interface BusRpcContext {
 }
 export interface BusRpcOptions {
 	timeoutMs?: number;
+	ackTimeoutMs?: number;
 	signal?: AbortSignal;
 }
 export interface PlayerRpcMap {
@@ -315,6 +391,12 @@ export interface PlayerRpcMap {
 	"queue.serialize": { request: undefined; response: object };
 	"queue.restore": { request: { state: object }; response: void };
 	"queue.restoreNext": { request: { previousCurrent: Track | null; nextTrack: Track | null }; response: void };
+	"queue.move": { request: { fromIndex: number; toIndex: number }; response: boolean };
+	"queue.swap": { request: { indexA: number; indexB: number }; response: boolean };
+	"queue.removeMultiple": { request: { indices: number[] }; response: Track[] };
+	"queue.removeWhere": { request: { predicate: (track: Track, index: number) => boolean }; response: Track[] };
+	"queue.clearHistory": { request: undefined; response: void };
+	"queue.reset": { request: undefined; response: void };
 	"playback.destroyCurrentStream": { request: undefined; response: void };
 	"playback.recover": { request: { track: Track; session: unknown }; response: TrackLoadResult };
 	"playback.loadFresh": { request: { track: Track; session: unknown }; response: TrackLoadResult };
@@ -379,6 +461,10 @@ export interface PlayerRpcMap {
 	"extension.invoke": { request: { extension: string; method: string; context: any; payload?: any }; response: any };
 	"filter.list": { request: Record<string, never> | undefined; response: any };
 	"filter.set": { request: { filter: string; value: unknown }; response: any };
+	"filter.apply": { request: { filter: string | import("./filter").AudioFilter }; response: boolean };
+	"filter.applyMany": { request: { filters: (string | import("./filter").AudioFilter)[] }; response: boolean };
+	"filter.remove": { request: { filterName: string }; response: boolean };
+	"filter.clear": { request: undefined; response: boolean };
 	save: { request: { track: Track; options?: SaveOptions | string }; response: Readable };
 	"save.video": { request: { track: Track; options?: SaveVideoOptions | string }; response: Readable };
 	"lifecycle.scheduleLeave": { request: { reason?: "track-end" | "queue-empty" | "manual" }; response: void };

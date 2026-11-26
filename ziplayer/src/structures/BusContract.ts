@@ -56,6 +56,18 @@ export type {
 	TtsStopRequest,
 } from "../types";
 
+export const BUS_CHANNEL = {
+	request: "bus:request",
+	ack: "bus:ack",
+	progress: "bus:progress",
+	result: "bus:result",
+	error: "bus:error",
+	rejected: "bus:rejected",
+	status: "bus:status",
+	event: "bus:event",
+} as const;
+export type BusChannelKey = keyof typeof BUS_CHANNEL;
+
 // ---------------------------------------------------------------------
 // The `request()` message pairs: every `PlayerInput["type"]` the bus
 // accepts. Response/progress types live in `PlayerRequestReplyMap`.
@@ -221,6 +233,12 @@ export const PLAYER_RPC = {
 	queueSerialize: "queue.serialize",
 	queueRestore: "queue.restore",
 	queueRestoreNext: "queue.restoreNext",
+	queueMove: "queue.move",
+	queueSwap: "queue.swap",
+	queueRemoveMultiple: "queue.removeMultiple",
+	queueRemoveWhere: "queue.removeWhere",
+	queueClearHistory: "queue.clearHistory",
+	queueReset: "queue.reset",
 	playbackDestroyCurrentStream: "playback.destroyCurrentStream",
 	playbackRecover: "playback.recover",
 	playbackLoadFresh: "playback.loadFresh",
@@ -275,6 +293,10 @@ export const PLAYER_RPC = {
 	extensionInvoke: "extension.invoke",
 	filterList: "filter.list",
 	filterSet: "filter.set",
+	filterApply: "filter.apply",
+	filterApplyMany: "filter.applyMany",
+	filterRemove: "filter.remove",
+	filterClear: "filter.clear",
 	save: "save",
 	saveVideo: "save.video",
 	lifecycleScheduleLeave: "lifecycle.scheduleLeave",

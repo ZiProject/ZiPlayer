@@ -9,7 +9,7 @@ const { spawn } = require("node:child_process");
 // - inspects active handles and their hasRef() state
 // - stays alive long enough for the parent test to collect diagnostics
 const CHILD_SCRIPT = `
-const { PlayerManager } = require(${JSON.stringify(path.join(__dirname, "..", "core", "dist"))});
+const { PlayerManager } = require(${JSON.stringify(path.join(__dirname, "..", "ziplayer", "dist"))});
 
 const manager = new PlayerManager({ autoCleanup: true });
 

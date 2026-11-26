@@ -38,8 +38,8 @@ function ensureBuild({ name, dir, entry, configFiles, script }) {
 
 // Core: fast build (no .d.ts) because tests only load the JS output.
 let status = ensureBuild({
-	name: "core (fast, no .d.ts)",
-	dir: "core",
+	name: "ziplayer (fast, no .d.ts)",
+	dir: "ziplayer",
 	entry: "index.js",
 	configFiles: ["package.json", "tsup.config.ts", "tsconfig.json"],
 	script: "build:fast",

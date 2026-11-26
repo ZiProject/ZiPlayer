@@ -3,12 +3,12 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const {
 	Player,
+	PlayerDataRegistry,
 	assertVoiceChannel,
 	Bus,
 	PLAYER_RPC,
 	BUS_REQUEST,
 	BUS_OUTPUT,
-	PLAYER_QUERY,
 	BasePlugin,
 } = require("../ziplayer/dist");
 
@@ -148,9 +148,11 @@ test("player.play auto-connects to valid voiceChannel and rejects invalid channe
 		state: { status: "ready" },
 		joinConfig: { channelId: "vc-guild-123" },
 	};
+	const connectionSlots = PlayerDataRegistry.for(bus).playerDataMap("controller.connection.slots");
 
 	bus.onInput(BUS_REQUEST.connectionConnect, (event) => {
 		connectedChannel = event.channel;
+		connectionSlots.set(playerId, { connection: mockConnection, webAudioOutputs: new Map() });
 		bus.emitOutput({
 			type: BUS_OUTPUT.connectionConnected,
 			requestId: event.requestId,
@@ -159,9 +161,6 @@ test("player.play auto-connects to valid voiceChannel and rejects invalid channe
 			connection: mockConnection,
 		});
 	});
-
-	// Register query so Player.connection sees the connection
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => (connectedChannel ? mockConnection : null));
 
 	// Rejects invalid channel with TypeError
 	await assert.rejects(() => player.play("song", { voiceChannel: { id: "text-chan", type: 0 } }), TypeError);

@@ -471,6 +471,26 @@ export class FilterController {
 				typeof value === "string" ? !["", "false", "0", "off", "no"].includes(value.trim().toLowerCase()) : Boolean(value);
 			return enabled ? engine.applyFilter(filter) : engine.removeFilter(filter);
 		});
+		bus.registerRpc<{ filter: string | AudioFilter }, boolean>(PLAYER_RPC.filterApply, async ({ filter }, ctx) => {
+			const engine = this.engines.get(ctx.playerId);
+			if (!engine) return false;
+			return engine.applyFilter(filter);
+		});
+		bus.registerRpc<{ filters: (string | AudioFilter)[] }, boolean>(PLAYER_RPC.filterApplyMany, async ({ filters }, ctx) => {
+			const engine = this.engines.get(ctx.playerId);
+			if (!engine) return false;
+			return engine.applyFilters(filters);
+		});
+		bus.registerRpc<{ filterName: string }, boolean>(PLAYER_RPC.filterRemove, async ({ filterName }, ctx) => {
+			const engine = this.engines.get(ctx.playerId);
+			if (!engine) return false;
+			return engine.removeFilter(filterName);
+		});
+		bus.registerRpc<void, boolean>(PLAYER_RPC.filterClear, async (_req, ctx) => {
+			const engine = this.engines.get(ctx.playerId);
+			if (!engine) return false;
+			return engine.clearAll();
+		});
 	}
 
 	attach(

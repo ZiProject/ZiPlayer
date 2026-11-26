@@ -14,7 +14,7 @@ import type { PlaybackSession } from "./PlaybackSession";
 import type { PreloadManager } from "./PreloadManager";
 import { Bus } from "./Bus";
 import { playerDataMap } from "./PlayerDataRegistry";
-import { CONTROLLER_RPC } from "./BusContract";
+import { CONTROLLER_RPC, PLAYER_RPC } from "./BusContract";
 import { queryPlaybackSession } from "./PlaybackSession";
 import { isAbortError } from "../utils/errors";
 
@@ -234,8 +234,15 @@ export class TrackLoader {
 		const key = this.key(track);
 		let retry = slot.failures.get(key) ?? 0;
 		let lastError: unknown;
-		if (slot.recovery.reusePreloadFirst && this.preloadManager) {
-			const preload = this.preloadManager.takePreloaded(slot.playerId, track);
+		if (slot.recovery.reusePreloadFirst) {
+			const preload =
+				this.stateBus.hasRpc(PLAYER_RPC.preloadPromote) ?
+					this.stateBus.requestRpcSync<{ track: Track }, import("../types").PromotedPreload | null>(
+						slot.playerId,
+						PLAYER_RPC.preloadPromote,
+						{ track },
+					)
+				:	this.preloadManager?.takePreloaded(slot.playerId, track);
 			if (preload) {
 				slot.debugLog(`[TrackLoader] Using preloaded stream for: ${track.title}`);
 				return {

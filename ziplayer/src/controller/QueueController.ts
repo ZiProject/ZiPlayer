@@ -498,6 +498,21 @@ export class QueueController {
 			else target.clearWillNext();
 			return target.willNext;
 		});
+		bus.registerRpc<{ fromIndex: number; toIndex: number }, boolean>(PLAYER_RPC.queueMove, ({ fromIndex, toIndex }, ctx) =>
+			state(ctx.playerId).move(fromIndex, toIndex),
+		);
+		bus.registerRpc<{ indexA: number; indexB: number }, boolean>(PLAYER_RPC.queueSwap, ({ indexA, indexB }, ctx) =>
+			state(ctx.playerId).swap(indexA, indexB),
+		);
+		bus.registerRpc<{ indices: number[] }, Track[]>(PLAYER_RPC.queueRemoveMultiple, ({ indices }, ctx) =>
+			state(ctx.playerId).removeMultiple(indices),
+		);
+		bus.registerRpc<{ predicate: (track: Track, index: number) => boolean }, Track[]>(
+			PLAYER_RPC.queueRemoveWhere,
+			({ predicate }, ctx) => state(ctx.playerId).removeWhere(predicate),
+		);
+		bus.registerRpc<void, void>(PLAYER_RPC.queueClearHistory, (_req, ctx) => state(ctx.playerId).clearHistory());
+		bus.registerRpc<void, void>(PLAYER_RPC.queueReset, (_req, ctx) => state(ctx.playerId).reset());
 	}
 
 	attach(playerId: string): QueueState {
