@@ -21,7 +21,6 @@ import {
 	BUS_OUTPUT,
 	BUS_REQUEST,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	traceBusSignal,
 } from "../structures/BusContract";
@@ -129,7 +128,7 @@ export class PreloadController {
 		if (!bus) return null;
 		const session = queryPlaybackSession(bus, playerId);
 		if (!session) return null;
-		const promoted = bus.dispatchSync<{ track: Track }, PromotedPreload | null>(playerId, PLAYER_RPC.preloadPromote, { track });
+		const promoted = this.takePreloaded(playerId, track);
 		if (!promoted) return null;
 		const streamInfo: StreamInfo =
 			promoted.streamInfo ?

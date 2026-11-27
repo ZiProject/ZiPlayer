@@ -1,7 +1,7 @@
 import { AudioPlayerStatus } from "@discordjs/voice";
 import { createPlayerRequestId, type Bus } from "../structures/Bus";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
-import { BUS_EVENT, BUS_OUTPUT, BUS_REQUEST, PLAYER_ACTION, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { BUS_EVENT, BUS_OUTPUT, BUS_REQUEST, PLAYER_ACTION, PLAYER_RPC } from "../structures/BusContract";
 import { PlaybackMode, type LifecycleControllerOptions } from "../types";
 import type { DebugLogger } from "../types";
 

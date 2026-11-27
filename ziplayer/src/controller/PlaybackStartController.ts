@@ -3,7 +3,7 @@ import type { Bus } from "../structures/Bus";
 import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { PlaybackSession } from "../structures/PlaybackSession";
 import type { PlaybackSessionController } from "./PlaybackSessionController";
-import { CONTROLLER_RPC, PLAYER_ACTION, BUS_EVENT, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { CONTROLLER_RPC, PLAYER_ACTION, BUS_EVENT, PLAYER_RPC } from "../structures/BusContract";
 import { PlaybackMode, type PlayerMessageContext, type StreamInfo, type Track, type TrackLoadResult } from "../types";
 import type { PlaybackStartControllerOptions } from "../types";
 import { reportStreamError } from "./reportStreamError";
@@ -23,7 +23,6 @@ export class PlaybackStartController {
 	private readonly transitionEnabled: PlaybackStartControllerOptions["transitionEnabled"];
 	private readonly stopPlayback: PlaybackStartControllerOptions["stopPlayback"];
 	private readonly prepareTrack: PlaybackStartControllerOptions["prepareTrack"];
-	private readonly adapters: PlaybackStartControllerOptions["adapters"];
 	private consecutiveFailures = 0;
 
 	constructor(playerId: string, options: PlaybackStartControllerOptions) {
@@ -33,7 +32,6 @@ export class PlaybackStartController {
 		this.transitionEnabled = options.transitionEnabled;
 		this.stopPlayback = options.stopPlayback;
 		this.prepareTrack = options.prepareTrack;
-		this.adapters = options.adapters;
 	}
 
 	public dispose(): void {
@@ -44,7 +42,7 @@ export class PlaybackStartController {
 		if (parentContext.signal.aborted) return false;
 		await this.stopPlayback(parentContext.signal, true);
 
-		this.bus.dispatchSync(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
+		await this.bus.dispatch(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
 
 		const session = this.sessionController.replace(this.playerId, track, { destroyPrevious: true });
 		const context = this.childContext(parentContext, session.sessionId, session.signal);
@@ -90,11 +88,11 @@ export class PlaybackStartController {
 		const hasPreload =
 			this.bus.hasHandler(CONTROLLER_RPC.preloadHas) ?
 				this.bus.dispatchSync<{ track: Track }, boolean>(this.playerId, CONTROLLER_RPC.preloadHas, { track })
-			:	(this.adapters?.hasPreload?.(track) ?? false);
+			:	false;
 		const transition = this.transitionEnabled();
 		if (!transition) await this.stopPlayback(parentContext.signal, !hasPreload);
 
-		this.bus.dispatchSync(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
+		await this.bus.dispatch(this.playerId, CONTROLLER_RPC.trackResetRecovery, {});
 
 		const session = this.sessionController.replace(this.playerId, track, { destroyPrevious: !transition });
 		const context = this.childContext(parentContext, session.sessionId, session.signal);

@@ -2,7 +2,7 @@ import { PlaybackMode, type Track, type ForwardHealthStatus } from "../types";
 import { AudioPlayerStatus } from "@discordjs/voice";
 import type { Bus } from "../structures/Bus";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
-import { PLAYER_QUERY, PLAYER_RPC, BUS_EVENT, PLAYER_ACTION, CONTROLLER_RPC } from "../structures/BusContract";
+import { PLAYER_RPC, BUS_EVENT, PLAYER_ACTION, CONTROLLER_RPC } from "../structures/BusContract";
 import type { DebugLogger } from "../types";
 
 interface ForwardState {
@@ -182,16 +182,16 @@ export class ForwardController {
 				this.debug("[Forward] Stop error during subscribeTo:", stopErr);
 			}
 			this.clearFollowers(playerId, `leader changed to ${leaderId}`);
-			this.bus.dispatchSync(playerId, PLAYER_RPC.queueClear, undefined);
+			await this.bus.dispatch(playerId, PLAYER_RPC.queueClear, undefined);
 			const leaderQueue = readPlayerNamespace<{ currentTrack?: Track | null }>(this.bus, leaderId, "controller.queue.states");
 			const track = leaderQueue?.currentTrack ?? null;
-			if (track) this.bus.dispatchSync(playerId, PLAYER_RPC.queueSetCurrent, { track });
+			if (track) await this.bus.dispatch(playerId, PLAYER_RPC.queueSetCurrent, { track });
 			if (state.mode === PlaybackMode.FORWARD) {
-				this.bus.dispatchSync(playerId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer: leaderAudioPlayer });
+				await this.bus.dispatch(playerId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer: leaderAudioPlayer });
 			}
 			const leaderVolumeState = readPlayerNamespace<{ volume?: number }>(this.bus, leaderId, "controller.volume.states");
 			const leaderVolume = leaderVolumeState?.volume;
-			if (typeof leaderVolume === "number") this.bus.dispatchSync(playerId, PLAYER_RPC.volumeSet, { value: leaderVolume });
+			if (typeof leaderVolume === "number") await this.bus.dispatch(playerId, PLAYER_RPC.volumeSet, { value: leaderVolume });
 
 			const leaderObj =
 				typeof leader === "object" && leader !== null ? leader : ({ guildId: leaderId, playerId: leaderId } as any);
@@ -204,7 +204,7 @@ export class ForwardController {
 			state.mode = PlaybackMode.NATIVE;
 			try {
 				if (playerAudioPlayer)
-					this.bus.dispatchSync(playerId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer: playerAudioPlayer });
+					await this.bus.dispatch(playerId, PLAYER_RPC.connectionSetAudioPlayer, { audioPlayer: playerAudioPlayer });
 			} catch {}
 			return false;
 		}

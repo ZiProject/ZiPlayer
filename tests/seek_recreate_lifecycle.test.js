@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager, BasePlugin, PLAYER_QUERY, BUS_EVENT } = require("../ziplayer/dist");
+const { PlayerManager, BasePlugin, BUS_EVENT } = require("../ziplayer/dist");
 
 class MockRecreatePlugin extends BasePlugin {
 	name = "mock-recreate";

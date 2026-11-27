@@ -3,7 +3,7 @@ import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlaybackSessionController } from "./PlaybackSessionController";
 import type { PlayerMessageContext, Track } from "../types";
 import { PlaybackMode } from "../types";
-import { BUS_EVENT, BUS_REQUEST, CONTROLLER_RPC, PLAYER_QUERY } from "../structures/BusContract";
+import { BUS_EVENT, BUS_REQUEST, CONTROLLER_RPC } from "../structures/BusContract";
 import { toError } from "../utils/errors";
 
 /** Shared, singleton controller: owns seek validation and resource-refresh coordination

@@ -1,7 +1,7 @@
 import type { LoopMode, SearchResult, Track, TrackRequester } from "../types";
 import type { Bus, PlayerAction, PlayerActionExecutionContext } from "../structures/Bus";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
-import { BUS_EVENT, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { BUS_EVENT, PLAYER_RPC } from "../structures/BusContract";
 import { toError } from "../utils/errors";
 import { createIdleSnapshot } from "../structures/PlaybackSession";
 
@@ -286,10 +286,6 @@ export class QueueState {
 		return this.indexOf(identifier) !== -1;
 	}
 	public setCurrent(track: Track | null): void {
-		if (this.bus) {
-			this.bus.dispatchSync(this.playerId!, PLAYER_RPC.queueSetCurrent, { track });
-			return;
-		}
 		this.setCurrentInternal(track);
 	}
 	public setCurrentTrack(track: Track | null): void {
@@ -319,13 +315,9 @@ export class QueueState {
 		return this.relatedTracks;
 	}
 	public toJSON(): object {
-		return this.bus ? this.bus.dispatchSync(this.playerId!, PLAYER_RPC.queueSerialize, undefined) : this.serializeInternal();
+		return this.serializeInternal();
 	}
 	public fromJSON(state: any): void {
-		if (this.bus) {
-			this.bus.dispatchSync(this.playerId!, PLAYER_RPC.queueRestore, { state });
-			return;
-		}
 		this.restoreInternal(state);
 	}
 

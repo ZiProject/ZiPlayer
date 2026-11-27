@@ -12,12 +12,12 @@ function setup({ followerConn = true, leaderConn = false, leaderAudio = true } =
 	playerDataMap(bus, "controller.playback.slots").set("f", { audioPlayer: audio.follower });
 	playerDataMap(bus, "controller.playback.slots").set("l", { audioPlayer: leaderAudio ? audio.leader : null });
 	const { forward } = createSharedControllers({ bus });
-	bus.handle("test", "queue.clear", () => undefined);
-	bus.handle("test", "queue.setCurrent", () => undefined);
-	bus.handle("test", "volume.set", () => undefined);
+	bus.handle("test", "queue.clear", () => undefined, { replace: true });
+	bus.handle("test", "queue.setCurrent", () => undefined, { replace: true });
+	bus.handle("test", "volume.set", () => undefined, { replace: true });
 	bus.handle("test", "connection.setAudioPlayer", ({ audioPlayer }, ctx) => {
 		calls.push({ playerId: ctx.playerId, audioPlayer });
-	});
+	}, { replace: true });
 	forward.attach("l");
 	forward.attach("f");
 	return { bus, forward, audio, calls };

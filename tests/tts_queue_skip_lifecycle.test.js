@@ -557,6 +557,7 @@ test("Session replacement while TTS is playing does not resurrect obsolete music
 		track: { id: "new-song" },
 		isActive: () => false, // New session is not playing yet
 	};
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: currentSession });
 
 	// Skip TTS to complete it
 	await bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {});

@@ -1,7 +1,7 @@
 import type { AudioResource, StreamType } from "@discordjs/voice";
 import type { Bus, PlayerInput } from "../structures/Bus";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
-import type { BusRpcContext } from "../types";
+import type { BusHandleContext } from "../structures/Bus";
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { PlaybackSessionSnapshot, StreamInfo, Track } from "../types";
 import { toError } from "../utils/errors";
@@ -11,7 +11,6 @@ import {
 	BUS_OUTPUT,
 	BUS_REQUEST,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	BUS_EVENT,
 	traceBusSignal,
@@ -64,7 +63,7 @@ export class ResourceRefreshController {
 		state.refreshAbortController = null;
 	}
 
-	private async refreshResource(playerId: string, position: number, rpcContext: BusRpcContext): Promise<PlaybackSessionSnapshot> {
+	private async refreshResource(playerId: string, position: number, rpcContext: BusHandleContext): Promise<PlaybackSessionSnapshot> {
 		const state = this.states.get(playerId);
 		const session = queryPlaybackSession(this.bus, playerId);
 		if (!state || !session?.track || !session.isActive()) throw new Error("No active playback session");
@@ -74,11 +73,11 @@ export class ResourceRefreshController {
 		const refreshSequence = ++state.refreshSequence;
 		if (state.refreshAbortController) {
 			state.refreshAbortController.abort();
-			this.bus.dispatchSync(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
+			await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
 		}
 		const refreshAbortController = new AbortController();
 		state.refreshAbortController = refreshAbortController;
-		this.bus.dispatchSync(playerId, CONTROLLER_RPC.playbackBeginResourceRefresh, {});
+		await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackBeginResourceRefresh, {});
 		const signal = AbortSignal.any([rpcContext.signal, refreshAbortController.signal, state.lifecycleAbort.signal]);
 		const isCurrentRefresh = () =>
 			this.states.get(playerId) === state &&
@@ -135,7 +134,7 @@ export class ResourceRefreshController {
 			return session.snapshot();
 		} finally {
 			if (isCurrentRefresh()) {
-				this.bus.dispatchSync(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
+				await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
 				state.refreshAbortController = null;
 			}
 		}

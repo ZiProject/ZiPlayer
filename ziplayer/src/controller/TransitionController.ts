@@ -3,7 +3,6 @@ import { Bus } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
 import {
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	type TransitionBeatWaitRequest,
 	type TransitionPlanRequest,
 } from "../structures/BusContract";

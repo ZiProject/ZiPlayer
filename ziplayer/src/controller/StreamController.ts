@@ -4,7 +4,7 @@ import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { StreamManager } from "../structures/StreamManager";
 import type { Bus } from "../structures/Bus";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
-import { CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC, BUS_EVENT } from "../structures/BusContract";
+import { CONTROLLER_RPC, PLAYER_RPC, BUS_EVENT } from "../structures/BusContract";
 import { createAbortError, isAbortError } from "../utils/errors";
 
 const STREAM_RPC_REPLACE = "controller.stream.replace";

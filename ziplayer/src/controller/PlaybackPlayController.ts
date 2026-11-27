@@ -1,4 +1,4 @@
-import type { Bus, BusRpcContext } from "../structures/Bus";
+import type { Bus, BusHandleContext } from "../structures/Bus";
 import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type {
 	PlayerMessageContext,
@@ -10,7 +10,7 @@ import type {
 	ExtensionAfterPlayPayload,
 	TrackRequester,
 } from "../types";
-import { BUS_EVENT, CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC, PLAYER_ACTION } from "../structures/BusContract";
+import { BUS_EVENT, CONTROLLER_RPC, PLAYER_RPC, PLAYER_ACTION } from "../structures/BusContract";
 import { toError } from "../utils/errors";
 import { createIdleSnapshot } from "../structures/PlaybackSession";
 import { queryPlaybackSession } from "../structures/PlaybackSession";
@@ -38,7 +38,6 @@ export class PlaybackPlayController {
 	private readonly isWaitingForQueue: PlaybackPlayControllerOptions["isWaitingForQueue"];
 	private readonly debug: PlaybackPlayControllerOptions["debug"];
 	private readonly lifecycleSignal: AbortSignal;
-	private readonly adapters: PlaybackPlayControllerOptions["adapters"];
 
 	public constructor(playerId: string, options: PlaybackPlayControllerOptions) {
 		this.playerId = playerId;
@@ -46,7 +45,6 @@ export class PlaybackPlayController {
 		this.isWaitingForQueue = options.isWaitingForQueue;
 		this.debug = options.debug;
 		this.lifecycleSignal = options.lifecycleSignal;
-		this.adapters = options.adapters;
 	}
 
 	public dispose(): void {
@@ -86,7 +84,7 @@ export class PlaybackPlayController {
 	public async play(
 		query: string | Track | SearchResult | null,
 		requestedBy: TrackRequester | undefined,
-		rpcContext: BusRpcContext,
+		rpcContext: BusHandleContext,
 		pluginSelection?: string | string[],
 	): Promise<{ ok: boolean; track: Track | null } | boolean> {
 		if (rpcContext.signal.aborted || this.lifecycleSignal.aborted) return { ok: false, track: null };
@@ -209,7 +207,7 @@ export class PlaybackPlayController {
 						}),
 					);
 				}
-				return Boolean(this.adapters?.isTTS?.(t) ?? isTTS(t));
+				return isTTS(t);
 			};
 
 			const rawQuery = typeof effectiveRequest.query === "string" ? effectiveRequest.query.trim().toLowerCase() : "";
@@ -237,8 +235,6 @@ export class PlaybackPlayController {
 			if (isTTSTrack) {
 				if (this.bus.hasHandler(CONTROLLER_RPC.ttsPlay)) {
 					await this.bus.dispatch(this.playerId, CONTROLLER_RPC.ttsPlay, { track: tracksToAdd[0] }, { signal: context.signal });
-				} else {
-					await this.adapters?.playTTS?.(tracksToAdd[0]);
 				}
 				await reportPlayResult(true);
 				return { ok: true, track: tracksToAdd[0] ?? null };

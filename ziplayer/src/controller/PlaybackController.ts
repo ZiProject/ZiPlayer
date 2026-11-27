@@ -17,7 +17,6 @@ import { abortable, createAbortError, toError } from "../utils/errors";
 import {
 	BUS_EVENT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	PLAYER_ACTION,
 	type TransitionPlanResponse,

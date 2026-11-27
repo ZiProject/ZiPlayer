@@ -3,7 +3,6 @@ import type { Track, AntiStuckControllerOptions, AntiStuckRetryHandlers } from "
 import {
 	BUS_OUTPUT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	BUS_EVENT,
 	traceBusSignal,
 	type AntiStuckReportRequest,

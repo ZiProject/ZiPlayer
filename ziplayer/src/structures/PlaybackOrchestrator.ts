@@ -10,7 +10,7 @@ import {
 	type PlaybackOrchestratorOptions,
 	type PlaybackOrchestratorAttachOptions,
 } from "../types";
-import { CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC, BUS_EVENT, PLAYER_ACTION } from "./BusContract";
+import { CONTROLLER_RPC, PLAYER_RPC, BUS_EVENT, PLAYER_ACTION } from "./BusContract";
 import { PlaybackStartController } from "../controller/PlaybackStartController";
 import { PlaybackPreparationController } from "../controller/PlaybackPreparationController";
 import { PlaybackSeekController } from "../controller/PlaybackSeekController";
@@ -40,7 +40,6 @@ interface PlaybackOrchestratorState {
 	readonly skip: PlaybackSkipController;
 	readonly lifecycleAbort: AbortController;
 	readonly debug: DebugLogger;
-	readonly adapters?: PlaybackOrchestratorAttachOptions["adapters"];
 	detachTrackEnd: () => void;
 	detachQueueEnd: () => void;
 	detachQueueChanged: () => void;
@@ -153,7 +152,6 @@ export class PlaybackOrchestrator {
 		};
 		const lifecycleAbort = new AbortController();
 		const debug = options.debug ?? (() => undefined);
-		const adapters = options.adapters;
 		const prepare = new PlaybackPreparationController(playerId, {
 			bus: this.bus,
 			isCurrentSession: callbacks.matchesContext,
@@ -176,7 +174,6 @@ export class PlaybackOrchestrator {
 			transitionEnabled: () => callbacks.transitionEnabled(playerId),
 			stopPlayback: (signal, cancelPreload) => callbacks.stopPlayback(playerId, signal, cancelPreload),
 			prepareTrack: (session, context) => prepare.prepareTrack(session, context),
-			adapters,
 		});
 		const skip = new PlaybackSkipController({
 			bus: this.bus,
@@ -191,7 +188,6 @@ export class PlaybackOrchestrator {
 			isWaitingForQueue: () => trackEnd.isWaitingForQueue,
 			debug,
 			lifecycleSignal: lifecycleAbort.signal,
-			adapters,
 		});
 		const state: PlaybackOrchestratorState = {
 			playerId,
@@ -202,7 +198,6 @@ export class PlaybackOrchestrator {
 			skip,
 			lifecycleAbort,
 			debug,
-			adapters,
 			disposed: false,
 			detachTrackEnd: () => {},
 			detachQueueEnd: () => {},
@@ -324,7 +319,7 @@ export class PlaybackOrchestrator {
 				}
 				if (session && !this.matchesContext(session, context)) break;
 				await this.stopPlayback(playerId, context.signal);
-				this.bus.dispatchSync(playerId, PLAYER_RPC.queueClear, undefined);
+				await this.bus.dispatch(playerId, PLAYER_RPC.queueClear, undefined);
 				if (session?.isActive()) session.markStopped();
 				this.publishState(playerId);
 				this.bus.event(playerId, { type: BUS_EVENT.playerStop });
@@ -411,8 +406,6 @@ export class PlaybackOrchestrator {
 		if (!cancelPreload) return;
 		if (this.bus.hasHandler(PLAYER_RPC.preloadCancel)) {
 			this.bus.dispatchSync(playerId, PLAYER_RPC.preloadCancel, {});
-		} else {
-			this.states.get(playerId)?.adapters?.cancelPreload?.();
 		}
 	}
 

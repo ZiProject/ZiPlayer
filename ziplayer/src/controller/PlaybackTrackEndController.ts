@@ -4,7 +4,7 @@ import type { Bus } from "../structures/Bus";
 import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlaybackTrackEndControllerOptions } from "../types";
 import { PlayerActionPriority } from "../types";
-import { BUS_EVENT, CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { BUS_EVENT, CONTROLLER_RPC, PLAYER_RPC } from "../structures/BusContract";
 import { reportStreamError } from "./reportStreamError";
 import { queryPlaybackSession } from "../structures/PlaybackSession";
 
@@ -152,7 +152,7 @@ export class PlaybackTrackEndController {
 			if (!current.isActive() || this.lifecycleSignal.aborted) return;
 
 			// Emit willNext
-			this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
+			await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
 
 			// Emit willPlay
 			if (next) {
@@ -182,7 +182,7 @@ export class PlaybackTrackEndController {
 				const autoPlay = Boolean(q?.autoPlay?.());
 				if (autoPlay && next) {
 					endedSession.markEnded();
-					this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
+					await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 					try {
 						await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
 						this.waitingForQueue = false;

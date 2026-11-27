@@ -2,7 +2,7 @@ import type { Bus } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
 import { PlaybackSession } from "../structures/PlaybackSession";
 import type { Track } from "../types";
-import { CONTROLLER_RPC, PLAYER_QUERY } from "../structures/BusContract";
+import { CONTROLLER_RPC } from "../structures/BusContract";
 
 interface SessionState {
 	session: PlaybackSession | null;

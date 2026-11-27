@@ -6,7 +6,6 @@ import { PlaybackMode } from "../types";
 import {
 	BUS_EVENT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	type VolumeTargetRequest,
 	type VolumeSetRequest,

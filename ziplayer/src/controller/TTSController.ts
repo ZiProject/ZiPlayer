@@ -9,7 +9,6 @@ import type { PlaybackSession } from "../structures/PlaybackSession";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import {
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	type TtsIsTTSRequest,
 	type TtsPlayRequest,
 	type TtsSkipRequest,

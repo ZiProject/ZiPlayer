@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createSharedControllers, BUS_REQUEST, BUS_OUTPUT, traceBusSignal } = require("../ziplayer/dist");
+const { createSharedControllers, BUS_CHANNEL, BUS_REQUEST, BUS_OUTPUT, traceBusSignal } = require("../ziplayer/dist");
 
 // `debugSink` used to be an accepted-but-unused parameter of `createSharedControllers`.
 // ConnectionController/PreloadController/ResourceRefreshController/AntiStuckController now log
@@ -13,17 +13,26 @@ const collectDebug = () => {
 	return { lines, debugSink: (message) => lines.push(String(message)) };
 };
 
-test("ConnectionController logs traceBusSignal(connectionConnect) when handling the request", () => {
+test("ConnectionController logs traceBusSignal(connectionConnect) when handling the request", async () => {
 	const { lines, debugSink } = collectDebug();
 	const { connection, bus } = createSharedControllers({ debugSink });
 	connection.attach("g1", {});
 
-	bus.emitInput({
-		type: BUS_REQUEST.connectionConnect,
+	bus.emit(BUS_CHANNEL.request, {
 		requestId: "r1",
 		playerId: "g1",
-		channel: { id: "c1", guild: { id: "g1", voiceAdapterCreator: () => {} } },
+		type: BUS_REQUEST.connectionConnect,
+		payload: {
+			type: BUS_REQUEST.connectionConnect,
+			requestId: "r1",
+			playerId: "g1",
+			channel: { id: "c1", guild: { id: "g1", voiceAdapterCreator: () => {} } },
+		},
+		timestamp: Date.now(),
+		signal: new AbortController().signal,
+		kind: "request",
 	});
+	await new Promise((resolve) => setImmediate(resolve));
 
 	assert.ok(
 		lines.some((line) => line.includes(traceBusSignal(BUS_REQUEST.connectionConnect)) && line.includes("guild=g1")),

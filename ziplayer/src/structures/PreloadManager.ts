@@ -2,7 +2,7 @@ import { type Track, type StreamInfo, type StreamSlot, type PromotedPreload, nor
 import type { StreamManager } from "./StreamManager";
 import { Bus } from "./Bus";
 import { playerDataMap, readPlayerNamespace } from "./PlayerDataRegistry";
-import { PLAYER_QUERY, PLAYER_RPC } from "./BusContract";
+import { PLAYER_RPC } from "./BusContract";
 import type { DebugLogger } from "../types";
 
 /** Per-player resources handed to the shared `PreloadManager` via `attach(playerId, deps)`. */

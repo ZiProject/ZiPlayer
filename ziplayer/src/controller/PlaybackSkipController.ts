@@ -7,7 +7,6 @@ import { queryPlaybackSession } from "../structures/PlaybackSession";
 import {
 	BUS_EVENT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	type TtsSkipRequest,
 	type TtsSkipResponse,
@@ -94,7 +93,7 @@ export class PlaybackSkipController {
 		const oldSession = queryPlaybackSession(this.bus, this.playerId);
 		const from = oldSession?.track ?? null;
 		if (oldSession && context.sessionId && oldSession.sessionId !== context.sessionId) return false;
-		this.bus.dispatchSync(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: true });
+		await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: true });
 		try {
 			if (context.signal.aborted) return false;
 			if (oldSession?.isActive()) {
@@ -115,7 +114,7 @@ export class PlaybackSkipController {
 
 			if (typeof index === "number" && index >= 0) {
 				for (let i = 0; i < index; i++) {
-					this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueRemove, { index: 0 });
+					await this.bus.dispatch(this.playerId, PLAYER_RPC.queueRemove, { index: 0 });
 				}
 			}
 			if (context.signal.aborted) return false;
@@ -135,7 +134,7 @@ export class PlaybackSkipController {
 				if (context.signal.aborted) return false;
 
 				if (candidate) {
-					this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
+					await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 					next = candidate;
 				}
 			}
@@ -156,7 +155,7 @@ export class PlaybackSkipController {
 			await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
 			return true;
 		} finally {
-			this.bus.dispatchSync(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: false });
+			await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: false });
 		}
 	}
 }

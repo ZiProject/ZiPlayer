@@ -3,7 +3,7 @@ import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { PlayerMessageContext, Track } from "../types";
 import type { PlaybackPreparationControllerOptions } from "../types";
-import { BUS_EVENT, BUS_REQUEST, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { BUS_EVENT, BUS_REQUEST, PLAYER_RPC } from "../structures/BusContract";
 import { reportStreamError } from "./reportStreamError";
 
 /**
@@ -100,7 +100,7 @@ export class PlaybackPreparationController {
 		if (context.signal.aborted || !stillValid()) return null;
 		const q = this.readQueueState();
 		if (q?.loopMode === "track") {
-			this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
+			await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 			return null;
 		}
 
@@ -115,7 +115,7 @@ export class PlaybackPreparationController {
 			}
 		}
 		if (!related.length) {
-			this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: queueNext });
+			await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: queueNext });
 			if (queueNext) {
 				this.bus.event(this.playerId, {
 					type: BUS_EVENT.willPlay,
@@ -130,7 +130,7 @@ export class PlaybackPreparationController {
 		const pool = related.slice(0, Math.min(5, related.length));
 		const next = queueNext ?? pool[Math.floor(Math.random() * pool.length)];
 		if (!next || !stillValid()) return null;
-		this.bus.dispatchSync(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
+		await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: next });
 		this.bus.event(this.playerId, {
 			type: BUS_EVENT.willPlay,
 			track: next,

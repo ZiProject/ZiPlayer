@@ -10,6 +10,7 @@ const {
 	QueueController,
 	PlaybackSessionController,
 	Player,
+	playerDataMap,
 } = require("../ziplayer/dist");
 
 const waitFor = async (predicate) => {
@@ -29,27 +30,27 @@ const createHarness = ({ autoPlay = false, related = [] } = {}) => {
 	sessionController.attach(playerId);
 	const played = [];
 
-	bus.handle("test", "resource.create", () => ({}));
-	bus.handle("test", "preload.has", () => false);
-	bus.handle("test", "preload.cancel", () => {});
+	bus.handle("test", "resource.create", () => ({}), { replace: true });
+	bus.handle("test", "preload.has", () => false, { replace: true });
+	bus.handle("test", "preload.cancel", () => {}, { replace: true });
 	bus.handle("test", "controller.stream.replace", ({ streamInfo }) => ({
 		stream: streamInfo.stream,
 		inputType: streamInfo.inputType,
-	}));
-	bus.handle("test", "controller.track.loadWithRecovery", async (track) => ({ track, stream: { stream: null, remote: false } }));
-	bus.handle("test", "controller.track.resetRecovery", () => {});
+	}), { replace: true });
+	bus.handle("test", "controller.track.loadWithRecovery", async (track) => ({ track, stream: { stream: null, remote: false } }), { replace: true });
+	bus.handle("test", "controller.track.resetRecovery", () => {}, { replace: true });
 	bus.handle("test", "controller.transition.plan", () => ({
 		enabled: false,
 		durationMs: 0,
 		waitForBeat: false,
 		beatAlignMaxWaitMs: 0,
-	}));
-	bus.handle("test", "controller.volume.target", () => 1);
+	}), { replace: true });
+	bus.handle("test", "controller.volume.target", () => 1, { replace: true });
 	bus.handle("test", "controller.playback.play", ({ session }) => {
 		played.push(session.track.id);
-	});
-	bus.handle("test", "controller.playback.stop", () => {});
-	bus.handle("test", "plugin.relatedTracks", async () => related ?? []);
+	}, { replace: true });
+	bus.handle("test", "controller.playback.stop", () => {}, { replace: true });
+	bus.handle("test", "plugin.relatedTracks", async () => related ?? [], { replace: true });
 	bus.onInput(BUS_REQUEST.preloadRequest, (event) => {
 		bus.emitOutput({
 			type: BUS_OUTPUT.preloadReady,
@@ -74,7 +75,7 @@ const createHarness = ({ autoPlay = false, related = [] } = {}) => {
 		played,
 		player,
 		setTransitionSettings: (s) => {
-			transitionSettings = s;
+			playerDataMap(bus, "controller.transition.states").set(playerId, s);
 		},
 	};
 };
@@ -158,7 +159,7 @@ test("Skip aborted during prepare phase returns false and does not commit new tr
 	harness.bus.handle("test", "transition.fadeOutCurrent", async () => {
 		abortController.abort();
 		await new Promise((r) => setTimeout(r, 10));
-	});
+	}, { replace: true });
 
 	// Enable transition so fadeOutCurrent is triggered
 	harness.setTransitionSettings({ enabled: true, durationMs: 50 });
@@ -190,7 +191,7 @@ test("Queued skip aborted externally resolves false without mutating playback or
 		notifyLoadStarted();
 		await loadGate;
 		return { track, stream: { stream: null, remote: false } };
-	});
+	}, { replace: true });
 
 	const firstAction = harness.player.action({ type: "PLAY", track: trackA });
 	await loadStarted;

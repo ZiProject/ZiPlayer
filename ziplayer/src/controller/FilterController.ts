@@ -7,7 +7,7 @@ import { resolveFfmpegExecutable } from "../audio/ffmpegLimits";
 import type { Bus, PlayerAction } from "../structures/Bus";
 import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import { StreamType } from "@discordjs/voice";
-import { PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { PLAYER_RPC } from "../structures/BusContract";
 
 import type { FilterControllerOptions } from "../types";
 import type { DebugLogger } from "../types";

@@ -24,7 +24,6 @@ import type { BaseExtension } from "../extensions/BaseExtension";
 import type { AudioResource } from "@discordjs/voice";
 import type { Readable } from "stream";
 import type { Player } from "../structures/Player";
-import type { PlayerQueue } from "../controller/QueueController";
 
 export type PlayerRequestId = string;
 export type PlayerSessionId = string;
@@ -267,12 +266,13 @@ export type BusPoolPhase = "request" | "ack" | "progress" | "result" | "error" |
 
 export interface BusPoolRequest<TPayload = any> {
 	readonly requestId: PlayerRequestId;
+	readonly correlationId?: PlayerRequestId;
 	readonly playerId: string;
 	readonly type: string;
 	readonly payload: TPayload;
 	readonly timestamp: number;
 	readonly signal: AbortSignal;
-	readonly kind?: "request" | "rpc" | "action" | "query";
+	readonly kind?: "request" | "rpc" | "action" | "sync";
 }
 
 export interface BusPoolAck {
@@ -322,6 +322,7 @@ export interface BusPoolRejected {
 export interface BusPoolStatus {
 	readonly phase: BusPoolPhase;
 	readonly requestId: PlayerRequestId;
+	readonly correlationId?: PlayerRequestId;
 	readonly playerId: string;
 	readonly type: string;
 	readonly controller?: string;
@@ -337,17 +338,6 @@ export interface BusOptions {
 	latencyTrace?: import("../controller/BusLatencyTrace").BusLatencyTrace;
 }
 
-export interface BusRpcContext {
-	readonly playerId: string;
-	readonly requestId: PlayerRequestId;
-	readonly signal: AbortSignal;
-	readonly timestamp: number;
-}
-export interface BusRpcOptions {
-	timeoutMs?: number;
-	ackTimeoutMs?: number;
-	signal?: AbortSignal;
-}
 export interface PlayerRpcMap {
 	play: {
 		request: {
@@ -471,67 +461,15 @@ export interface PlayerRpcMap {
 	"lifecycle.clearLeaveTimeout": { request: undefined; response: void };
 }
 
-export interface PlayerQueryMap {
-	audioPlayer: import("@discordjs/voice").AudioPlayer | null;
-	connection: Array<import("@discordjs/voice").VoiceConnection | WebAudioConnection>;
-	"connection.voice": import("@discordjs/voice").VoiceConnection | null;
-	"connection.state": import("@discordjs/voice").VoiceConnectionStatus | undefined;
-	"connection.hasOutput": boolean;
-	"tts.hasPlayer": boolean;
-	"stream.stats": {
-		active: number;
-		paused: number;
-		ended: number;
-		error: number;
-		destroyed: number;
-		total: number;
-		bySource: Record<string, number>;
-	} | null;
-	"stream.state": any;
-	"stream.current": any;
-	ttsInterrupt: boolean;
-	"tts.isActive": boolean;
-	currentTrack: Track | null;
-	queueCurrent: Track | null;
-	playerState: PlaybackSessionSnapshot["status"];
-	queue: Track[];
-	/** Live per-player queue state (backs `Player.queue`); `null` when the player has no queue attached. */
-	queueState: PlayerQueue | null;
-	previousTracks: Track[];
-	previousTrack: Track | null;
-	willNext: Track | null;
-	queueLoop: LoopMode;
-	queueAutoPlay: boolean;
-	relatedTracks: Track[];
-	queueSerialized: object;
-	playbackSession: PlaybackSessionSnapshot | null;
-	playbackSessionInternal: PlaybackSession | null;
-	currentResource: unknown | null;
-	position: number | null;
-	queueNextTrack: Track | null;
-	volume: number;
-	isPlaying: boolean;
-	isPaused: boolean;
-	isLive: boolean;
-	isIdle: boolean;
-	isBuffering: boolean;
-	filterString: string;
-	filteredStream: StreamInfo | null;
-	filterState: import("../controller/FilterController").FilterEngine | null;
-	"filter.list": any;
-	filters: any[];
-	transitionSettings: Record<string, unknown>;
-	retryPolicy: Record<string, unknown>;
-	availablePlugins: BasePlugin[];
-	"plugin.list": BasePlugin[];
-	extensions: BaseExtension[];
-	"extension.list": BaseExtension[];
-	"preload.state": any;
-	playbackMode: PlaybackMode;
-	remotePaused: boolean;
-	forwardLeader: Player | null;
-	forwardLeaderId: string | null;
-	forwardFollowers: ReadonlySet<Player> | ReadonlySet<string>;
+export type BusLatencyKind = "action" | "rpc" | "query" | "event";
+
+export interface BusLatencyRecord {
+	kind: BusLatencyKind;
+	type: string;
+	durationUs: number;
+	requestId?: string;
+	sessionId?: string;
+	handler?: string;
+	source?: string;
+	timestamp: number;
 }
-export type PlayerQuery = keyof PlayerQueryMap;
-export type PlayerQueryHandler<K extends PlayerQuery> = (playerId: string) => PlayerQueryMap[K] | Promise<PlayerQueryMap[K]>;

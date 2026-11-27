@@ -10,7 +10,7 @@ import {
 import type { VoiceChannel, PlayerConnectionInput, ConnectionControllerOptions, WebAudioSubscriberInfo } from "../types";
 import { Bus, createPlayerSessionId, type PlayerRequestId, type PlayerSessionId } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
-import { BUS_OUTPUT, BUS_REQUEST, PLAYER_QUERY, PLAYER_RPC, traceBusSignal } from "../structures/BusContract";
+import { BUS_OUTPUT, BUS_REQUEST, PLAYER_RPC, traceBusSignal } from "../structures/BusContract";
 import type { WebAudioConnection } from "../output/WebAudioConnection";
 import { toError } from "../utils/errors";
 import type { DebugLogger } from "../types";

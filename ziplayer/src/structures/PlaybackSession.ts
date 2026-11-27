@@ -3,7 +3,6 @@ import type { Track, PlaybackSessionStatus, PlaybackSessionSnapshot, PlayerSessi
 import { createPlayerSessionId } from "./Bus";
 import type { Bus } from "./Bus";
 import { readPlayerNamespace } from "./PlayerDataRegistry";
-import { PLAYER_QUERY } from "./BusContract";
 
 /** Snapshot used as a fallback when an event needs a session but none is active. */
 export function createIdleSnapshot(): PlaybackSessionSnapshot {

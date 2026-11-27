@@ -35,13 +35,13 @@ test("runtime.ping response false is not treated as alive", async (t) => {
 	t.after(() => mgr.destroy());
 
 	await mgr.create("g-ping-false");
-	mgr.bus.handle("test", CONTROLLER_RPC.runtimePing, () => false);
+	mgr.bus.handle("test", CONTROLLER_RPC.runtimePing, () => false, { replace: true });
 
 	assert.equal(await mgr.controllerRegistry.ping("g-ping-false"), false);
 	const entry = mgr.controllerRegistry.get("g-ping-false");
 	assert.ok(entry.unreachableSince, "false response must start unreachable tracking");
 
-	mgr.bus.handle("test", CONTROLLER_RPC.runtimePing, () => true);
+	mgr.bus.handle("test", CONTROLLER_RPC.runtimePing, () => true, { replace: true });
 	assert.equal(await mgr.controllerRegistry.ping("g-ping-false"), true);
 	assert.equal(entry.unreachableSince, undefined, "a later explicit alive response must clear unreachable tracking");
 });

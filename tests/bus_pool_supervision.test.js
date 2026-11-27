@@ -102,3 +102,38 @@ test("Player getters read from PlayerDataRegistry and Bus removes legacy query/r
 	assert.ok(busTypes.includes("volume.set"), "player.setVolume must dispatch through Bus");
 	assert.equal(player.volume, 55);
 });
+
+test("Bus fixes: action waits for all sync listeners, duplicate handle throws, unhandled rejects immediately, and correlationId is separate", async () => {
+	const bus = new Bus();
+
+	// 1. Unhandled request rejects immediately when ackTimeoutMs is 0
+	const t0 = Date.now();
+	await assert.rejects(
+		() => bus.dispatch("g1", "no.such.command", {}),
+		(err) => err?.name === "BusRequestError" && err.reason === "unhandled",
+	);
+	assert.ok(Date.now() - t0 < 50, "unhandled request must reject immediately without waiting 200ms");
+
+	// 2. Duplicate handle registration throws unless replace: true
+	bus.handle("ctrl-1", "shared.cmd", () => "ok");
+	assert.throws(() => bus.handle("ctrl-2", "shared.cmd", () => "dup"), /already registered/);
+
+	// 3. action() with 2 synchronous listeners waits for both and surfaces second listener's error
+	let secondRan = false;
+	bus.onAction(() => undefined, "sync-first");
+	bus.onAction(() => {
+		secondRan = true;
+		throw new Error("second listener failed");
+	}, "sync-second");
+	const requests = [];
+	bus.on(BUS_CHANNEL.request, (req) => {
+		if (req.kind === "action") requests.push(req);
+	});
+	await assert.rejects(() => bus.action("g1", { type: "STOP" }, { requestId: "parent-req-1" }), /second listener failed/);
+	assert.equal(secondRan, true);
+	assert.equal(requests.length, 1);
+	assert.notEqual(requests[0].requestId, "parent-req-1");
+	assert.equal(requests[0].correlationId, "parent-req-1");
+
+	bus.dispose();
+});

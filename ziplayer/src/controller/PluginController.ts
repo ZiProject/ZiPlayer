@@ -7,7 +7,7 @@ import type { StreamManager } from "../structures/StreamManager";
 import type { SourcePlugin, SourcePluginLike, Track, StreamInfo, SearchResult } from "../types";
 import type { PluginManagerOptions } from "../types";
 import { normalizeStreamInfo } from "../types";
-import { PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { PLAYER_RPC } from "../structures/BusContract";
 import type { DebugLogger } from "../types";
 
 /** Owns one shared PluginManager and routes its player-scoped runtime through attach/detach. */
@@ -27,7 +27,7 @@ export class PluginController {
 		options: Omit<PluginManagerOptions, "debug"> = {},
 	) {
 		this.bus = bus;
-		this.pluginManager = new PluginManager(null, owner, { ...options, debug });
+		this.pluginManager = new PluginManager({ ...options, debug });
 		for (const pluginOption of plugins) {
 			try {
 				let plugin: SourcePlugin | null = null;

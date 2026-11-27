@@ -30,8 +30,6 @@ import {
 	type PlayerAction as PlayerActionMessage,
 	type PlayerEvent,
 	type PlayerEventType,
-	type PlayerQuery,
-	type PlayerQueryMap,
 } from "./Bus";
 import { PlayerAction } from "./PlayerAction";
 import type { BasePlugin } from "../plugins/BasePlugin";
@@ -152,14 +150,20 @@ export class Player extends EventEmitter {
 			if (!isForMe(payload?.playerId)) return;
 			this._lastActivity = Date.now();
 		};
+		const onPlayerEvent = (payload: { playerId: string; event: string; args?: any[] }) => {
+			if (!isForMe(payload?.playerId) || this.destroyed) return;
+			this.emit(payload.event, ...(payload.args ?? []));
+		};
 		const onRejected = (payload: { playerId: string; type: string; reason: string; error: Error }) => {
 			if (!isForMe(payload?.playerId)) return;
 			this.debug(`[Player:${this.playerId}] Bus rejected "${payload.type}" (${payload.reason}): ${payload.error?.message}`);
 		};
 		this.bus.on(BUS_CHANNEL.event, onEvent);
+		this.bus.on(BUS_CHANNEL.playerEvent, onPlayerEvent);
 		this.bus.on(BUS_CHANNEL.rejected, onRejected);
 		this.busUnsubscribers.push(
 			() => this.bus.off(BUS_CHANNEL.event, onEvent),
+			() => this.bus.off(BUS_CHANNEL.playerEvent, onPlayerEvent),
 			() => this.bus.off(BUS_CHANNEL.rejected, onRejected),
 		);
 	}
@@ -400,10 +404,23 @@ export class Player extends EventEmitter {
 		return reply.connection;
 	}
 	public async disconnectWebAudio(id: string): Promise<boolean> {
-		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.connectionWebAudioDisconnect, { id });
+		return this.bus.dispatch(this.playerId, PLAYER_RPC.connectionWebAudioDisconnect, { id });
 	}
 	public getWebAudioSubscribers() {
-		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.connectionWebAudioList, undefined);
+		const slot = this.readRegistry<{ webAudioOutputs?: Map<string, any> }>("controller.connection.slots");
+		if (!slot?.webAudioOutputs) return [];
+		return Array.from(slot.webAudioOutputs.entries()).map(([id, entry]) => {
+			const stats = entry.connection.getStats();
+			return {
+				id,
+				name: entry.name,
+				state:
+					entry.connection.isSpeaking ? "playing"
+					: entry.connection.isReady ? "ready"
+					: "stopped",
+				stats,
+			};
+		});
 	}
 	/**
 	 * Disconnects the voice connection. With `{ silent: true }` the local connection is destroyed
@@ -706,7 +723,7 @@ export class Player extends EventEmitter {
 		return this.bus.dispatchSync(this.playerId, PLAYER_RPC.transitionDuration, { from: this.currentTrack, to: track });
 	}
 	public async maybeAlignToBeatBoundary(track?: Track): Promise<void> {
-		const wait = this.bus.dispatchSync<{ track: Track | null; positionMs: number }, number>(
+		const wait = await this.bus.dispatch<{ track: Track | null; positionMs: number }, number>(
 			this.playerId,
 			PLAYER_RPC.transitionBeatWait,
 			{ track: track ?? this.currentTrack, positionMs: this.getTime().current },

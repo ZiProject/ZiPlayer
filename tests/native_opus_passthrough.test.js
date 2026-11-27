@@ -424,7 +424,7 @@ test("Player.connect(webConnection) attaches WebAudio output dynamically during 
 	await connectionController.detach("dynamic-web-player");
 });
 
-test("PLAYER_QUERY.connection returns every subscribed WebAudio connection and destroys them on player teardown", async () => {
+test("player.connections returns every subscribed WebAudio connection and destroys them on player teardown", async () => {
 	const { player, controller, connectionController } = createPlayerWithAudioPlayer("multiple-web-outputs-player");
 	const firstConnection = new WebAudioConnection({ sessionId: "multiple-web-first" });
 	const secondConnection = new WebAudioConnection({ sessionId: "multiple-web-second" });

@@ -79,7 +79,7 @@ for (const [reqType, contract] of Object.entries(REQUESTS) as Array<[PlayerReque
 	if (contract.progress) OUTPUT_TO_REQUEST_TYPE.set(contract.progress, { role: "progress", requestType: reqType });
 }
 
-export const DEFAULT_BUS_ACK_TIMEOUT_MS = 200;
+export const DEFAULT_BUS_ACK_TIMEOUT_MS = 0;
 
 export class BusRequestError extends Error {
 	public constructor(
@@ -95,6 +95,7 @@ export class BusRequestError extends Error {
 export interface BusDispatchOptions {
 	timeoutMs?: number;
 	ackTimeoutMs?: number;
+	correlationId?: PlayerRequestId;
 	signal?: AbortSignal;
 	kind?: BusPoolRequest["kind"];
 	onProgress?: (progress: unknown) => void;
@@ -124,7 +125,6 @@ export class Bus extends EventEmitter {
 	private readonly outputListeners = new Map<PlayerOutput["type"], Set<(event: PlayerOutput) => void>>();
 	private readonly eventListeners = new Map<PlayerEventType, Map<string, Set<(event: PlayerEvent) => void>>>();
 	private readonly registeredHandlers = new Map<string, Set<() => void>>();
-	private readonly registeredInputTypes = new Map<string, Set<() => void>>();
 	private readonly pendingRequests = new Set<() => void>();
 	private readonly inFlightRequests = new Map<string, { type: string; acked: boolean; settled: boolean; controller?: string }>();
 	private readonly playerIdAliases = new Map<string, string>();
@@ -142,7 +142,7 @@ export class Bus extends EventEmitter {
 			this.ackTimeoutMs = DEFAULT_BUS_ACK_TIMEOUT_MS;
 		} else {
 			this.latencyTrace = optionsOrTrace?.latencyTrace;
-			this.ackTimeoutMs = Math.max(10, optionsOrTrace?.ackTimeoutMs ?? DEFAULT_BUS_ACK_TIMEOUT_MS);
+			this.ackTimeoutMs = Math.max(0, optionsOrTrace?.ackTimeoutMs ?? DEFAULT_BUS_ACK_TIMEOUT_MS);
 			this.defaultTimeoutMs = optionsOrTrace?.defaultTimeoutMs;
 		}
 	}
@@ -259,9 +259,12 @@ export class Bus extends EventEmitter {
 			typeof matcher === "string" ? [matcher]
 			: Array.isArray(matcher) ? [...matcher]
 			: [];
-		if (typeof matcher === "string" && options.replace !== false) {
+		if (typeof matcher === "string") {
 			const existing = this.registeredHandlers.get(matcher);
-			if (existing) {
+			if (existing && existing.size > 0) {
+				if (!options.replace) {
+					throw new Error(`Handler for "${matcher}" is already registered on Bus`);
+				}
 				for (const unsub of [...existing]) unsub();
 				existing.clear();
 			}
@@ -271,6 +274,22 @@ export class Bus extends EventEmitter {
 			typeof matcher === "function" ? matcher
 			: Array.isArray(matcher) ? (req: BusPoolRequest) => matcher.includes(req.type)
 			: (req: BusPoolRequest) => req.type === matcher;
+
+		const runHandler = (envelope: BusPoolRequest<TPayload>, context: BusHandleContext) => {
+			try {
+				const value = handler(envelope.payload, context);
+				if (value && typeof (value as Promise<TResult>).then === "function") {
+					(value as Promise<TResult>).then(
+						(res) => this.replyResult(envelope, res, controllerName),
+						(err) => this.replyError(envelope, err, controllerName),
+					);
+				} else {
+					this.replyResult(envelope, value, controllerName);
+				}
+			} catch (err) {
+				this.replyError(envelope, err, controllerName);
+			}
+		};
 
 		const onRequest = (envelope: BusPoolRequest<TPayload>) => {
 			if (this.disposed) return;
@@ -285,18 +304,12 @@ export class Bus extends EventEmitter {
 				timestamp: envelope.timestamp,
 				type: envelope.type,
 			};
-			try {
-				const value = handler(envelope.payload, context);
-				if (value && typeof (value as Promise<TResult>).then === "function") {
-					(value as Promise<TResult>).then(
-						(res) => this.replyResult(envelope, res, controllerName),
-						(err) => this.replyError(envelope, err, controllerName),
-					);
-				} else {
-					this.replyResult(envelope, value, controllerName);
-				}
-			} catch (err) {
-				this.replyError(envelope, err, controllerName);
+			if (envelope.kind === "sync") {
+				runHandler(envelope, context);
+			} else {
+				queueMicrotask(() => {
+					if (!this.disposed) runHandler(envelope, context);
+				});
 			}
 		};
 
@@ -360,9 +373,10 @@ export class Bus extends EventEmitter {
 		}
 
 		const requestId = options.requestId ?? createPlayerRequestId();
+		const correlationId = options.correlationId;
 		const startedAt = Date.now();
 		const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
-		const ackTimeoutMs = Math.max(1, options.ackTimeoutMs ?? this.ackTimeoutMs);
+		const ackTimeoutMs = Math.max(0, options.ackTimeoutMs ?? this.ackTimeoutMs);
 		const timeoutAbort = timeoutMs === undefined ? undefined : new AbortController();
 		const signal =
 			timeoutAbort ?
@@ -372,6 +386,7 @@ export class Bus extends EventEmitter {
 
 		const envelope: BusPoolRequest<TPayload> = {
 			requestId,
+			correlationId,
 			playerId: routingId,
 			type,
 			payload,
@@ -530,15 +545,15 @@ export class Bus extends EventEmitter {
 
 			if (state.settled) return;
 
-			// Supervision: reject if no controller acknowledged within ackTimeoutMs
+			// Supervision: reject immediately if ackTimeoutMs === 0, otherwise after ackTimeoutMs
 			if (!state.acked) {
-				const ackTimer = setTimeout(() => {
+				const rejectUnhandled = () => {
 					if (state.acked || state.settled) return;
-					const err = new BusRequestError(
-						"unhandled",
-						type,
-						`No controller acknowledged request "${type}" within ${ackTimeoutMs}ms`,
-					);
+					const msg =
+						ackTimeoutMs > 0 ?
+							`No controller acknowledged request "${type}" within ${ackTimeoutMs}ms`
+						:	`No controller acknowledged request "${type}"`;
+					const err = new BusRequestError("unhandled", type, msg);
 					const rejectedEvent: BusPoolRejected = {
 						requestId,
 						playerId: routingId,
@@ -552,6 +567,7 @@ export class Bus extends EventEmitter {
 						this.emitStatus({
 							phase: "rejected",
 							requestId,
+							correlationId,
 							playerId: routingId,
 							type,
 							reason: "unhandled",
@@ -561,7 +577,12 @@ export class Bus extends EventEmitter {
 						});
 						reject(err);
 					});
-				}, ackTimeoutMs);
+				};
+				if (ackTimeoutMs === 0) {
+					rejectUnhandled();
+					return;
+				}
+				const ackTimer = setTimeout(rejectUnhandled, ackTimeoutMs);
 				ackTimer.unref?.();
 				cleanups.push(() => clearTimeout(ackTimer));
 			}
@@ -611,32 +632,16 @@ export class Bus extends EventEmitter {
 		playerId: string,
 		type: K,
 		payload: PlayerRpcMap[K]["request"],
-		options?: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean },
 	): PlayerRpcMap[K]["response"];
-	public dispatchSync<TPayload = unknown, TResult = unknown>(
-		playerId: string,
-		type: string,
-		payload: TPayload,
-		options?: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean },
-	): TResult;
-	public dispatchSync<TPayload = unknown, TResult = unknown>(
-		playerId: string,
-		type: string,
-		payload: TPayload,
-		options: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean } = {},
-	): TResult {
-		if (this.latencyTrace?.enabled && (options.kind ?? "rpc") === "rpc") {
-			return this.latencyTrace.measure("rpc", type, () => this.runDispatchSync<TPayload, TResult>(playerId, type, payload, options));
+	public dispatchSync<TPayload = unknown, TResult = unknown>(playerId: string, type: string, payload: TPayload): TResult;
+	public dispatchSync<TPayload = unknown, TResult = unknown>(playerId: string, type: string, payload: TPayload): TResult {
+		if (this.latencyTrace?.enabled) {
+			return this.latencyTrace.measure("rpc", type, () => this.runDispatchSync<TPayload, TResult>(playerId, type, payload));
 		}
-		return this.runDispatchSync<TPayload, TResult>(playerId, type, payload, options);
+		return this.runDispatchSync<TPayload, TResult>(playerId, type, payload);
 	}
 
-	private runDispatchSync<TPayload = unknown, TResult = unknown>(
-		playerId: string,
-		type: string,
-		payload: TPayload,
-		options: { kind?: BusPoolRequest["kind"]; allowUnhandled?: boolean } = {},
-	): TResult {
+	private runDispatchSync<TPayload = unknown, TResult = unknown>(playerId: string, type: string, payload: TPayload): TResult {
 		const routingId = this.resolvePlayerId(playerId);
 		if (this.disposed) {
 			throw new BusRequestError("disposed", type, `Bus is disposed; cannot dispatch "${type}"`);
@@ -653,10 +658,19 @@ export class Bus extends EventEmitter {
 		this.inFlightRequests.set(requestId, syncEntry);
 
 		const onAck = (event: BusPoolAck) => {
-			if (event.requestId !== requestId || event.type !== type) return;
+			if (event.requestId !== requestId || event.type !== type || acked) return;
 			acked = true;
 			syncEntry.acked = true;
 			controllerName = event.controller;
+			this.emitStatus({
+				phase: "ack",
+				requestId,
+				playerId: routingId,
+				type,
+				controller: event.controller,
+				durationMs: Date.now() - startedAt,
+				timestamp: Date.now(),
+			});
 		};
 		const onResult = (event: BusPoolResult<TResult>) => {
 			if (event.requestId !== requestId || event.type !== type || settled) return;
@@ -689,7 +703,7 @@ export class Bus extends EventEmitter {
 				payload,
 				timestamp: startedAt,
 				signal: new AbortController().signal,
-				kind: options.kind ?? "rpc",
+				kind: "sync",
 			} satisfies BusPoolRequest<TPayload>);
 		} finally {
 			this.inFlightRequests.delete(requestId);
@@ -698,9 +712,20 @@ export class Bus extends EventEmitter {
 			this.off(BUS_CHANNEL.error, onError);
 		}
 
-		if (errorValue) throw errorValue;
+		if (errorValue) {
+			this.emitStatus({
+				phase: "error",
+				requestId,
+				playerId: routingId,
+				type,
+				controller: controllerName,
+				message: errorValue.message,
+				durationMs: Date.now() - startedAt,
+				timestamp: Date.now(),
+			});
+			throw errorValue;
+		}
 		if (!acked) {
-			if (options.allowUnhandled) return undefined as TResult;
 			const err = new BusRequestError("unhandled", type, `No controller handled synchronous request "${type}"`);
 			this.emitStatus({
 				phase: "rejected",
@@ -717,25 +742,21 @@ export class Bus extends EventEmitter {
 		if (!settled) {
 			throw new Error(`Request "${type}" (${controllerName ?? "controller"}) is asynchronous; await async call instead`);
 		}
+		this.emitStatus({
+			phase: "result",
+			requestId,
+			playerId: routingId,
+			type,
+			controller: controllerName,
+			durationMs: Date.now() - startedAt,
+			timestamp: Date.now(),
+		});
 		return resultValue as TResult;
 	}
 
 	// ---------------------------------------------------------------------
 	// Input / output bridge used by `request()`.
 	// ---------------------------------------------------------------------
-	public emitInput(event: PlayerInput): void {
-		if (this.disposed) return;
-		this.emit(BUS_CHANNEL.request, {
-			requestId: event.requestId,
-			playerId: event.playerId,
-			type: event.type,
-			payload: event,
-			timestamp: Date.now(),
-			signal: new AbortController().signal,
-			kind: "request",
-		} satisfies BusPoolRequest<PlayerInput>);
-	}
-
 	public emitOutput(event: PlayerOutput): void {
 		if (this.disposed) return;
 		this.dispatchFlat(this.outputListeners, event.type, event);
@@ -770,31 +791,26 @@ export class Bus extends EventEmitter {
 		const onRequest = (envelope: BusPoolRequest<Extract<PlayerInput, { type: K }>>) => {
 			if (this.disposed || envelope.type !== type) return;
 			this.ack(envelope, `input:${type}`);
-			try {
-				const payload =
-					envelope.payload && typeof envelope.payload === "object" && "type" in (envelope.payload as any) ?
-						envelope.payload
-					:	({ ...(envelope.payload as any), type: envelope.type, requestId: envelope.requestId, playerId: envelope.playerId } as any);
-				const res = handler(payload);
-				if (res && typeof (res as Promise<void>).then === "function") {
-					void (res as Promise<void>).catch((err) => this.replyError(envelope, err, `input:${type}`));
+			const payload =
+				envelope.payload && typeof envelope.payload === "object" && "type" in (envelope.payload as any) ?
+					envelope.payload
+				:	({ ...(envelope.payload as any), type: envelope.type, requestId: envelope.requestId, playerId: envelope.playerId } as any);
+			queueMicrotask(() => {
+				if (this.disposed) return;
+				try {
+					const res = handler(payload);
+					if (res && typeof (res as Promise<void>).then === "function") {
+						void (res as Promise<void>).catch((err) => this.replyError(envelope, err, `input:${type}`));
+					}
+				} catch (err) {
+					this.replyError(envelope, err, `input:${type}`);
 				}
-			} catch (err) {
-				this.replyError(envelope, err, `input:${type}`);
-			}
+			});
 		};
 		this.on(BUS_CHANNEL.request, onRequest);
-		const cleanup = () => {
+		return () => {
 			this.off(BUS_CHANNEL.request, onRequest);
-			this.registeredInputTypes.get(type)?.delete(cleanup);
 		};
-		let set = this.registeredInputTypes.get(type);
-		if (!set) {
-			set = new Set();
-			this.registeredInputTypes.set(type, set);
-		}
-		set.add(cleanup);
-		return cleanup;
 	}
 
 	public onOutput<K extends PlayerOutput["type"]>(
@@ -836,15 +852,17 @@ export class Bus extends EventEmitter {
 	public action(playerId: string, action: PlayerAction, context?: Partial<PlayerActionExecutionContext>): Promise<void> {
 		if (this.disposed) return Promise.resolve();
 		const routingId = this.resolvePlayerId(playerId);
-		const requestId = context?.requestId ?? action.requestId ?? createPlayerRequestId();
+		const requestId = createPlayerRequestId();
+		const correlationId = context?.requestId ?? action.requestId;
+		const startedAt = context?.timestamp ?? Date.now();
 		const execution: PlayerActionExecutionContext = {
 			playerId: routingId,
 			signal: context?.signal ?? action.signal ?? new AbortController().signal,
 			priority: context?.priority ?? action.priority ?? PlayerActionPriority.NORMAL,
-			requestId,
+			requestId: correlationId ?? requestId,
 			sessionId: context?.sessionId,
 			source: context?.source,
-			timestamp: context?.timestamp ?? Date.now(),
+			timestamp: startedAt,
 		};
 
 		const run = () =>
@@ -852,6 +870,7 @@ export class Bus extends EventEmitter {
 				const actionType = `action:${action.type}`;
 				const ackedControllers = new Set<string>();
 				let settledCount = 0;
+				let emitting = true;
 				let done = false;
 				let firstError: unknown;
 
@@ -862,17 +881,18 @@ export class Bus extends EventEmitter {
 				};
 
 				const finishIfReady = () => {
-					if (done) return;
+					if (done || emitting) return;
 					if (settledCount >= ackedControllers.size) {
 						done = true;
 						cleanup();
 						this.emitStatus({
 							phase: firstError ? "error" : "result",
 							requestId,
+							correlationId,
 							playerId: routingId,
 							type: actionType,
 							message: firstError instanceof Error ? firstError.message : undefined,
-							durationMs: Date.now() - (execution.timestamp ?? Date.now()),
+							durationMs: Date.now() - startedAt,
 							timestamp: Date.now(),
 						});
 						if (firstError !== undefined) reject(firstError);
@@ -883,6 +903,16 @@ export class Bus extends EventEmitter {
 				const onAck = (event: BusPoolAck) => {
 					if (event.requestId !== requestId || event.type !== actionType) return;
 					ackedControllers.add(event.controller);
+					this.emitStatus({
+						phase: "ack",
+						requestId,
+						correlationId,
+						playerId: routingId,
+						type: actionType,
+						controller: event.controller,
+						durationMs: Date.now() - startedAt,
+						timestamp: Date.now(),
+					});
 				};
 				const onResult = (event: BusPoolResult) => {
 					if (event.requestId !== requestId || event.type !== actionType) return;
@@ -905,24 +935,25 @@ export class Bus extends EventEmitter {
 				this.emitStatus({
 					phase: "request",
 					requestId,
+					correlationId,
 					playerId: routingId,
 					type: actionType,
-					timestamp: Date.now(),
+					timestamp: startedAt,
 				});
 
 				this.emit(BUS_CHANNEL.request, {
 					requestId,
+					correlationId,
 					playerId: routingId,
 					type: actionType,
 					payload: { action, context: execution },
-					timestamp: execution.timestamp ?? Date.now(),
+					timestamp: startedAt,
 					signal: execution.signal,
 					kind: "action",
 				} satisfies BusPoolRequest<{ action: PlayerAction; context: PlayerActionExecutionContext }>);
 
-				if (ackedControllers.size === 0 || settledCount >= ackedControllers.size) {
-					finishIfReady();
-				}
+				emitting = false;
+				finishIfReady();
 			});
 
 		if (this.latencyTrace?.enabled) return this.latencyTrace.measureAsync("action", action.type, run);
@@ -938,19 +969,22 @@ export class Bus extends EventEmitter {
 		const onRequest = (envelope: BusPoolRequest<{ action: PlayerAction; context: PlayerActionExecutionContext }>) => {
 			if (this.disposed || envelope.kind !== "action") return;
 			this.ack(envelope, listenerId);
-			try {
-				const res = handler(envelope.payload.action, envelope.payload.context);
-				if (res && typeof (res as Promise<void>).then === "function") {
-					(res as Promise<void>).then(
-						() => this.replyResult(envelope, undefined, listenerId),
-						(err) => this.replyError(envelope, err, listenerId),
-					);
-				} else {
-					this.replyResult(envelope, undefined, listenerId);
+			queueMicrotask(() => {
+				if (this.disposed) return;
+				try {
+					const res = handler(envelope.payload.action, envelope.payload.context);
+					if (res && typeof (res as Promise<void>).then === "function") {
+						(res as Promise<void>).then(
+							() => this.replyResult(envelope, undefined, listenerId),
+							(err) => this.replyError(envelope, err, listenerId),
+						);
+					} else {
+						this.replyResult(envelope, undefined, listenerId);
+					}
+				} catch (err) {
+					this.replyError(envelope, err, listenerId);
 				}
-			} catch (err) {
-				this.replyError(envelope, err, listenerId);
-			}
+			});
 		};
 		this.on(BUS_CHANNEL.request, onRequest);
 		return () => this.off(BUS_CHANNEL.request, onRequest);
@@ -996,8 +1030,6 @@ export class Bus extends EventEmitter {
 		this.playerIdAliases.clear();
 		for (const set of this.registeredHandlers.values()) set.clear();
 		this.registeredHandlers.clear();
-		for (const set of this.registeredInputTypes.values()) set.clear();
-		this.registeredInputTypes.clear();
 		this.removeAllListeners();
 	}
 	public dispose(): void {
