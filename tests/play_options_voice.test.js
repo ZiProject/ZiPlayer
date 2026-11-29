@@ -3,12 +3,12 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const {
 	Player,
+	PlayerDataRegistry,
 	assertVoiceChannel,
 	Bus,
 	PLAYER_RPC,
 	BUS_REQUEST,
 	BUS_OUTPUT,
-	PLAYER_QUERY,
 	BasePlugin,
 } = require("../ziplayer/dist");
 
@@ -69,7 +69,7 @@ test("player.play returns PlayResult with track, query, requestedBy, and player 
 		source: "mock",
 	};
 
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		return { ok: true, track: mockTrack };
 	});
 
@@ -99,7 +99,7 @@ test("player.play backward compatibility with string requestedBy", async () => {
 	};
 
 	let receivedRequestedBy;
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		receivedRequestedBy = payload.requestedBy;
 		return { ok: true, track: mockTrack };
 	});
@@ -124,7 +124,7 @@ test("player.play backward compatibility with Discord user object as second argu
 	};
 
 	const discordUser = { id: "987654", username: "Bob", discriminator: "0001" };
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		return { ok: true, track: mockTrack };
 	});
 
@@ -141,16 +141,18 @@ test("player.play auto-connects to valid voiceChannel and rejects invalid channe
 	const player = new Player(playerId, bus);
 
 	const mockTrack = { id: "track-voice", title: "Voice Song", duration: 150 };
-	bus.registerRpc(PLAYER_RPC.play, async () => ({ ok: true, track: mockTrack }));
+	bus.handle("test", PLAYER_RPC.play, async () => ({ ok: true, track: mockTrack }));
 
 	let connectedChannel = null;
 	const mockConnection = {
 		state: { status: "ready" },
 		joinConfig: { channelId: "vc-guild-123" },
 	};
+	const connectionSlots = PlayerDataRegistry.for(bus).playerDataMap("controller.connection.slots");
 
 	bus.onInput(BUS_REQUEST.connectionConnect, (event) => {
 		connectedChannel = event.channel;
+		connectionSlots.set(playerId, { connection: mockConnection, webAudioOutputs: new Map() });
 		bus.emitOutput({
 			type: BUS_OUTPUT.connectionConnected,
 			requestId: event.requestId,
@@ -159,9 +161,6 @@ test("player.play auto-connects to valid voiceChannel and rejects invalid channe
 			connection: mockConnection,
 		});
 	});
-
-	// Register query so Player.connection sees the connection
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => (connectedChannel ? mockConnection : null));
 
 	// Rejects invalid channel with TypeError
 	await assert.rejects(() => player.play("song", { voiceChannel: { id: "text-chan", type: 0 } }), TypeError);
@@ -198,7 +197,7 @@ test("player.play forwards plugin option to RPC", async () => {
 
 	const mockTrack = { id: "track-plugin", title: "Plugin Song", duration: 120 };
 	let capturedPlugin;
-	bus.registerRpc(PLAYER_RPC.play, async (payload) => {
+	bus.handle("test", PLAYER_RPC.play, async (payload) => {
 		capturedPlugin = payload.plugin;
 		return { ok: true, track: mockTrack };
 	});

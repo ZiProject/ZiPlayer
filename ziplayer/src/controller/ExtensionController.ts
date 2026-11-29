@@ -1,6 +1,6 @@
 import type { Bus } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
-import { CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { CONTROLLER_RPC, PLAYER_RPC } from "../structures/BusContract";
 import type { ExtensionManager } from "../extensions";
 import type { BaseExtension } from "../extensions/BaseExtension";
 import type {
@@ -22,31 +22,30 @@ export class ExtensionController {
 	}
 
 	constructor(private readonly bus: Bus) {
-		bus.registerQuery(PLAYER_QUERY.extensions, (playerId) => this.manager(playerId)?.getAll() ?? []);
-		bus.registerQuery(PLAYER_QUERY.extensionList, (playerId) => this.manager(playerId)?.getAll() ?? []);
-		bus.registerRpc<Record<string, never> | undefined, BaseExtension[]>(
+		bus.handle<Record<string, never> | undefined, BaseExtension[]>(
+			"ExtensionController",
 			PLAYER_RPC.extensionList,
 			(_req, ctx) => this.manager(ctx.playerId)?.getAll() ?? [],
 		);
-		bus.registerRpc<{ name: string }, BaseExtension | undefined>(PLAYER_RPC.extensionGet, ({ name }, ctx) =>
+		bus.handle<{ name: string }, BaseExtension | undefined>("ExtensionController", PLAYER_RPC.extensionGet, ({ name }, ctx) =>
 			this.manager(ctx.playerId)?.get(name),
 		);
-		bus.registerRpc<{ name: string }, boolean>(
+		bus.handle<{ name: string }, boolean>("ExtensionController",
 			PLAYER_RPC.extensionEnable,
 			({ name }, ctx) => this.manager(ctx.playerId)?.enable(name) ?? false,
 		);
-		bus.registerRpc<{ name: string }, boolean>(
+		bus.handle<{ name: string }, boolean>("ExtensionController",
 			PLAYER_RPC.extensionDisable,
 			({ name }, ctx) => this.manager(ctx.playerId)?.disable(name) ?? false,
 		);
-		bus.registerRpc<{ extension: BaseExtension }, void>(PLAYER_RPC.extensionAdd, async ({ extension }, ctx) => {
+		bus.handle<{ extension: BaseExtension }, void>("ExtensionController", PLAYER_RPC.extensionAdd, async ({ extension }, ctx) => {
 			await this.manager(ctx.playerId)?.attach(extension);
 		});
-		bus.registerRpc<{ extension: BaseExtension }, boolean>(
+		bus.handle<{ extension: BaseExtension }, boolean>("ExtensionController",
 			PLAYER_RPC.extensionRemove,
 			({ extension }, ctx) => this.manager(ctx.playerId)?.unregister(extension) ?? false,
 		);
-		bus.registerRpc<ExtensionPlayRequest, { request: ExtensionPlayRequest; response: ExtensionPlayResponse }>(
+		bus.handle<ExtensionPlayRequest, { request: ExtensionPlayRequest; response: ExtensionPlayResponse }>("ExtensionController",
 			CONTROLLER_RPC.extensionBeforePlay,
 			async (request, ctx) => {
 				const mgr = this.manager(ctx.playerId);
@@ -54,11 +53,11 @@ export class ExtensionController {
 				return mgr.beforePlayHooks(request);
 			},
 		);
-		bus.registerRpc<ExtensionAfterPlayPayload, void>(CONTROLLER_RPC.extensionAfterPlay, async (payload, ctx) => {
+		bus.handle<ExtensionAfterPlayPayload, void>("ExtensionController", CONTROLLER_RPC.extensionAfterPlay, async (payload, ctx) => {
 			const mgr = this.manager(ctx.playerId);
 			if (mgr) await mgr.afterPlayHooks(payload);
 		});
-		bus.registerRpc<{ extension: string; method: ExtensionMethod; context: ExtensionContext; payload?: unknown }, unknown>(
+		bus.handle<{ extension: string; method: ExtensionMethod; context: ExtensionContext; payload?: unknown }, unknown>("ExtensionController",
 			PLAYER_RPC.extensionInvoke,
 			async ({ extension, method, context, payload }, ctx) => {
 				const mgr = this.manager(ctx.playerId);

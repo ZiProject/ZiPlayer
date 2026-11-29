@@ -3,43 +3,24 @@
  * travels across the global `Bus`: request/response messages, RPC names,
  * broadcast events and action types.
  *
- * It replaces the old `controller/ControllerBusContract.ts`, which only
- * covered the internal controller<->controller RPC namespace. Every kind of
- * message the bus carries now lives here, grouped by the same four
+ * Every kind of message the bus carries lives here, grouped by the same
  * primitives `Bus` exposes:
  *
- *   - {@link BUS_REQUEST}      `emitInput` / `request()`     e.g. "connection.connect"
- *   - {@link CONTROLLER_RPC}   `registerRpc` / `requestRpc()` (internal, controller-to-controller)
- *   - {@link PLAYER_RPC}       `registerRpc` / `requestRpc()` (public surface, keys of `PlayerRpcMap`)
- *   - {@link BUS_EVENT}        `publish` / `subscribe()`      e.g. "TRACK_LOADING", "willPlay"
- *   - {@link PLAYER_ACTION}    `action()`                     e.g. "PLAY", "SEEK"
- *   - {@link PLAYER_QUERY}     `registerQuery` / `query()`    e.g. "currentTrack", "volume"
+ *   - {@link BUS_REQUEST}      `request()` / `onInput()`     e.g. "connection.connect"
+ *   - {@link CONTROLLER_RPC}   `handle()` / `dispatch()`     (internal, controller-to-controller)
+ *   - {@link PLAYER_RPC}       `handle()` / `dispatch()`     (public surface, keys of `PlayerRpcMap`)
+ *   - {@link BUS_EVENT}        `publish()` / `subscribe()`   e.g. "TRACK_LOADING", "willPlay"
+ *   - {@link PLAYER_ACTION}    `action()`                    e.g. "PLAY", "SEEK"
+ *
+ * Read-only state lookups read directly from {@link PlayerDataRegistry} rather than Bus queries.
  *
  * `Player` does not own controller instances or controller lifecycle.
  * Shared controllers are owned by `PlayerManager` and store per-player state
- * in the corresponding player's `data` Map, keyed by playerId. This contract is what keeps every one of
- * those controllers, plus `Player` itself, referring to the exact same
- * strings instead of re-typing literals that can silently drift apart.
- *
- * Each constant group below is derived `as const` from its corresponding
- * type in `types/bus.ts`, so adding/renaming a message there and forgetting
- * to update the matching constant here is a compile error, not a silent
- * runtime mismatch.
- *
- * `BUS_REQUEST`/`BUS_OUTPUT` values are plain dot-notation strings, exactly
- * like every other group here — they are matched with `===`/`switch` in
- * `Bus`, `Player` and the controllers, so the wire value itself stays a
- * boring identifier. The human-readable "who talks to whom" picture (e.g.
- * `[Player]->[Connection]:connect`) is not part of that value: it lives
- * separately in {@link traceBusSignal}, a debug-only lookup controllers use
- * when logging, so tracing a signal's path never risks becoming a de-facto
- * second protocol that something ends up comparing against.
+ * in `PlayerDataRegistry`, keyed by `playerId`.
  */
-import type { PlayerEventType, PlayerActionType, PlayerQuery, PlayerRpcMap } from "../types";
+import type { PlayerEventType, PlayerActionType, PlayerRpcMap } from "../types";
 
 export type {
-	ControllerCommandContext,
-	ControllerCommandHandler,
 	TransitionPlanRequest,
 	TransitionPlanResponse,
 	TransitionBeatWaitRequest,
@@ -55,6 +36,19 @@ export type {
 	TtsSkipResponse,
 	TtsStopRequest,
 } from "../types";
+
+export const BUS_CHANNEL = {
+	request: "bus:request",
+	ack: "bus:ack",
+	progress: "bus:progress",
+	result: "bus:result",
+	error: "bus:error",
+	rejected: "bus:rejected",
+	status: "bus:status",
+	event: "bus:event",
+	playerEvent: "bus:playerEvent",
+} as const;
+export type BusChannelKey = keyof typeof BUS_CHANNEL;
 
 // ---------------------------------------------------------------------
 // The `request()` message pairs: every `PlayerInput["type"]` the bus
@@ -192,7 +186,7 @@ export type ControllerRpcKey = keyof typeof CONTROLLER_RPC;
 
 // ---------------------------------------------------------------------
 // Public RPC namespace: every key of `PlayerRpcMap`, i.e. what `Player`
-// itself (and plugins/extensions) may call through `bus.requestRpc`.
+// itself (and plugins/extensions) may call through `bus.dispatch`.
 // ---------------------------------------------------------------------
 export const PLAYER_RPC = {
 	play: "play",
@@ -221,6 +215,12 @@ export const PLAYER_RPC = {
 	queueSerialize: "queue.serialize",
 	queueRestore: "queue.restore",
 	queueRestoreNext: "queue.restoreNext",
+	queueMove: "queue.move",
+	queueSwap: "queue.swap",
+	queueRemoveMultiple: "queue.removeMultiple",
+	queueRemoveWhere: "queue.removeWhere",
+	queueClearHistory: "queue.clearHistory",
+	queueReset: "queue.reset",
 	playbackDestroyCurrentStream: "playback.destroyCurrentStream",
 	playbackRecover: "playback.recover",
 	playbackLoadFresh: "playback.loadFresh",
@@ -275,6 +275,10 @@ export const PLAYER_RPC = {
 	extensionInvoke: "extension.invoke",
 	filterList: "filter.list",
 	filterSet: "filter.set",
+	filterApply: "filter.apply",
+	filterApplyMany: "filter.applyMany",
+	filterRemove: "filter.remove",
+	filterClear: "filter.clear",
 	save: "save",
 	saveVideo: "save.video",
 	lifecycleScheduleLeave: "lifecycle.scheduleLeave",
@@ -346,81 +350,3 @@ export const PLAYER_ACTION = {
 	filterApplyAndSeek: "FILTER_APPLY_AND_SEEK",
 } as const satisfies Record<string, PlayerActionType>;
 export type PlayerActionKey = keyof typeof PLAYER_ACTION;
-
-// ---------------------------------------------------------------------
-// Queries: `bus.query()` / `bus.querySync()` read-only lookups, e.g.
-// `currentTrack`, `volume`, `isPlaying`. Query names already match their
-// `PlayerQueryMap` key one-to-one, so the contract is the identity map —
-// kept here purely so callers can reference `PLAYER_QUERY.currentTrack`
-// instead of the bare string literal, same as every other group above.
-// ---------------------------------------------------------------------
-export const PLAYER_QUERY = {
-	audioPlayer: "audioPlayer",
-	connection: "connection",
-	voiceConnection: "connection.voice",
-	connectionState: "connection.state",
-	hasOutput: "connection.hasOutput",
-	ttsHasPlayer: "tts.hasPlayer",
-	streamStats: "stream.stats",
-	streamState: "stream.state",
-	streamCurrent: "stream.current",
-	ttsInterrupt: "ttsInterrupt",
-	ttsIsActive: "tts.isActive",
-	currentTrack: "currentTrack",
-	queueCurrent: "queueCurrent",
-	playerState: "playerState",
-	queue: "queue",
-	queueState: "queueState",
-	previousTracks: "previousTracks",
-	previousTrack: "previousTrack",
-	willNext: "willNext",
-	queueLoop: "queueLoop",
-	queueAutoPlay: "queueAutoPlay",
-	relatedTracks: "relatedTracks",
-	queueSerialized: "queueSerialized",
-	playbackSession: "playbackSession",
-	playbackSessionInternal: "playbackSessionInternal",
-	currentResource: "currentResource",
-	position: "position",
-	queueNextTrack: "queueNextTrack",
-	volume: "volume",
-	isPlaying: "isPlaying",
-	isPaused: "isPaused",
-	isLive: "isLive",
-	isIdle: "isIdle",
-	isBuffering: "isBuffering",
-	filterString: "filterString",
-	filteredStream: "filteredStream",
-	filterState: "filterState",
-	filterList: "filter.list",
-	filters: "filters",
-	transitionSettings: "transitionSettings",
-	retryPolicy: "retryPolicy",
-	availablePlugins: "availablePlugins",
-	pluginList: "plugin.list",
-	extensions: "extensions",
-	extensionList: "extension.list",
-	preloadState: "preload.state",
-	playbackMode: "playbackMode",
-	remotePaused: "remotePaused",
-	forwardLeader: "forwardLeader",
-	forwardLeaderId: "forwardLeaderId",
-	forwardFollowers: "forwardFollowers",
-} as const satisfies Record<string, PlayerQuery>;
-export type PlayerQueryKey = keyof typeof PLAYER_QUERY;
-
-/**
- * @deprecated Use `BUS_EVENT`, `BUS_REQUEST`, `PLAYER_RPC`, `PLAYER_ACTION`
- * and `PLAYER_QUERY` above. `CONTROLLER_RPC` itself is not deprecated (it
- * has no public-facing equivalent) — only importing this whole contract
- * under its old, controller-only name is. Kept as a type-level alias so a
- * stray old import still resolves during the migration window.
- */
-export type BusContract = {
-	request: typeof BUS_REQUEST;
-	controllerRpc: typeof CONTROLLER_RPC;
-	rpc: typeof PLAYER_RPC;
-	event: typeof BUS_EVENT;
-	action: typeof PLAYER_ACTION;
-	query: typeof PLAYER_QUERY;
-};

@@ -1,7 +1,7 @@
 import type { AudioResource, StreamType } from "@discordjs/voice";
 import type { Bus, PlayerInput } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
-import type { BusRpcContext } from "../types";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
+import type { BusHandleContext } from "../structures/Bus";
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { PlaybackSessionSnapshot, StreamInfo, Track } from "../types";
 import { toError } from "../utils/errors";
@@ -11,7 +11,6 @@ import {
 	BUS_OUTPUT,
 	BUS_REQUEST,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	BUS_EVENT,
 	traceBusSignal,
@@ -33,7 +32,7 @@ export class ResourceRefreshController {
 		private readonly bus: Bus,
 		private readonly debug?: DebugLogger,
 	) {
-		bus.registerRpc<{ position: number }, PlaybackSessionSnapshot>(
+		bus.handle<{ position: number }, PlaybackSessionSnapshot>("ResourceRefreshController",
 			PLAYER_RPC.playbackRefreshResource,
 			({ position }, context) => {
 				if (!this.states.has(context.playerId)) throw new Error("No active playback session");
@@ -64,7 +63,7 @@ export class ResourceRefreshController {
 		state.refreshAbortController = null;
 	}
 
-	private async refreshResource(playerId: string, position: number, rpcContext: BusRpcContext): Promise<PlaybackSessionSnapshot> {
+	private async refreshResource(playerId: string, position: number, rpcContext: BusHandleContext): Promise<PlaybackSessionSnapshot> {
 		const state = this.states.get(playerId);
 		const session = queryPlaybackSession(this.bus, playerId);
 		if (!state || !session?.track || !session.isActive()) throw new Error("No active playback session");
@@ -74,11 +73,11 @@ export class ResourceRefreshController {
 		const refreshSequence = ++state.refreshSequence;
 		if (state.refreshAbortController) {
 			state.refreshAbortController.abort();
-			this.bus.requestRpcSync(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
+			await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
 		}
 		const refreshAbortController = new AbortController();
 		state.refreshAbortController = refreshAbortController;
-		this.bus.requestRpcSync(playerId, CONTROLLER_RPC.playbackBeginResourceRefresh, {});
+		await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackBeginResourceRefresh, {});
 		const signal = AbortSignal.any([rpcContext.signal, refreshAbortController.signal, state.lifecycleAbort.signal]);
 		const isCurrentRefresh = () =>
 			this.states.get(playerId) === state &&
@@ -86,7 +85,7 @@ export class ResourceRefreshController {
 			!signal.aborted &&
 			queryPlaybackSession(this.bus, playerId)?.owns(sessionId) === true;
 		try {
-			const info = await this.bus.requestRpc<{ track: Track; fresh?: boolean }, StreamInfo | null>(
+			const info = await this.bus.dispatch<{ track: Track; fresh?: boolean }, StreamInfo | null>(
 				playerId,
 				PLAYER_RPC.streamResolve,
 				{ track: session.track, fresh: true },
@@ -103,15 +102,20 @@ export class ResourceRefreshController {
 				{ signal },
 			);
 			if (!isCurrentRefresh()) throw new Error("Playback resource refresh superseded");
-			const processed = await this.bus.query(playerId, PLAYER_QUERY.filteredStream);
+			const filterEngine = readPlayerNamespace<{
+				lastFilteredStreamValue?: StreamInfo | null;
+				clearLastFilteredStream?: () => void;
+			}>(this.bus, playerId, "controller.filter.engines");
+			const processed = filterEngine?.lastFilteredStreamValue ?? null;
+			filterEngine?.clearLastFilteredStream?.();
 			if (!isCurrentRefresh()) throw new Error("Playback resource refresh superseded");
 			if (!processed) throw new Error("Playback resource controllers are unavailable");
-			const active = await this.bus.requestRpc<
+			const active = await this.bus.dispatch<
 				{ streamInfo: StreamInfo; session: PlaybackSession },
 				import("../types").ActiveStream
 			>(playerId, CONTROLLER_RPC.streamReplace, { streamInfo: processed, session });
 			if (!isCurrentRefresh()) throw new Error("Playback resource refresh superseded");
-			const resource = await this.bus.requestRpc<
+			const resource = await this.bus.dispatch<
 				{ stream: import("stream").Readable; track: Track; inputType?: StreamType },
 				AudioResource
 			>(
@@ -123,14 +127,14 @@ export class ResourceRefreshController {
 			if (!isCurrentRefresh()) throw new Error("Playback resource refresh superseded");
 			session.setResource(resource);
 			session.setPlaybackOffset(Math.max(0, position));
-			await this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackPlay, { resource, session, startPaused: wasPaused }, { signal });
+			await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackPlay, { resource, session, startPaused: wasPaused }, { signal });
 			if (wasPaused) session.markPaused(Math.max(0, position));
 			else session.markPlaying(Math.max(0, position));
 			this.bus.event(playerId, { type: BUS_EVENT.playbackStateChanged, session: session.snapshot() });
 			return session.snapshot();
 		} finally {
 			if (isCurrentRefresh()) {
-				this.bus.requestRpcSync(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
+				await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackEndResourceRefresh, {});
 				state.refreshAbortController = null;
 			}
 		}
@@ -144,7 +148,7 @@ export class ResourceRefreshController {
 		if (!state) return;
 		this.debug?.(`[ResourceRefreshController] ${traceBusSignal(BUS_REQUEST.resourceRefresh)} guild=${playerId}`);
 		try {
-			const session = await this.bus.requestRpc(
+			const session = await this.bus.dispatch(
 				playerId,
 				PLAYER_RPC.playbackRefreshResource,
 				{ position: event.position ?? 0 },

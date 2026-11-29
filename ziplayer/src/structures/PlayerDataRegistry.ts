@@ -158,3 +158,10 @@ class PlayerDataNamespaceMap<T> implements Map<string, T> {
 export function playerDataMap<T>(scope: object, namespace: string): Map<string, T> {
 	return PlayerDataRegistry.for(scope).playerDataMap<T>(namespace);
 }
+
+export function readPlayerNamespace<T>(scope: object, playerId: string, namespace: string): T | undefined {
+	const resolvedId = typeof (scope as { resolvePlayerId?: (id: string) => string }).resolvePlayerId === "function"
+		? (scope as { resolvePlayerId: (id: string) => string }).resolvePlayerId(playerId)
+		: playerId;
+	return PlayerDataRegistry.for(scope).getNamespaceValue<T>(resolvedId, `${PLAYER_DATA_NAMESPACE_PREFIX}${namespace}`);
+}

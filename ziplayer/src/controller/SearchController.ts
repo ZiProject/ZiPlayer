@@ -32,18 +32,18 @@ export class SearchController {
 	}
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerRpc<SearchRequest, SearchResult>(PLAYER_RPC.search, (request, context) =>
+		bus.handle<SearchRequest, SearchResult>("SearchController", PLAYER_RPC.search, (request, context) =>
 			this.search(context.playerId, request.query, request.requestedBy ?? "Unknown", context.signal, request.plugin),
 		);
-		bus.registerRpc<{ query: string }, SearchResult | null>(PLAYER_RPC.searchCacheGet, ({ query }, ctx) =>
+		bus.handle<{ query: string }, SearchResult | null>("SearchController", PLAYER_RPC.searchCacheGet, ({ query }, ctx) =>
 			this.getCached(ctx.playerId, query),
 		);
-		bus.registerRpc<{ query: string; result: SearchResult }, void>(PLAYER_RPC.searchCacheSet, ({ query, result }, ctx) =>
+		bus.handle<{ query: string; result: SearchResult }, void>("SearchController", PLAYER_RPC.searchCacheSet, ({ query, result }, ctx) =>
 			this.cacheResult(ctx.playerId, query, result),
 		);
-		bus.registerRpc<void, void>(PLAYER_RPC.searchCacheClear, (_req, ctx) => this.clear(ctx.playerId));
-		bus.registerRpc<void, void>(PLAYER_RPC.searchCachePurge, (_req, ctx) => this.purgeStale(ctx.playerId));
-		bus.registerRpc<{ query: string }, SearchDebugResult>(PLAYER_RPC.searchDebug, ({ query }, ctx) =>
+		bus.handle<void, void>("SearchController", PLAYER_RPC.searchCacheClear, (_req, ctx) => this.clear(ctx.playerId));
+		bus.handle<void, void>("SearchController", PLAYER_RPC.searchCachePurge, (_req, ctx) => this.purgeStale(ctx.playerId));
+		bus.handle<{ query: string }, SearchDebugResult>("SearchController", PLAYER_RPC.searchDebug, ({ query }, ctx) =>
 			this.debug(ctx.playerId, query),
 		);
 	}

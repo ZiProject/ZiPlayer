@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { Bus, Player, PlayerManager, PlaybackMode, PLAYER_ACTION, PLAYER_QUERY } = require("../ziplayer/dist");
+const { Bus, Player, PlayerDataRegistry, PlayerManager, PlaybackMode, PLAYER_ACTION } = require("../ziplayer/dist");
 
 test("player.filter exposes filter engine and queryState", async (t) => {
 	const mgr = new PlayerManager();
@@ -71,25 +71,30 @@ test("player pause/resume state verification returns boolean", async (t) => {
 
 test("player pause and resume actions are dispatched when the facade state is stale", async (t) => {
 	const bus = new Bus();
-	let reportedState = "buffering";
 	let outputState = "playing";
 	const track = { id: "test-track", title: "Test track" };
 	const actions = [];
-	bus.registerQuery(PLAYER_QUERY.playbackMode, () => PlaybackMode.NATIVE);
-	bus.registerQuery(PLAYER_QUERY.currentTrack, () => track);
-	bus.registerQuery(PLAYER_QUERY.isPlaying, () => reportedState === "playing");
-	bus.registerQuery(PLAYER_QUERY.isPaused, () => reportedState === "paused");
+	const registry = PlayerDataRegistry.for(bus);
+	const playbackSlots = registry.playerDataMap("controller.playback.slots");
+	const queueStates = registry.playerDataMap("controller.queue.states");
+	const forwardStates = registry.playerDataMap("controller.forward.states");
+	const playerId = "guild-stale-pause-resume";
+	const audioPlayer = { state: { status: "buffering" } };
+	playbackSlots.set(playerId, { audioPlayer });
+	queueStates.set(playerId, { currentTrack: track });
+	forwardStates.set(playerId, { mode: PlaybackMode.NATIVE, followers: new Set() });
+
 	bus.onAction((action) => {
 		actions.push(action.type);
 		if (action.type === PLAYER_ACTION.pause && outputState === "playing") {
 			outputState = "paused";
-			reportedState = "paused";
+			audioPlayer.state.status = "paused";
 		} else if (action.type === PLAYER_ACTION.resume && outputState === "paused") {
 			outputState = "playing";
-			reportedState = "playing";
+			audioPlayer.state.status = "playing";
 		}
 	});
-	const player = new Player("guild-stale-pause-resume", bus);
+	const player = new Player(playerId, bus);
 	t.after(() => {
 		player.destroy();
 		bus.dispose();
@@ -98,7 +103,7 @@ test("player pause and resume actions are dispatched when the facade state is st
 	assert.equal(await player.pause(), true);
 	assert.deepEqual(actions, [PLAYER_ACTION.pause]);
 
-	reportedState = "buffering";
+	audioPlayer.state.status = "buffering";
 	assert.equal(await player.resume(), true);
 	assert.deepEqual(actions, [PLAYER_ACTION.pause, PLAYER_ACTION.resume]);
 });

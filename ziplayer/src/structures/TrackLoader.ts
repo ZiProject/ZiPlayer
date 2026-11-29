@@ -14,7 +14,7 @@ import type { PlaybackSession } from "./PlaybackSession";
 import type { PreloadManager } from "./PreloadManager";
 import { Bus } from "./Bus";
 import { playerDataMap } from "./PlayerDataRegistry";
-import { CONTROLLER_RPC } from "./BusContract";
+import { CONTROLLER_RPC, PLAYER_RPC } from "./BusContract";
 import { queryPlaybackSession } from "./PlaybackSession";
 import { isAbortError } from "../utils/errors";
 
@@ -71,41 +71,41 @@ export class TrackLoader {
 					return handler(slot, request);
 				};
 			};
-			bus.registerRpc<{ track: Track; session: PlaybackSession }, TrackLoadResult>(
+			bus.handle<{ track: Track; session: PlaybackSession }, TrackLoadResult>("TrackLoader",
 				CONTROLLER_RPC.playbackRecover,
 				bridge((slot, { track, session }) =>
-					bus.requestRpc(slot.playerId, CONTROLLER_RPC.trackLoadWithRecovery, { track, session }),
+					bus.dispatch(slot.playerId, CONTROLLER_RPC.trackLoadWithRecovery, { track, session }),
 				),
 			);
-			bus.registerRpc<{ track: Track; session: PlaybackSession }, TrackLoadResult>(
+			bus.handle<{ track: Track; session: PlaybackSession }, TrackLoadResult>("TrackLoader",
 				CONTROLLER_RPC.playbackLoadFresh,
-				bridge((slot, { track, session }) => bus.requestRpc(slot.playerId, CONTROLLER_RPC.trackLoad, { track, session })),
+				bridge((slot, { track, session }) => bus.dispatch(slot.playerId, CONTROLLER_RPC.trackLoad, { track, session })),
 			);
-			bus.registerRpc<{ track: Track }, TrackLoadResult | null>(
+			bus.handle<{ track: Track }, TrackLoadResult | null>("TrackLoader",
 				CONTROLLER_RPC.playbackLoadFreshCurrent,
 				bridge((slot, { track }) => {
 					const session = queryPlaybackSession(bus, slot.playerId);
 					if (!session) return null;
-					return bus.requestRpc(slot.playerId, CONTROLLER_RPC.trackLoad, { track, session });
+					return bus.dispatch(slot.playerId, CONTROLLER_RPC.trackLoad, { track, session });
 				}),
 			);
-			bus.registerRpc<{ track: Track; session: PlaybackSession }, TrackLoadResult>(
+			bus.handle<{ track: Track; session: PlaybackSession }, TrackLoadResult>("TrackLoader",
 				TRACK_LOADER_RPC.load,
 				bridge((slot, { track, session }) => this.loadSlot(slot, track, session)),
 			);
-			bus.registerRpc<{ track: Track; session: PlaybackSession }, TrackLoadResult>(
+			bus.handle<{ track: Track; session: PlaybackSession }, TrackLoadResult>("TrackLoader",
 				TRACK_LOADER_RPC.loadWithRecovery,
 				bridge((slot, { track, session }) => this.loadWithRecoverySlot(slot, track, session)),
 			);
-			bus.registerRpc<{ track?: Track }, void>(
+			bus.handle<{ track?: Track }, void>("TrackLoader",
 				TRACK_LOADER_RPC.resetRecovery,
 				bridge((slot, { track }) => this.resetRecoverySlot(slot, track)),
 			);
-			bus.registerRpc<{ track: Track }, number>(
+			bus.handle<{ track: Track }, number>("TrackLoader",
 				TRACK_LOADER_RPC.getRecoveryCount,
 				bridge((slot, { track }) => slot.failures.get(this.key(track)) ?? 0),
 			);
-			bus.registerRpc<{ track: Track }, Track>(
+			bus.handle<{ track: Track }, Track>("TrackLoader",
 				"track.middleware",
 				bridge((slot, { track }) => this.applyMiddlewareSlot(slot, track)),
 			);
@@ -234,8 +234,15 @@ export class TrackLoader {
 		const key = this.key(track);
 		let retry = slot.failures.get(key) ?? 0;
 		let lastError: unknown;
-		if (slot.recovery.reusePreloadFirst && this.preloadManager) {
-			const preload = this.preloadManager.takePreloaded(slot.playerId, track);
+		if (slot.recovery.reusePreloadFirst) {
+			const preload =
+				this.stateBus.hasHandler(PLAYER_RPC.preloadPromote) ?
+					this.stateBus.dispatchSync<{ track: Track }, import("../types").PromotedPreload | null>(
+						slot.playerId,
+						PLAYER_RPC.preloadPromote,
+						{ track },
+					)
+				:	this.preloadManager?.takePreloaded(slot.playerId, track);
 			if (preload) {
 				slot.debugLog(`[TrackLoader] Using preloaded stream for: ${track.title}`);
 				return {

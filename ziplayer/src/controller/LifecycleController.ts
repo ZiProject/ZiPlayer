@@ -1,7 +1,7 @@
 import { AudioPlayerStatus } from "@discordjs/voice";
 import { createPlayerRequestId, type Bus } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
-import { BUS_EVENT, BUS_OUTPUT, BUS_REQUEST, PLAYER_ACTION, PLAYER_QUERY, PLAYER_RPC } from "../structures/BusContract";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
+import { BUS_EVENT, BUS_OUTPUT, BUS_REQUEST, PLAYER_ACTION, PLAYER_RPC } from "../structures/BusContract";
 import { PlaybackMode, type LifecycleControllerOptions } from "../types";
 import type { DebugLogger } from "../types";
 
@@ -30,11 +30,11 @@ export class LifecycleController {
 	}
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerRpc<{ reason?: "track-end" | "queue-empty" | "manual" }, void>(
+		bus.handle<{ reason?: "track-end" | "queue-empty" | "manual" }, void>("LifecycleController",
 			PLAYER_RPC.lifecycleScheduleLeave,
 			({ reason }, ctx) => this.scheduleLeave(ctx.playerId, reason),
 		);
-		bus.registerRpc<void, void>(PLAYER_RPC.lifecycleClearLeaveTimeout, (_req, ctx) => this.clearLeaveTimeout(ctx.playerId));
+		bus.handle<void, void>("LifecycleController", PLAYER_RPC.lifecycleClearLeaveTimeout, (_req, ctx) => this.clearLeaveTimeout(ctx.playerId));
 	}
 
 	attach(playerId: string, options: LifecycleControllerOptions["options"], debug?: DebugLogger): void {
@@ -130,7 +130,8 @@ export class LifecycleController {
 				state.debug?.(`[LifecycleController] cancelling leave (${reason}): forward mode active`);
 				return;
 			}
-			const queue = this.bus.querySync(playerId, PLAYER_QUERY.queue) ?? [];
+			const queueState = readPlayerNamespace<any>(this.bus, playerId, "controller.queue.states");
+			const queue = queueState?.tracks ?? [];
 			if (state.isPlaying || queue.length > 0) {
 				state.debug?.(`[LifecycleController] cancelling leave (${reason}): player is playing or has queued tracks`);
 				return;
@@ -207,17 +208,23 @@ export class LifecycleController {
 	}
 
 	private isPlaybackPaused(playerId: string): boolean {
-		if (this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) === PlaybackMode.REMOTE) {
-			return this.bus.querySync(playerId, PLAYER_QUERY.remotePaused) ?? false;
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		if (forward?.mode === PlaybackMode.REMOTE) {
+			const stream = readPlayerNamespace<{ remotePaused?: boolean }>(this.bus, playerId, "controller.stream.states");
+			return Boolean(stream?.remotePaused);
 		}
-		return this.bus.querySync(playerId, PLAYER_QUERY.isPaused);
+		const playback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+		return playback?.audioPlayer?.state?.status === AudioPlayerStatus.Paused;
 	}
 
 	private isPlaybackActive(playerId: string): boolean {
-		if (this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) === PlaybackMode.REMOTE) {
-			return Boolean(this.bus.querySync(playerId, PLAYER_QUERY.currentTrack)) && !this.isPlaybackPaused(playerId);
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		if (forward?.mode === PlaybackMode.REMOTE) {
+			const queue = readPlayerNamespace<{ currentTrack?: any }>(this.bus, playerId, "controller.queue.states");
+			return Boolean(queue?.currentTrack) && !this.isPlaybackPaused(playerId);
 		}
-		return this.bus.querySync(playerId, PLAYER_QUERY.isPlaying);
+		const playback = readPlayerNamespace<{ audioPlayer?: any }>(this.bus, playerId, "controller.playback.slots");
+		return playback?.audioPlayer?.state?.status === AudioPlayerStatus.Playing;
 	}
 
 	private reconcilePauseOnEmpty(playerId: string, state: LifecycleState): void {
@@ -249,7 +256,8 @@ export class LifecycleController {
 	}
 
 	private isForward(playerId: string): boolean {
-		return this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) === PlaybackMode.FORWARD;
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		return forward?.mode === PlaybackMode.FORWARD;
 	}
 
 	private async disconnect(playerId: string, state: LifecycleState, reason: string): Promise<void> {

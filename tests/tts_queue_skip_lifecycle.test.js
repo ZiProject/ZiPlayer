@@ -10,7 +10,7 @@ const {
 	TTSController,
 	PlaybackSkipController,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
+	playerDataMap,
 	PLAYER_RPC,
 	PLAYER_ACTION,
 	BUS_EVENT,
@@ -100,8 +100,8 @@ test("TTS Controller enforces sequential FIFO queue execution A -> B -> C", asyn
 	const voiceConnection = createMockVoiceConnection();
 	const musicAudioPlayer = createMockAudioPlayer();
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => null);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: null });
 
 	const executedOrder = [];
 	const deferreds = new Map();
@@ -139,13 +139,13 @@ test("TTS Controller enforces sequential FIFO queue execution A -> B -> C", asyn
 	let settledB = false;
 	let settledC = false;
 
-	const pA = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: trackA }).then(() => {
+	const pA = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: trackA }).then(() => {
 		settledA = true;
 	});
-	const pB = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: trackB }).then(() => {
+	const pB = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: trackB }).then(() => {
 		settledB = true;
 	});
-	const pC = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: trackC }).then(() => {
+	const pC = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: trackC }).then(() => {
 		settledC = true;
 	});
 
@@ -176,8 +176,8 @@ test("Skipping active TTS utterance advances to the next queued utterance", asyn
 	const voiceConnection = createMockVoiceConnection();
 	const musicAudioPlayer = createMockAudioPlayer();
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => null);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: null });
 
 	const started = [];
 	const customStreams = new Map();
@@ -199,10 +199,10 @@ test("Skipping active TTS utterance advances to the next queued utterance", asyn
 	const track2 = makeTtsTrack("2");
 
 	let track1Error = null;
-	const p1 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: track1 }).catch((err) => {
+	const p1 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: track1 }).catch((err) => {
 		track1Error = err;
 	});
-	const p2 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: track2 });
+	const p2 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: track2 });
 
 	// Wait until track 1 starts playing
 	for (let i = 0; i < 50 && started.length === 0; i++) {
@@ -211,7 +211,7 @@ test("Skipping active TTS utterance advances to the next queued utterance", asyn
 	assert.equal(started[0], "1");
 
 	// Skip track 1
-	const skipResult = await bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {});
+	const skipResult = await bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {});
 	assert.equal(skipResult.skipped, true, "ttsSkip should return skipped: true");
 
 	// p1 should reject with AbortError
@@ -226,7 +226,7 @@ test("Skipping active TTS utterance advances to the next queued utterance", asyn
 	assert.equal(started[1], "2", "Next queued utterance 2 must start playing after skipping 1");
 
 	// Now skip track 2 to finish cleanly
-	await bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {});
+	await bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {});
 	await p2.catch(() => {});
 
 	ttsController.detach(playerId);
@@ -250,8 +250,8 @@ test("PlaybackSkipController skips TTS without skipping underlying music track",
 		},
 	};
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => activeSession);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: activeSession });
 
 	const ttsController = new TTSController(bus);
 	ttsController.attach(playerId, {
@@ -274,7 +274,7 @@ test("PlaybackSkipController skips TTS without skipping underlying music track",
 
 	// Start TTS utterance
 	const trackA = makeTtsTrack("A");
-	const ttsPromise = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: trackA });
+	const ttsPromise = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: trackA });
 
 	// Wait for TTS to start and pause music
 	for (let i = 0; i < 50 && musicAudioPlayer.state.status !== AudioPlayerStatus.Paused; i++) {
@@ -319,8 +319,8 @@ test("Skip during TTS preparation phase cleanly cancels preparation without fall
 		},
 	};
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => activeSession);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: activeSession });
 
 	let resolvePrepare;
 	const customStreams = new Map();
@@ -349,13 +349,13 @@ test("Skip during TTS preparation phase cleanly cancels preparation without fall
 	// Start preparing TTS
 	const slowTrack = makeTtsTrack("slow");
 	let ttsError = null;
-	const ttsPromise = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: slowTrack }).catch((err) => {
+	const ttsPromise = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: slowTrack }).catch((err) => {
 		ttsError = err;
 	});
 
 	// Wait until TTS state is preparing
 	await new Promise((r) => setTimeout(r, 20));
-	assert.equal(bus.querySync(playerId, PLAYER_QUERY.ttsIsActive), true, "TTS should be active while preparing");
+	assert.equal((() => { const s = playerDataMap(bus, "controller.tts.states").get(playerId); return Boolean(s && !s.disposed && (s.currentItem !== null || (s.queue?.length ?? 0) > 0)); })(), true, "TTS should be active while preparing");
 
 	// Skip while preparing
 	const context = { signal: new AbortController().signal };
@@ -396,12 +396,12 @@ test("When TTS is not playing, PlaybackSkipController executes normal music skip
 		},
 	};
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => activeSession);
-	bus.registerRpc(CONTROLLER_RPC.playbackStart, () => {
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: activeSession });
+	bus.handle("test", CONTROLLER_RPC.playbackStart, () => {
 		nextStarted = true;
 	});
-	bus.registerRpc(CONTROLLER_RPC.playbackTransitionLock, () => {});
+	bus.handle("test", CONTROLLER_RPC.playbackTransitionLock, () => {});
 
 	const ttsController = new TTSController(bus);
 	ttsController.attach(playerId, {
@@ -433,8 +433,8 @@ test("TTS queue processing continues after an utterance fails", async () => {
 	const playerId = "guild-tts-failure-recovery";
 	const voiceConnection = createMockVoiceConnection();
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => null);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: null });
 
 	const customStreams = new Map();
 	customStreams.set("tts-fail", async () => {
@@ -459,10 +459,10 @@ test("TTS queue processing continues after an utterance fails", async () => {
 	const trackSuccess = makeTtsTrack("success");
 
 	let failError = null;
-	const pFail = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: trackFail }).catch((err) => {
+	const pFail = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: trackFail }).catch((err) => {
 		failError = err;
 	});
-	const pSuccess = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: trackSuccess });
+	const pSuccess = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: trackSuccess });
 
 	await pFail;
 	assert.ok(failError, "Failing request must reject");
@@ -470,7 +470,7 @@ test("TTS queue processing continues after an utterance fails", async () => {
 
 	// Subsequent request must still succeed!
 	await pSuccess;
-	assert.equal(bus.querySync(playerId, PLAYER_QUERY.ttsIsActive), false);
+	assert.equal((() => { const s = playerDataMap(bus, "controller.tts.states").get(playerId); return Boolean(s && !s.disposed && (s.currentItem !== null || (s.queue?.length ?? 0) > 0)); })(), false);
 
 	ttsController.detach(playerId);
 });
@@ -480,8 +480,8 @@ test("TTSController stop terminates active playback and clears pending queue", a
 	const playerId = "guild-tts-stop";
 	const voiceConnection = createMockVoiceConnection();
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => null);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: null });
 
 	const customStreams = new Map();
 	for (const id of ["1", "2", "3"]) {
@@ -497,9 +497,9 @@ test("TTSController stop terminates active playback and clears pending queue", a
 		pluginManager: createMockPluginManager(customStreams),
 	});
 
-	const p1 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("1") });
-	const p2 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("2") });
-	const p3 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("3") });
+	const p1 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("1") });
+	const p2 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("2") });
+	const p3 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("3") });
 
 	let p1Err, p2Err, p3Err;
 	p1.catch((e) => (p1Err = e));
@@ -509,14 +509,14 @@ test("TTSController stop terminates active playback and clears pending queue", a
 	await new Promise((r) => setTimeout(r, 20));
 
 	// Stop TTS
-	await bus.requestRpc(playerId, CONTROLLER_RPC.ttsStop, {});
+	await bus.dispatch(playerId, CONTROLLER_RPC.ttsStop, {});
 
 	await Promise.allSettled([p1, p2, p3]);
 
 	assert.ok(p1Err, "p1 should reject on stop");
 	assert.ok(p2Err, "p2 should reject on stop");
 	assert.ok(p3Err, "p3 should reject on stop");
-	assert.equal(bus.querySync(playerId, PLAYER_QUERY.ttsIsActive), false, "Queue should be empty after stop");
+	assert.equal((() => { const s = playerDataMap(bus, "controller.tts.states").get(playerId); return Boolean(s && !s.disposed && (s.currentItem !== null || (s.queue?.length ?? 0) > 0)); })(), false, "Queue should be empty after stop");
 
 	ttsController.detach(playerId);
 });
@@ -534,8 +534,8 @@ test("Session replacement while TTS is playing does not resurrect obsolete music
 		isActive: () => true,
 	};
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => currentSession);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: currentSession });
 
 	const ttsController = new TTSController(bus);
 	ttsController.attach(playerId, {
@@ -547,7 +547,7 @@ test("Session replacement while TTS is playing does not resurrect obsolete music
 	assert.equal(musicAudioPlayer.state.status, AudioPlayerStatus.Playing);
 
 	// Start TTS
-	const ttsPromise = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("A") });
+	const ttsPromise = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("A") });
 	await new Promise((r) => setTimeout(r, 20));
 
 	// While TTS is playing, replace the music session with a new one
@@ -557,9 +557,10 @@ test("Session replacement while TTS is playing does not resurrect obsolete music
 		track: { id: "new-song" },
 		isActive: () => false, // New session is not playing yet
 	};
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: currentSession });
 
 	// Skip TTS to complete it
-	await bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {});
+	await bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {});
 	await ttsPromise.catch(() => {});
 
 	// Ensure old music track was not unpaused
@@ -577,8 +578,8 @@ test("Concurrent skip requests do not corrupt queue or leave inconsistent state"
 	const playerId = "guild-concurrent-skip";
 	const voiceConnection = createMockVoiceConnection();
 
-	bus.registerQuery(PLAYER_QUERY.voiceConnection, () => voiceConnection);
-	bus.registerQuery(PLAYER_QUERY.playbackSessionInternal, () => null);
+	playerDataMap(bus, "controller.connection.slots").set(playerId, { connection: voiceConnection });
+	playerDataMap(bus, "controller.playbackSession.states").set(playerId, { session: null });
 
 	const customStreams = new Map();
 	for (const id of ["1", "2"]) {
@@ -594,8 +595,8 @@ test("Concurrent skip requests do not corrupt queue or leave inconsistent state"
 		pluginManager: createMockPluginManager(customStreams),
 	});
 
-	const p1 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("1") });
-	const p2 = bus.requestRpc(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("2") });
+	const p1 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("1") });
+	const p2 = bus.dispatch(playerId, CONTROLLER_RPC.ttsPlay, { track: makeTtsTrack("2") });
 	p1.catch(() => {});
 	p2.catch(() => {});
 
@@ -603,11 +604,11 @@ test("Concurrent skip requests do not corrupt queue or leave inconsistent state"
 
 	// Fire 5 skips concurrently
 	const skipPromises = [
-		bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {}),
-		bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {}),
-		bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {}),
-		bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {}),
-		bus.requestRpc(playerId, CONTROLLER_RPC.ttsSkip, {}),
+		bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {}),
+		bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {}),
+		bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {}),
+		bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {}),
+		bus.dispatch(playerId, CONTROLLER_RPC.ttsSkip, {}),
 	];
 
 	const results = await Promise.all(skipPromises);
@@ -617,7 +618,7 @@ test("Concurrent skip requests do not corrupt queue or leave inconsistent state"
 	);
 
 	await Promise.allSettled([p1, p2]);
-	assert.equal(bus.querySync(playerId, PLAYER_QUERY.ttsIsActive), false);
+	assert.equal((() => { const s = playerDataMap(bus, "controller.tts.states").get(playerId); return Boolean(s && !s.disposed && (s.currentItem !== null || (s.queue?.length ?? 0) > 0)); })(), false);
 
 	ttsController.detach(playerId);
 });

@@ -11,7 +11,7 @@ const outputPath = path.join(outputDir, "GeneratedApiContent.ts");
 const { ReflectionKind } = require("typedoc");
 
 const EXPORT_ROOTS = [
-	{ name: "core", entry: path.join(repoDir, "core", "src", "index.ts") },
+	{ name: "ziplayer", entry: path.join(repoDir, "ziplayer", "src", "index.ts") },
 	{ name: "plugins", entry: path.join(repoDir, "plugins", "src", "index.ts") },
 	{ name: "extensions", entry: path.join(repoDir, "extensions", "src", "index.ts") },
 ];
@@ -185,7 +185,7 @@ function sourceFilesOfSymbol(symbol, checker) {
 
 function createExportProgram() {
 	const sourceFiles = [];
-	for (const directory of ["core/src", "plugins/src", "extensions/src"]) {
+	for (const directory of ["ziplayer/src", "plugins/src", "extensions/src"]) {
 		const absoluteDirectory = path.join(repoDir, directory);
 		if (fs.existsSync(absoluteDirectory)) {
 			sourceFiles.push(...ts.sys.readDirectory(absoluteDirectory, [".ts", ".tsx"], undefined, undefined, undefined));
@@ -305,7 +305,7 @@ function renderApiContent(reflection) {
 		);
 	}
 
-	return `// Auto-generated from TypeDoc + TypeScript compiler public export graph. Do not edit manually.\n// Source of truth: core/src/index.ts, extension/src/index.ts and plugins/src/index.ts.\n\nexport const generatedApiContent = ${JSON.stringify(apiContent, null, 2)} as const;\n`;
+	return `// Auto-generated from TypeDoc + TypeScript compiler public export graph. Do not edit manually.\n// Source of truth: ziplayer/src/index.ts, extension/src/index.ts and plugins/src/index.ts.\n\nexport const generatedApiContent = ${JSON.stringify(apiContent, null, 2)} as const;\n`;
 }
 
 function toApiEntry(reflection, scope, publicFrom) {

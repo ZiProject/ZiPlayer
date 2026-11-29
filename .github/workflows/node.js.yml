@@ -94,16 +94,16 @@ jobs:
         with:
           path: ~/.npm
           key:
-            npm-${{ runner.os }}-${{ hashFiles('core/package.json', 'plugins/package.json', 'extensions/package.json',
+            npm-${{ runner.os }}-${{ hashFiles('ziplayer/package.json', 'plugins/package.json', 'extensions/package.json',
             'package.json') }}
           restore-keys: npm-${{ runner.os }}-
 
-      - name: Bootstrap core package
+      - name: Bootstrap ziplayer package
         run: |
           # package-lock.json is ignored and no lockfiles are committed for these packages.
-          # core/package.json overrides prism-media's opusscript peer so install has no ERESOLVE.
-          npm -C core install --package-lock=false --no-audit --no-fund
-          npm -C core run build
+          # ziplayer/package.json overrides prism-media's opusscript peer so install has no ERESOLVE.
+          npm -C ziplayer install --package-lock=false --no-audit --no-fund
+          npm -C ziplayer run build
 
       - name: Bootstrap plugins package
         run: |

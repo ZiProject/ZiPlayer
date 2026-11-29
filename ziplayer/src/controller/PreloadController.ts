@@ -21,7 +21,6 @@ import {
 	BUS_OUTPUT,
 	BUS_REQUEST,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	traceBusSignal,
 } from "../structures/BusContract";
@@ -59,19 +58,18 @@ export class PreloadController {
 		this.debug = options.debug;
 
 		if (bus) {
-			bus.registerRpc<{ track: Track }, AudioResource | null>(CONTROLLER_RPC.playbackPromotePreload, ({ track }, ctx) =>
+			bus.handle<{ track: Track }, AudioResource | null>("PreloadController", CONTROLLER_RPC.playbackPromotePreload, ({ track }, ctx) =>
 				this.promotePreload(ctx.playerId, track),
 			);
-			bus.registerRpc<void, void>(PLAYER_RPC.preloadNext, (_req, ctx) => this.preload(ctx.playerId));
-			bus.registerRpc<void, void>(PLAYER_RPC.preloadCancel, (_req, ctx) => this.cancel(ctx.playerId));
-			bus.registerRpc<void, void>(PLAYER_RPC.preloadCancelSafe, (_req, ctx) => this.cancelSafely(ctx.playerId));
-			bus.registerRpc<void, void>(PLAYER_RPC.preloadClear, (_req, ctx) => this.clear(ctx.playerId));
-			bus.registerRpc<{ track: Track }, boolean>(PLAYER_RPC.preloadHas, ({ track }, ctx) => this.has(ctx.playerId, track));
-			bus.registerRpc<{ track: Track }, PromotedPreload | null>(PLAYER_RPC.preloadPromote, ({ track }, ctx) =>
+			bus.handle<void, void>("PreloadController", PLAYER_RPC.preloadNext, (_req, ctx) => this.preload(ctx.playerId));
+			bus.handle<void, void>("PreloadController", PLAYER_RPC.preloadCancel, (_req, ctx) => this.cancel(ctx.playerId));
+			bus.handle<void, void>("PreloadController", PLAYER_RPC.preloadCancelSafe, (_req, ctx) => this.cancelSafely(ctx.playerId));
+			bus.handle<void, void>("PreloadController", PLAYER_RPC.preloadClear, (_req, ctx) => this.clear(ctx.playerId));
+			bus.handle<{ track: Track }, boolean>("PreloadController", PLAYER_RPC.preloadHas, ({ track }, ctx) => this.has(ctx.playerId, track));
+			bus.handle<{ track: Track }, PromotedPreload | null>("PreloadController", PLAYER_RPC.preloadPromote, ({ track }, ctx) =>
 				this.takePreloaded(ctx.playerId, track),
 			);
-			bus.registerQuery(PLAYER_QUERY.preloadState, (playerId) => this.getState(playerId));
-			bus.registerRpc(PLAYER_RPC.preloadState, (_req, ctx) => this.getState(ctx.playerId));
+			bus.handle("PreloadController", PLAYER_RPC.preloadState, (_req, ctx) => this.getState(ctx.playerId));
 			bus.onInput(BUS_REQUEST.preloadRequest, (event) => {
 				if (!this.states.has(event.playerId)) return;
 				this.debug?.(
@@ -130,13 +128,13 @@ export class PreloadController {
 		if (!bus) return null;
 		const session = queryPlaybackSession(bus, playerId);
 		if (!session) return null;
-		const promoted = bus.requestRpcSync<{ track: Track }, PromotedPreload | null>(playerId, PLAYER_RPC.preloadPromote, { track });
+		const promoted = this.takePreloaded(playerId, track);
 		if (!promoted) return null;
 		const streamInfo: StreamInfo =
 			promoted.streamInfo ?
 				normalizeStreamInfo(promoted.track, promoted.streamInfo)
 			:	normalizeStreamInfo(promoted.track, { stream: promoted.stream as any, type: "arbitrary" });
-		const resource = bus.requestRpcSync<
+		const resource = bus.dispatchSync<
 			{ stream: import("stream").Readable; track: Track; inputType?: import("@discordjs/voice").StreamType },
 			AudioResource
 		>(playerId, PLAYER_RPC.resourceCreate, {
@@ -146,7 +144,7 @@ export class PreloadController {
 		});
 		session.setResource(resource);
 		void bus
-			.requestRpc(playerId, CONTROLLER_RPC.playbackPlay, { resource, session }, { signal: session.signal })
+			.dispatch(playerId, CONTROLLER_RPC.playbackPlay, { resource, session }, { signal: session.signal })
 			.then(() => {
 				if (!session.isActive()) return;
 				session.markPlaying(0);

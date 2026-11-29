@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager, BasePlugin, CONTROLLER_RPC, PLAYER_RPC, PLAYER_QUERY } = require("../ziplayer/dist");
+const { PlayerManager, BasePlugin, CONTROLLER_RPC, PLAYER_RPC } = require("../ziplayer/dist");
 
 class MockTTSPlugin extends BasePlugin {
 	name = "tts";
@@ -144,9 +144,9 @@ test("PlaybackPlayController prioritizes TTS track and plays it via ttsPlay RPC"
 	let ttsPlayedTrack = null;
 	// Intercept ttsPlay RPC on the bus
 	const bus = player.bus;
-	bus.registerRpc(CONTROLLER_RPC.ttsPlay, async ({ track }) => {
+	bus.handle("test", CONTROLLER_RPC.ttsPlay, async ({ track }) => {
 		ttsPlayedTrack = track;
-	});
+	}, { replace: true });
 
 	const res = await player.play("tts:vi: Chỉ Bằng Cái Gật Đầu", "user-1");
 	assert.ok(res);
@@ -190,9 +190,9 @@ test("PlaybackPlayController does not call ttsPlay with a non-TTS track", async 
 
 	let ttsPlayCalled = false;
 	const bus = player.bus;
-	bus.registerRpc(CONTROLLER_RPC.ttsPlay, async () => {
+	bus.handle("test", CONTROLLER_RPC.ttsPlay, async () => {
 		ttsPlayCalled = true;
-	});
+	}, { replace: true });
 
 	// Query starts with tts:, but the only track returned is a regular music track.
 	// PlaybackPlayController should NOT call ttsPlay with that non-TTS track.

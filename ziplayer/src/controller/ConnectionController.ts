@@ -10,7 +10,7 @@ import {
 import type { VoiceChannel, PlayerConnectionInput, ConnectionControllerOptions, WebAudioSubscriberInfo } from "../types";
 import { Bus, createPlayerSessionId, type PlayerRequestId, type PlayerSessionId } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
-import { BUS_OUTPUT, BUS_REQUEST, PLAYER_QUERY, PLAYER_RPC, traceBusSignal } from "../structures/BusContract";
+import { BUS_OUTPUT, BUS_REQUEST, PLAYER_RPC, traceBusSignal } from "../structures/BusContract";
 import type { WebAudioConnection } from "../output/WebAudioConnection";
 import { toError } from "../utils/errors";
 import type { DebugLogger } from "../types";
@@ -64,24 +64,20 @@ export class ConnectionController {
 		this.debugSink = debugSink;
 
 		if (bus) {
-			bus.registerRpc<{ audioPlayer: AudioPlayer | null }, void>(PLAYER_RPC.connectionSetAudioPlayer, ({ audioPlayer }, ctx) =>
+			bus.handle<{ audioPlayer: AudioPlayer | null }, void>("ConnectionController", PLAYER_RPC.connectionSetAudioPlayer, ({ audioPlayer }, ctx) =>
 				this.setAudioPlayer(ctx.playerId, audioPlayer),
 			);
-			bus.registerRpc<{ id: string; name: string; connection: WebAudioConnection }, void>(
+			bus.handle<{ id: string; name: string; connection: WebAudioConnection }, void>("ConnectionController",
 				PLAYER_RPC.connectionWebAudioRegister,
 				({ id, name, connection }, ctx) => this.registerWebAudioOutput(ctx.playerId, id, name, connection),
 			);
-			bus.registerRpc<{ id: string }, boolean>(PLAYER_RPC.connectionWebAudioDisconnect, ({ id }, ctx) =>
+			bus.handle<{ id: string }, boolean>("ConnectionController", PLAYER_RPC.connectionWebAudioDisconnect, ({ id }, ctx) =>
 				this.disconnectWebAudio(ctx.playerId, id),
 			);
-			bus.registerRpc<void, void>(PLAYER_RPC.connectionWebAudioClear, (_request, ctx) => this.clearWebAudioOutputs(ctx.playerId));
-			bus.registerRpc<void, WebAudioSubscriberInfo[]>(PLAYER_RPC.connectionWebAudioList, (_request, ctx) =>
+			bus.handle<void, void>("ConnectionController", PLAYER_RPC.connectionWebAudioClear, (_request, ctx) => this.clearWebAudioOutputs(ctx.playerId));
+			bus.handle<void, WebAudioSubscriberInfo[]>("ConnectionController", PLAYER_RPC.connectionWebAudioList, (_request, ctx) =>
 				this.getWebAudioSubscribers(ctx.playerId),
 			);
-			bus.registerQuery(PLAYER_QUERY.connection, (playerId) => this.getConnections(playerId));
-			bus.registerQuery(PLAYER_QUERY.voiceConnection, (playerId) => this.slots.get(playerId)?.connection ?? null);
-			bus.registerQuery(PLAYER_QUERY.connectionState, (playerId) => this.slots.get(playerId)?.connection?.state.status);
-			bus.registerQuery(PLAYER_QUERY.hasOutput, (playerId) => this.hasOutput(playerId));
 			bus.onInput(BUS_REQUEST.connectionConnect, (event) => {
 				this.trace(event.playerId, BUS_REQUEST.connectionConnect, `channel=${event.channel.id}`);
 				this.enqueue(event.playerId, () => this.connect(event.playerId, event));

@@ -6,10 +6,9 @@ import type { PluginManager } from "../plugins";
 import type { ExtensionManager } from "../extensions";
 import type { Bus } from "../structures/Bus";
 import type { PlaybackSession } from "../structures/PlaybackSession";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import {
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	type TtsIsTTSRequest,
 	type TtsPlayRequest,
 	type TtsSkipRequest,
@@ -63,27 +62,21 @@ export class TTSController {
 	}
 
 	constructor(private readonly bus: Bus) {
-		bus.registerQuery(PLAYER_QUERY.ttsHasPlayer, (playerId) => Boolean(this.states.get(playerId)?.ttsPlayer));
-		bus.registerQuery(PLAYER_QUERY.ttsInterrupt, (playerId) => this.states.get(playerId)?.interrupt ?? true);
-		bus.registerQuery(PLAYER_QUERY.ttsIsActive, (playerId) => {
-			const state = this.states.get(playerId);
-			return Boolean(state && !state.disposed && (state.currentItem !== null || state.queue.length > 0));
-		});
 
-		bus.registerRpc<TtsIsTTSRequest, boolean>(CONTROLLER_RPC.ttsIsTTS, ({ track }) => this.isTTS(track));
+		bus.handle<TtsIsTTSRequest, boolean>("TTSController", CONTROLLER_RPC.ttsIsTTS, ({ track }) => this.isTTS(track));
 
-		bus.registerRpc<TtsPlayRequest, void>(CONTROLLER_RPC.ttsPlay, ({ track }, ctx) => {
+		bus.handle<TtsPlayRequest, void>("TTSController", CONTROLLER_RPC.ttsPlay, ({ track }, ctx) => {
 			const state = this.states.get(ctx.playerId);
 			if (!state) return Promise.reject(new Error("TTSController is disposed"));
 			return this.enqueue(ctx.playerId, state, track, ctx.signal);
 		});
 
-		bus.registerRpc<TtsSkipRequest, TtsSkipResponse>(CONTROLLER_RPC.ttsSkip, (_req, ctx) => {
+		bus.handle<TtsSkipRequest, TtsSkipResponse>("TTSController", CONTROLLER_RPC.ttsSkip, (_req, ctx) => {
 			const skipped = this.skip(ctx.playerId);
 			return { skipped };
 		});
 
-		bus.registerRpc<TtsStopRequest, void>(CONTROLLER_RPC.ttsStop, (_req, ctx) => {
+		bus.handle<TtsStopRequest, void>("TTSController", CONTROLLER_RPC.ttsStop, (_req, ctx) => {
 			this.stop(ctx.playerId);
 		});
 	}
@@ -338,7 +331,7 @@ export class TTSController {
 			item.state = "playing";
 			started = true;
 			void this.bus
-				.requestRpc(playerId, CONTROLLER_RPC.playerEmitTtsStart, { track: item.track })
+				.dispatch(playerId, CONTROLLER_RPC.playerEmitTtsStart, { track: item.track })
 				.catch((error: unknown) => state.debug("[TTSController] failed to publish ttsStart:", error));
 
 			state.ttsPlayer.play(resource);
@@ -359,7 +352,7 @@ export class TTSController {
 			}
 			if (started && !state.disposed) {
 				void this.bus
-					.requestRpc(playerId, CONTROLLER_RPC.playerEmitTtsEnd, undefined)
+					.dispatch(playerId, CONTROLLER_RPC.playerEmitTtsEnd, undefined)
 					.catch((error: unknown) => state.debug("[TTSController] failed to publish ttsEnd:", error));
 			}
 		}
@@ -392,7 +385,8 @@ export class TTSController {
 	}
 
 	private getConnection(playerId: string): VoiceConnection | null {
-		return this.bus.querySync(playerId, PLAYER_QUERY.voiceConnection) ?? null;
+		const slot = readPlayerNamespace<{ connection: VoiceConnection | null }>(this.bus, playerId, "controller.connection.slots");
+		return slot?.connection ?? null;
 	}
 
 	private getCurrentMusicSession(playerId: string): PlaybackSession | null {

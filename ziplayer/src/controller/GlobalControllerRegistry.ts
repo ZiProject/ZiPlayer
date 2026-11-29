@@ -106,7 +106,7 @@ export class GlobalControllerRegistry<T = unknown> {
 		const entry = slot?.entry;
 		if (!entry) return false;
 		try {
-			const alive = await entry.bus.requestRpc<{ playerId: string }, boolean>(
+			const alive = await entry.bus.dispatch<{ playerId: string }, boolean>(
 				playerId,
 				CONTROLLER_RPC.runtimePing,
 				{ playerId },

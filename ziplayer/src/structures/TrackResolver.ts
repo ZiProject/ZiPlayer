@@ -18,7 +18,7 @@ export class TrackResolver {
 	}
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerRpc<{ track: Track; fresh?: boolean }, StreamInfo | null>(PLAYER_RPC.streamResolve, ({ track, fresh }, ctx) =>
+		bus.handle<{ track: Track; fresh?: boolean }, StreamInfo | null>("TrackResolver", PLAYER_RPC.streamResolve, ({ track, fresh }, ctx) =>
 			this.resolve(ctx.playerId, track, { fresh }),
 		);
 	}
