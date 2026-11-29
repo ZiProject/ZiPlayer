@@ -106,6 +106,7 @@ export class PlaybackTrackEndController {
 				loopMode: string;
 				relatedTracks: Track[];
 				previousTracks: Track[];
+				willNext: Track | null;
 				autoPlay: () => boolean;
 			}>(this.bus, this.playerId, "controller.queue.states");
 			const loopMode = q?.loopMode ?? "off";
@@ -126,7 +127,7 @@ export class PlaybackTrackEndController {
 					next = history[0] ?? endedSession.track;
 					isFromQueueOrLoop = true;
 				} else {
-					// Queue is empty -> generateRelated()
+					// Queue is empty -> generateRelated(), but preserve prepared willNext if available
 					const previousTracks = q?.previousTracks ?? [];
 					const source = previousTracks.at(-1) ?? endedSession.track;
 					try {
@@ -142,7 +143,7 @@ export class PlaybackTrackEndController {
 						relatedTracks = [];
 					}
 					relatedTracks = relatedTracks ?? [];
-					next = relatedTracks[0] ?? null;
+					next = q?.willNext ?? relatedTracks[0] ?? null;
 					isFromQueueOrLoop = false;
 				}
 			}
