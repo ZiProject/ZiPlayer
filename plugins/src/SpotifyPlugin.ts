@@ -1,6 +1,6 @@
 import { BasePlugin, Track, SearchResult, StreamInfo } from "ziplayer";
 
-import spotifyUrlInfo from "spotify-url-info";
+import * as spotifyUrlInfoNs from "spotify-url-info";
 
 export interface spotifyTrack {
 	artist: string;
@@ -21,8 +21,9 @@ export interface spotifyPreview {
 	link: string;
 	embed: string;
 }
-// spotify-url-info's exported value may be typed as a module namespace; cast to any to call with fetch
-const { getTracks, getPreview } = (spotifyUrlInfo as any)(fetch) as {
+// spotify-url-info's exported value may be typed as a module namespace or interface; normalize default vs namespace
+const spotifyUrlInfo = (spotifyUrlInfoNs as any).default ?? spotifyUrlInfoNs;
+const { getTracks, getPreview } = spotifyUrlInfo(fetch) as {
 	getTracks: (url: string) => Promise<spotifyTrack[]>;
 	getPreview: (url: string) => Promise<spotifyPreview>;
 };

@@ -2,15 +2,27 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 // Load the class without running its constructor-heavy init. We'll use the prototype directly.
-const { YouTubePlugin } = require("../../plugins/dist/YouTubePlugin.js");
+const { YouTubePlugin } = require("../../plugins/dist");
 
 test("YouTube canHandle and validate basic cases", () => {
 	const yt = Object.create(YouTubePlugin.prototype);
 
 	// URLs
 	assert.equal(yt.validate("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true);
+	assert.equal(yt.validate("https://m.youtube.com/watch?v=nZIcLDZQW6E&list=PLFG6Cn0qQdxs&pp=8AUB0gcJCZEGa94AFGB0"), true);
+	assert.equal(yt.validate("https://www.youtube.com/live/rFZHOHl-L8A"), true);
 	assert.equal(yt.validate("https://youtu.be/dQw4w9WgXcQ"), true);
 	assert.equal(yt.validate("https://example.com/watch?v=123"), false);
+	assert.equal(yt.canHandle("https://m.youtube.com/watch?v=nZIcLDZQW6E&list=PLFG6Cn0qQdxs&pp=8AUB0gcJCZEGa94AFGB0"), true);
+	assert.equal(yt.canHandle("https://www.youtube.com/live/rFZHOHl-L8A"), true);
+
+	// extractVideoId
+	assert.equal(yt.extractVideoId("https://m.youtube.com/watch?v=nZIcLDZQW6E&list=PLFG6Cn0qQdxs"), "nZIcLDZQW6E");
+	assert.equal(yt.extractVideoId("https://www.youtube.com/live/rFZHOHl-L8A"), "rFZHOHl-L8A");
+	assert.equal(yt.extractVideoId("https://www.youtube.com/live/rFZHOHl-L8A?si=test"), "rFZHOHl-L8A");
+	assert.equal(yt.extractVideoId("https://www.youtube.com/shorts/abc123def45/"), "abc123def45");
+	assert.equal(yt.extractVideoId("https://www.youtube.com/embed/abc123def45"), "abc123def45");
+	assert.equal(yt.extractVideoId("https://youtu.be/abc123def45"), "abc123def45");
 
 	// Avoid handling tts/spotify/soundcloud text
 	assert.equal(yt.canHandle("tts:hi"), false);
