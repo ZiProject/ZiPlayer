@@ -9,7 +9,7 @@ const {
 	BUS_OUTPUT,
 	PlaybackMode,
 	PLAYER_ACTION,
-	PLAYER_QUERY,
+	playerDataMap,
 } = require("../ziplayer/dist");
 
 test("leaveOnEmpty waits for an empty voice channel and disconnects despite active playback", async (t) => {
@@ -29,7 +29,7 @@ test("leaveOnEmpty waits for an empty voice channel and disconnects despite acti
 	};
 	let disconnectCount = 0;
 
-	bus.registerQuery(PLAYER_QUERY.playbackMode, () => PlaybackMode.NATIVE);
+	playerDataMap(bus, "controller.forward.states").set(playerId, { mode: PlaybackMode.NATIVE });
 	bus.request = async () => {
 		disconnectCount++;
 	};
@@ -87,14 +87,15 @@ test("pauseOnEmpty pauses active playback and resumes it when a human returns", 
 		members,
 	};
 
-	bus.registerQuery(PLAYER_QUERY.playbackMode, () => PlaybackMode.NATIVE);
-	bus.registerQuery(PLAYER_QUERY.isPlaying, () => playing);
-	bus.registerQuery(PLAYER_QUERY.isPaused, () => paused);
+	const playbackSlot = { audioPlayer: { state: { status: "playing" } } };
+	playerDataMap(bus, "controller.forward.states").set(playerId, { mode: PlaybackMode.NATIVE });
+	playerDataMap(bus, "controller.playback.slots").set(playerId, playbackSlot);
 	const { lifecycle } = createSharedControllers({ bus });
 	bus.action = async (_id, action) => {
 		actions.push(action.type);
 		playing = action.type === PLAYER_ACTION.resume;
 		paused = action.type === PLAYER_ACTION.pause;
+		playbackSlot.audioPlayer.state.status = paused ? "paused" : "playing";
 	};
 	lifecycle.attach(playerId, { leaveOnEmpty: false, pauseOnEmpty: true, leaveTimeout: 0 }, () => undefined);
 	bus.emitOutput({
@@ -147,9 +148,8 @@ test("pauseOnEmpty does not resume playback that was manually paused", async (t)
 		members,
 	};
 
-	bus.registerQuery(PLAYER_QUERY.playbackMode, () => PlaybackMode.NATIVE);
-	bus.registerQuery(PLAYER_QUERY.isPlaying, () => false);
-	bus.registerQuery(PLAYER_QUERY.isPaused, () => paused);
+	playerDataMap(bus, "controller.forward.states").set(playerId, { mode: PlaybackMode.NATIVE });
+	playerDataMap(bus, "controller.playback.slots").set(playerId, { audioPlayer: { state: { status: paused ? "paused" : "playing" } } });
 	const { lifecycle } = createSharedControllers({ bus });
 	bus.action = async (_id, action) => actions.push(action.type);
 	lifecycle.attach(playerId, { leaveOnEmpty: false, pauseOnEmpty: true }, () => undefined);

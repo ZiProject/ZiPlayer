@@ -1,12 +1,13 @@
 import type { Player } from "../structures/Player";
 import type { PlayerEventType, Bus, PlayerEvent } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
-import { BUS_OUTPUT, CONTROLLER_RPC, PLAYER_EVENT_TYPES } from "../structures/BusContract";
+import { BUS_CHANNEL, BUS_OUTPUT, CONTROLLER_RPC, PLAYER_EVENT_TYPES } from "../structures/BusContract";
 import { PlayerEventDebug } from "./PlayerEventDebug";
 import { describeEvent, traceEvent } from "./PlayerEventTrace";
 
 interface PlayerEventBridgeSlot {
-	player: Player | null;
+	playerAttached: boolean;
+	playerId: string;
 	eventDebug: PlayerEventDebug;
 	recent: Map<string, number>;
 	disposed: boolean;
@@ -14,18 +15,9 @@ interface PlayerEventBridgeSlot {
 }
 
 /**
- * Bridges canonical Bus events (and the `player.emitTtsStart`/`emitTtsEnd` RPCs) to the
- * public Player event API.
- *
- * Singleton — created once and shared by every player in the process. The two RPCs and the
- * `BUS_OUTPUT.connectionError` ("[Connection]->[Player]:error" in `traceBusSignal` terms) output
- * are registered a single time for the whole
- * process (their dispatch is already global, routed by `ctx.playerId`/`event.playerId`).
- * The ~30 canonical event types are scoped per player by `Bus.subscribe(playerId, ...)`,
- * so those subscriptions are (re)created once per `attach(playerId, ...)` call rather
- * than once per bridge instance; `PlayerManager.destroy(playerId)` (which triggers
- * `controller.detach(playerId)`) tears down per-player state while shared controllers
- * remain alive.
+ * Bridges canonical Bus events (and the `player.emitTtsStart`/`emitTtsEnd` RPCs) to
+ * `BUS_CHANNEL.playerEvent` so `Player` emits its public events via the Bus without
+ * any controller holding a direct `Player` reference or calling `player.emit(...)`.
  */
 export class PlayerEventBridge {
 	private get slots(): Map<string, PlayerEventBridgeSlot> {
@@ -33,29 +25,35 @@ export class PlayerEventBridge {
 	}
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerRpc<{ track: any }, void>(CONTROLLER_RPC.playerEmitTtsStart, ({ track }, ctx) => {
+		bus.handle<{ track: any }, void>("PlayerEventBridge", CONTROLLER_RPC.playerEmitTtsStart, ({ track }, ctx) => {
 			const slot = this.slots.get(ctx.playerId);
-			if (slot && !slot.disposed && slot.player && !slot.player.destroyed) slot.player.emit("ttsStart", { track });
+			if (slot && !slot.disposed && slot.playerAttached) {
+				this.bus.emit(BUS_CHANNEL.playerEvent, { playerId: ctx.playerId, event: "ttsStart", args: [{ track }] });
+			}
 		});
-		bus.registerRpc<void, void>(CONTROLLER_RPC.playerEmitTtsEnd, (_req, ctx) => {
+		bus.handle<void, void>("PlayerEventBridge", CONTROLLER_RPC.playerEmitTtsEnd, (_req, ctx) => {
 			const slot = this.slots.get(ctx.playerId);
-			if (slot && !slot.disposed && slot.player && !slot.player.destroyed) slot.player.emit("ttsEnd");
+			if (slot && !slot.disposed && slot.playerAttached) {
+				this.bus.emit(BUS_CHANNEL.playerEvent, { playerId: ctx.playerId, event: "ttsEnd", args: [] });
+			}
 		});
 		bus.onOutput(BUS_OUTPUT.connectionError, (event) => {
 			const slot = this.slots.get(event.playerId);
-			if (!slot || slot.disposed || !slot.player || slot.player.destroyed) return;
-			slot.player.emit("connectionError", event.error);
+			if (!slot || slot.disposed || !slot.playerAttached) return;
+			this.bus.emit(BUS_CHANNEL.playerEvent, {
+				playerId: event.playerId,
+				event: "connectionError",
+				args: [event.error],
+			});
 		});
 	}
 
-	/** Opens a slot for `playerId` and subscribes to every canonical event type for it.
-	 *  Called by the controller setup before the Player instance exists yet
-	 *  (see `attachPlayer()`) — events that fire in that window are traced but not
-	 *  emitted anywhere, matching the previous per-instance bridge's behavior. */
+	/** Opens a slot for `playerId` and subscribes to every canonical event type for it. */
 	public attach(playerId: string, eventDebug: PlayerEventDebug): void {
 		if (this.slots.has(playerId)) this.detach(playerId);
 		const slot: PlayerEventBridgeSlot = {
-			player: null,
+			playerAttached: false,
+			playerId,
 			eventDebug,
 			recent: new Map(),
 			disposed: false,
@@ -67,10 +65,10 @@ export class PlayerEventBridge {
 			slot.unsubscribers.push(this.bus.subscribe(playerId, type, (event) => this.forward(playerId, event)));
 	}
 
-	/** Registers the (now-existing) Player facade for `playerId`. */
-	public attachPlayer(playerId: string, player: Player): void {
+	/** Marks `playerId`'s Player facade as ready to receive `BUS_CHANNEL.playerEvent`. */
+	public attachPlayer(playerId: string, _player?: Player): void {
 		const slot = this.slots.get(playerId);
-		if (slot) slot.player = player;
+		if (slot) slot.playerAttached = true;
 	}
 
 	/** Closes `playerId`'s slot. Bus event subscriptions are torn down separately by
@@ -88,8 +86,8 @@ export class PlayerEventBridge {
 	private forward(playerId: string, event: PlayerEvent): void {
 		const slot = this.slots.get(playerId);
 		if (!slot) return;
-		if (slot.disposed || (slot.player && slot.player.destroyed)) {
-			this.debug(slot, "DROP EVENT", { ...describeEvent(event), reason: slot.disposed ? "disposed" : "player-destroyed" });
+		if (slot.disposed) {
+			this.debug(slot, "DROP EVENT", { ...describeEvent(event), reason: "disposed" });
 			return;
 		}
 		const trace = traceEvent(event);
@@ -115,8 +113,9 @@ export class PlayerEventBridge {
 			playerEvent: publicType,
 			args: this.describeArgs(slot, event, args),
 		});
+		if (!slot.playerAttached) return;
 		try {
-			slot.player?.emit(publicType, ...args);
+			this.bus.emit(BUS_CHANNEL.playerEvent, { playerId, event: publicType, args });
 			this.debug(slot, "PLAYER EMIT OK", { sequence: trace.sequence, event: publicType });
 		} catch (error) {
 			this.debug(slot, "PLAYER EMIT ERROR", { sequence: trace.sequence, event: publicType, error });
@@ -262,15 +261,12 @@ export class PlayerEventBridge {
 		if (event.type === "TRACK_ERROR") return { error: event.error?.message, track: event.session.track?.id };
 		return args.map((arg) => this.describeDebugArg(slot, arg));
 	}
-	private describeDebugArg(slot: PlayerEventBridgeSlot, arg: any): any {
-		if (arg === slot.player) {
-			return { type: "Player", guildId: slot.player?.playerId, destroyed: slot.player?.destroyed ?? false };
-		}
+	private describeDebugArg(_slot: PlayerEventBridgeSlot, arg: any): any {
 		return arg;
 	}
 	private debug(slot: PlayerEventBridgeSlot, message: string, ...args: any[]): void {
 		try {
-			slot.eventDebug.bridge(`[PlayerEventBridge:${slot.player?.playerId ?? "unattached"}] ${message}`, ...args);
+			slot.eventDebug.bridge(`[PlayerEventBridge:${slot.playerAttached ? slot.playerId : "unattached"}] ${message}`, ...args);
 		} catch {
 			/* Debugging must never affect playback/event propagation. */
 		}

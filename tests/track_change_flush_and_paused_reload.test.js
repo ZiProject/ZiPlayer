@@ -110,7 +110,7 @@ test("PlaybackController: a stream dying while paused is not a track end and the
 	const stuckReports = [];
 	bus.subscribe(playerId, "TRACK_END", (e) => trackEnds.push(e));
 	bus.subscribe(playerId, "TRACK_ERROR", (e) => trackErrors.push(e));
-	bus.registerRpc(CONTROLLER_RPC.antiStuckReport, (req) => {
+	bus.handle("test", CONTROLLER_RPC.antiStuckReport, (req) => {
 		stuckReports.push(req);
 		return true;
 	});
@@ -159,7 +159,7 @@ test("PlaybackController falls back to a skip when anti-stuck cannot recover a d
 	const { player, connection } = setupWeb();
 	const actions = [];
 	bus.onAction((action) => actions.push(action.type));
-	bus.registerRpc(CONTROLLER_RPC.antiStuckReport, () => false); // e.g. anti-stuck disabled
+	bus.handle("test", CONTROLLER_RPC.antiStuckReport, () => false); // e.g. anti-stuck disabled
 	const controller = new PlaybackController(bus);
 	controller.attach(playerId, { audioPlayer: player });
 	const session = new PlaybackSession();
@@ -191,7 +191,7 @@ test("AntiStuckController skips the retry delay for immediate (hard failure) rep
 		skip: async () => {},
 	};
 	const started = Date.now();
-	const ok = await bus.requestRpc(playerId, CONTROLLER_RPC.antiStuckReport, {
+	const ok = await bus.dispatch(playerId, CONTROLLER_RPC.antiStuckReport, {
 		session,
 		reason: "audio player error: Premature close",
 		handlers,

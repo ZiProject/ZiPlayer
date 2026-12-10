@@ -1,18 +1,8 @@
-import type { Track, PlayerOptions } from ".";
-import type { AudioResource, AudioPlayer, StreamType, AudioPlayerStatus } from "@discordjs/voice";
+import type { AudioResource, StreamType, AudioPlayerStatus } from "@discordjs/voice";
 import type { Readable } from "stream";
 import type { PlaybackSession } from "../structures/PlaybackSession";
-import type { StreamManager } from "../structures/StreamManager";
-import type { Bus } from "../structures/Bus";
-import type { DebugLogger } from "./debug";
+import type { Track, StreamInfo } from ".";
 
-/** Per-player configuration handed to the shared `ConnectionController` via `attach(playerId, options)`. */
-export interface ConnectionControllerOptions {
-	audioPlayer?: AudioPlayer;
-	options?: Pick<PlayerOptions, "selfDeaf" | "selfMute" | "group">;
-	debug?: DebugLogger;
-	readyTimeoutMs?: number;
-}
 export interface WebAudioSubscriberInfo {
 	id: string;
 	name: string;
@@ -20,16 +10,6 @@ export interface WebAudioSubscriberInfo {
 	activeSessions: number;
 	droppedChunks: number;
 	droppedBytes: number;
-}
-export interface LifecycleControllerOptions {
-	bus: Bus;
-	options: Pick<PlayerOptions, "leaveOnEnd" | "leaveOnEmpty" | "pauseOnEmpty" | "leaveTimeout">;
-	debug?: DebugLogger;
-}
-/** Per-player resources handed to the shared `PlaybackController` via `attach(playerId, options)`. */
-export interface PlaybackControllerOptions {
-	audioPlayer?: AudioPlayer;
-	stuckTimeoutMs?: number;
 }
 
 export interface ActiveStream {
@@ -40,14 +20,13 @@ export interface ActiveStream {
 	streamId: string | null;
 	inputType?: StreamType;
 }
-export interface StreamControllerOptions {
-	streamManager?: StreamManager;
-	bus?: Bus;
-}
+
 export type FilterControllerStreamType = "webm/opus" | "ogg/opus" | "arbitrary" | "mp3";
+
 export interface FilterControllerResourcePort {
 	refreshPlayerResource(position?: number): Promise<boolean>;
 }
+
 export interface StreamManagerOptions {
 	maxConcurrentStreams?: number;
 	streamTimeout?: number;
@@ -56,6 +35,7 @@ export interface StreamManagerOptions {
 	enableMetrics?: boolean;
 	autoDestroy?: boolean;
 }
+
 export interface ManagedStream {
 	id: string;
 	stream: Readable;
@@ -75,6 +55,7 @@ export interface ManagedStream {
 	status: "active" | "paused" | "ended" | "error" | "destroyed";
 	byteCount: number;
 }
+
 export interface PlaybackSessionSnapshot {
 	id: number;
 	track: Track | null;
@@ -94,27 +75,19 @@ export type PlaybackSessionStatus =
 	| "ended"
 	| "destroyed"
 	| "buffering";
-export interface AntiStuckControllerOptions {
-	enabled?: boolean;
-	maxRetries?: number;
-	retryDelayMs?: number;
-	reusePreloadFirst?: boolean;
-	reduceQualityOnRetry?: boolean;
-	controlledSkipThreshold?: number;
-	bus?: Bus;
-	/** Debug sink; see `traceBusSignal` in BusContract for the log format used. */
-	debug?: DebugLogger;
-}
+
 export interface AntiStuckRetryContext {
 	session: PlaybackSession;
 	track: Track;
 	retry: number;
 	reason?: string;
 }
+
 export interface AntiStuckRetryHandlers {
 	retry: (context: AntiStuckRetryContext) => Promise<boolean>;
 	skip: (context: AntiStuckRetryContext) => Promise<void> | void;
 }
+
 export interface SearchRequest {
 	query: string;
 	requestedBy?: import("./ziplayer").TrackRequester;
@@ -128,36 +101,45 @@ export interface SearchDebugResult {
 	ttsFiltered: boolean;
 }
 
-export interface ControllerCommandContext {
-	requestId: string;
-	sessionId?: string;
-	signal?: AbortSignal;
-	timestamp?: number;
+export interface TransitionPlan {
+	enabled: boolean;
+	durationMs: number;
+	waitForBeat: boolean;
+	beatAlignMaxWaitMs: number;
 }
-export type ControllerCommandHandler<TRequest = unknown, TResponse = unknown> = (
-	request: TRequest,
-	context: ControllerCommandContext,
-) => TResponse | Promise<TResponse>;
+
+export interface PromotedPreload {
+	track: Track;
+	stream: NodeJS.ReadableStream;
+	streamInfo?: StreamInfo;
+	streamId: string | null;
+}
+
 export interface TransitionPlanRequest {
 	from: Track | null;
 	to: Track | null;
 }
+
 export interface TransitionPlanResponse {
 	enabled: boolean;
 	durationMs: number;
 	waitForBeat: boolean;
 	beatAlignMaxWaitMs: number;
 }
+
 export interface TransitionBeatWaitRequest {
 	track: Track | null;
 	positionMs: number;
 }
+
 export interface VolumeTargetRequest {
 	track?: Track | null;
 }
+
 export interface VolumeSetRequest {
 	value: number;
 }
+
 export interface AntiStuckReportRequest {
 	session: PlaybackSession;
 	reason: string;
@@ -165,24 +147,32 @@ export interface AntiStuckReportRequest {
 	/** Hard failure (stream already dead): retry right away instead of waiting `retryDelayMs`. */
 	immediate?: boolean;
 }
+
 export interface TrackLoadRequest {
 	track: Track;
 	session: PlaybackSession;
 }
+
 export interface TrackResetRecoveryRequest {
 	track?: Track;
 }
+
 export interface TrackGetRecoveryCountRequest {
 	track: Track;
 }
+
 export interface TtsIsTTSRequest {
 	track: Track;
 }
+
 export interface TtsPlayRequest {
 	track: Track;
 }
+
 export interface TtsSkipRequest {}
+
 export interface TtsSkipResponse {
 	skipped: boolean;
 }
+
 export interface TtsStopRequest {}

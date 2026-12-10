@@ -1,4 +1,5 @@
 import type { Bus } from "../structures/Bus";
+import { readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { PlayerMessageContext } from "../types";
 import type { PlaybackSkipControllerOptions } from "../types";
 import { toError } from "../utils/errors";
@@ -6,7 +7,6 @@ import { queryPlaybackSession } from "../structures/PlaybackSession";
 import {
 	BUS_EVENT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	type TtsSkipRequest,
 	type TtsSkipResponse,
@@ -60,9 +60,9 @@ export class PlaybackSkipController {
 
 		// 1. If an utterance is actively playing, preparing, or queued for TTS,
 		// invoking skip must skip that TTS utterance without affecting underlying music.
-		if (typeof index !== "number" && this.bus.hasRpc(CONTROLLER_RPC.ttsSkip)) {
+		if (typeof index !== "number" && this.bus.hasHandler(CONTROLLER_RPC.ttsSkip)) {
 			try {
-				const ttsResult = await this.bus.requestRpc<TtsSkipRequest, TtsSkipResponse>(
+				const ttsResult = await this.bus.dispatch<TtsSkipRequest, TtsSkipResponse>(
 					this.playerId,
 					CONTROLLER_RPC.ttsSkip,
 					{},
@@ -74,7 +74,14 @@ export class PlaybackSkipController {
 			} catch (error) {
 				if (context.signal.aborted) return false;
 				// If ttsSkip failed unexpectedly, proceed only if TTS is genuinely inactive
-				const ttsActive = Boolean(this.bus.querySync(this.playerId, PLAYER_QUERY.ttsIsActive));
+				const ttsState = readPlayerNamespace<{ disposed?: boolean; currentItem?: unknown; queue?: unknown[] }>(
+					this.bus,
+					this.playerId,
+					"controller.tts.states",
+				);
+				const ttsActive = Boolean(
+					ttsState && !ttsState.disposed && (ttsState.currentItem !== null || (ttsState.queue?.length ?? 0) > 0),
+				);
 				if (ttsActive) {
 					return true;
 				}
@@ -86,15 +93,14 @@ export class PlaybackSkipController {
 		const oldSession = queryPlaybackSession(this.bus, this.playerId);
 		const from = oldSession?.track ?? null;
 		if (oldSession && context.sessionId && oldSession.sessionId !== context.sessionId) return false;
-		this.bus.requestRpcSync(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: true });
+		await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: true });
 		try {
 			if (context.signal.aborted) return false;
 			if (oldSession?.isActive()) {
-				const transition = this.bus.querySync(this.playerId, PLAYER_QUERY.transitionSettings) as
-					{ enabled?: boolean } | undefined;
+				const transition = readPlayerNamespace<{ enabled?: boolean }>(this.bus, this.playerId, "controller.transition.states");
 				if (transition?.enabled) {
 					try {
-						await this.bus.requestRpc(this.playerId, PLAYER_RPC.transitionFadeOutCurrent, undefined);
+						await this.bus.dispatch(this.playerId, PLAYER_RPC.transitionFadeOutCurrent, undefined);
 					} catch (error) {
 						this.bus.event(this.playerId, {
 							type: BUS_EVENT.streamError,
@@ -108,7 +114,7 @@ export class PlaybackSkipController {
 
 			if (typeof index === "number" && index >= 0) {
 				for (let i = 0; i < index; i++) {
-					this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueRemove, { index: 0 });
+					await this.bus.dispatch(this.playerId, PLAYER_RPC.queueRemove, { index: 0 });
 				}
 			}
 			if (context.signal.aborted) return false;
@@ -116,10 +122,11 @@ export class PlaybackSkipController {
 			let next = await this.nextThroughBus(true, context);
 			if (context.signal.aborted) return false;
 
-			if (!next && this.bus.querySync(this.playerId, PLAYER_QUERY.queueAutoPlay) && oldSession) {
+			const queueState = readPlayerNamespace<{ autoPlay?: () => boolean }>(this.bus, this.playerId, "controller.queue.states");
+			if (!next && queueState?.autoPlay?.() && oldSession) {
 				// After a natural end nothing may be playing (autoplay found nothing / failed): the old session is
 				// "ended" and Next must still reach autoplay instead of silently ending the queue again.
-				const candidate = await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackPrepareAutoplay, {
+				const candidate = await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackPrepareAutoplay, {
 					session: oldSession,
 					context,
 					allowEnded: oldSession.status === "ended",
@@ -127,7 +134,7 @@ export class PlaybackSkipController {
 				if (context.signal.aborted) return false;
 
 				if (candidate) {
-					this.bus.requestRpcSync(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
+					await this.bus.dispatch(this.playerId, PLAYER_RPC.queueWillNext, { track: null });
 					next = candidate;
 				}
 			}
@@ -145,10 +152,10 @@ export class PlaybackSkipController {
 				return true;
 			}
 			this.setWaitingForQueue(false);
-			await this.bus.requestRpc(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
+			await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackStart, { track: next, context, from });
 			return true;
 		} finally {
-			this.bus.requestRpcSync(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: false });
+			await this.bus.dispatch(this.playerId, CONTROLLER_RPC.playbackTransitionLock, { active: false });
 		}
 	}
 }

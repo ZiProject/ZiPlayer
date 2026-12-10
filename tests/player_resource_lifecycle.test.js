@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager, createOpusAudioResource, PLAYER_QUERY } = require("../ziplayer/dist");
+const { PlayerManager, createOpusAudioResource } = require("../ziplayer/dist");
 
 const { VoiceConnectionStatus } = require("@discordjs/voice");
 
@@ -109,7 +109,7 @@ test("Player.play(AudioResource) integrates with PlaybackController lifecycle", 
 	assert.equal(stopResult, true, "player.stop() should succeed on direct resource");
 	assert.equal(player.isPlaying, false, "player.isPlaying should be false after stop()");
 	assert.equal(
-		player.bus.querySync(player.playerId, PLAYER_QUERY.currentResource),
+		mgr.controllers.playback.slots.get(player.playerId)?.activeResource ?? null,
 		null,
 		"activeResource should be null after stop()",
 	);

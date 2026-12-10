@@ -1,6 +1,6 @@
 {
 	"name": "@ziplayer/plugin",
-	"version": "1.0.3",
+	"version": "1.0.4",
 	"description": "A modular Discord voice player with plugin system",
 	"keywords": [
 		"ZiPlayer",
@@ -24,21 +24,21 @@
 	},
 	"author": "Ziji",
 	"main": "dist/index.js",
-	"type": "module",
+	"module": "dist/index.mjs",
 	"types": "dist/index.d.ts",
 	"scripts": {
-		"build": "tsc",
-		"dev": "tsc --watch",
+		"build": "tsup",
+		"dev": "tsup --watch",
 		"prepare": "npm run build",
-		"test:sabr-recreate": "tsx ./test-sabr-recreate.ts"
+		"build:fast": "tsup --no-dts"
 	},
 	"dependencies": {
-		"@zibot/scdl": "^0.1.6",
+		"@zibot/scdl": "^0.1.7",
 		"@ziplayer/tts": "^1.0.0",
 		"axios": "^1.19.0",
 		"bgutils-js": "^4.0.3",
 		"file-type": "^22.0.1",
-		"googlevideo": "^5.0.1",
+		"googlevideo": "^5.2.0",
 		"jsdom": "^28.1.0",
 		"mime-types": "^3.0.2",
 		"music-metadata": "^11.12.3",
@@ -50,6 +50,7 @@
 		"@types/jsdom": "^27.0.0",
 		"@types/mime-types": "^3.0.1",
 		"@types/node": "^20.19.43",
+		"tsup": "^8.5.1",
 		"typescript": "^5.9.3"
 	},
 	"allowScripts": {

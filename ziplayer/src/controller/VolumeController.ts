@@ -1,12 +1,11 @@
 import type { AudioResource } from "@discordjs/voice";
 import type { Bus, PlayerAction, PlayerActionExecutionContext } from "../structures/Bus";
-import { playerDataMap } from "../structures/PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "../structures/PlayerDataRegistry";
 import type { Track, VolumeControllerOptions } from "../types";
 import { PlaybackMode } from "../types";
 import {
 	BUS_EVENT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 	type VolumeTargetRequest,
 	type VolumeSetRequest,
@@ -41,12 +40,11 @@ export class VolumeController {
 
 	constructor(private readonly bus: Bus) {
 		bus.onAction((action, context) => this.handleAction(action, context));
-		bus.registerQuery(PLAYER_QUERY.volume, (playerId) => this.value(playerId));
-		bus.registerRpc<VolumeSetRequest, number>(PLAYER_RPC.volumeSet, ({ value }, ctx) => this.setVolume(ctx.playerId, value));
-		bus.registerRpc<VolumeTargetRequest, number>(CONTROLLER_RPC.volumeTarget, ({ track }, ctx) =>
+		bus.handle<VolumeSetRequest, number>("VolumeController", PLAYER_RPC.volumeSet, ({ value }, ctx) => this.setVolume(ctx.playerId, value));
+		bus.handle<VolumeTargetRequest, number>("VolumeController", CONTROLLER_RPC.volumeTarget, ({ track }, ctx) =>
 			this.getTargetVolume(ctx.playerId, track),
 		);
-		bus.registerRpc<VolumeSetRequest, number>(CONTROLLER_RPC.volumeSet, ({ value }, ctx) => this.setVolume(ctx.playerId, value));
+		bus.handle<VolumeSetRequest, number>("VolumeController", CONTROLLER_RPC.volumeSet, ({ value }, ctx) => this.setVolume(ctx.playerId, value));
 	}
 
 	attach(playerId: string, options: VolumeControllerOptions = {}): void {
@@ -104,9 +102,9 @@ export class VolumeController {
 			this.applyLoudness(playerId, active.resource, active.track, active.gain ?? 1);
 		}
 
-		const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
-		if (mode === PlaybackMode.REMOTE) {
-			void this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackRemoteSetVolume, { volume: state.volume });
+		const fwd = readPlayerNamespace<{ mode: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+		if (fwd?.mode === PlaybackMode.REMOTE) {
+			void this.bus.dispatch(playerId, CONTROLLER_RPC.playbackRemoteSetVolume, { volume: state.volume });
 		}
 
 		return state.volume;

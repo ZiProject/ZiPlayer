@@ -13,6 +13,7 @@ const {
 	PlaybackSession,
 	PlaybackSessionController,
 	QueueController,
+	playerDataMap,
 	VolumeController,
 	TransitionController,
 	SaveController,
@@ -88,12 +89,11 @@ test("Bus PLAY replaces the previous stream through StreamController", async () 
 	});
 
 	let playedArgs = null;
-	bus.registerQuery("filterString", () => "");
-	bus.registerRpc("resource.create", ({ stream, track }) => ({ stream, metadata: track }));
-	bus.registerRpc("preload.has", () => false);
-	bus.registerRpc("preload.cancel", () => undefined);
-	bus.registerRpc("controller.playback.stop", () => true);
-	bus.registerRpc("controller.playback.play", ({ resource, session, from, to }) => {
+	bus.handle("test", "resource.create", ({ stream, track }) => ({ stream, metadata: track }));
+	bus.handle("test", "preload.has", () => false);
+	bus.handle("test", "preload.cancel", () => undefined);
+	bus.handle("test", "controller.playback.stop", () => true);
+	bus.handle("test", "controller.playback.play", ({ resource, session, from, to }) => {
 		playedArgs = { resource, session, from, to };
 		return undefined;
 	});
@@ -102,13 +102,13 @@ test("Bus PLAY replaces the previous stream through StreamController", async () 
 
 	// Start track A
 	await bus.action(playerId, { type: "PLAY", track: trackA }, createContext());
-	assert.equal(bus.querySync(playerId, "stream.current")?.track.id, "track-a");
+	assert.equal(playerDataMap(bus, "controller.stream.states").get(playerId)?.active?.track.id, "track-a");
 	assert.equal(playedArgs.to.id, "track-a");
 	assert.equal(playedArgs.from, null);
 
 	// Start track B through the public Bus action
 	await bus.action(playerId, { type: "PLAY", track: trackB }, createContext());
-	assert.equal(bus.querySync(playerId, "stream.current")?.track.id, "track-b");
+	assert.equal(playerDataMap(bus, "controller.stream.states").get(playerId)?.active?.track.id, "track-b");
 	assert.equal(playedArgs.to.id, "track-b");
 
 	// Stream A should have been destroyed by streamController.replace -> abortCurrent
@@ -140,7 +140,7 @@ test("PlaybackController.cancelFade restores resource volume to 100% when active
 	const volumeController = new VolumeController(bus);
 	volumeController.attach(playerId, { initialVolume: 100 });
 	// A long crossfade so the fade is still in flight when it gets cancelled.
-	bus.registerRpc("controller.transition.plan", () => ({
+	bus.handle("test", "controller.transition.plan", () => ({
 		enabled: true,
 		durationMs: 60_000,
 		waitForBeat: false,
@@ -230,7 +230,7 @@ test("SaveController aborts a pending resolver when player state is detached", a
 		},
 		resolveVideoStream: async () => null,
 	});
-	const pending = bus.requestRpc(playerId, "save", { track: { id: "save-track", title: "Save track" } });
+	const pending = bus.dispatch(playerId, "save", { track: { id: "save-track", title: "Save track" } });
 	await resolverStarted;
 	controller.detach(playerId);
 

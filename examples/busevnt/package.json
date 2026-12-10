@@ -1,0 +1,17 @@
+{
+	"name": "busevnt",
+	"version": "1.0.0",
+	"private": true,
+	"type": "commonjs",
+	"main": "index.js",
+	"scripts": {
+		"start": "node index.js"
+	},
+	"dependencies": {
+		"@discordjs/voice": "^0.19.2",
+		"@ziplayer/plugin": "file:../../plugins",
+		"discord.js": "^14.22.1",
+		"dotenv": "^17.2.2",
+		"ziplayer": "file:../../ziplayer"
+	}
+}

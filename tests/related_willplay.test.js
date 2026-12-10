@@ -34,30 +34,27 @@ const createHarness = ({ autoPlay = false, loopMode = "off", relatedMock = [] } 
 	const played = [];
 	let sourcePassedToRelated = null;
 
-	bus.registerQuery("filterString", () => "");
-	bus.registerQuery("transitionSettings", () => ({ enabled: false, durationMs: 0 }));
-	bus.registerQuery("ttsInterrupt", () => false);
-	bus.registerRpc("resource.create", () => ({}));
-	bus.registerRpc("preload.has", () => false);
-	bus.registerRpc("preload.cancel", () => {});
-	bus.registerRpc("controller.stream.replace", ({ streamInfo }) => ({
+	bus.handle("test", "resource.create", () => ({}));
+	bus.handle("test", "preload.has", () => false);
+	bus.handle("test", "preload.cancel", () => {});
+	bus.handle("test", "controller.stream.replace", ({ streamInfo }) => ({
 		stream: streamInfo.stream,
 		inputType: streamInfo.inputType,
 	}));
-	bus.registerRpc("controller.track.loadWithRecovery", async (track) => ({ track, stream: { stream: null, remote: false } }));
-	bus.registerRpc("controller.track.resetRecovery", () => {});
-	bus.registerRpc("controller.transition.plan", () => ({
+	bus.handle("test", "controller.track.loadWithRecovery", async (track) => ({ track, stream: { stream: null, remote: false } }));
+	bus.handle("test", "controller.track.resetRecovery", () => {});
+	bus.handle("test", "controller.transition.plan", () => ({
 		enabled: false,
 		durationMs: 0,
 		waitForBeat: false,
 		beatAlignMaxWaitMs: 0,
 	}));
-	bus.registerRpc("controller.volume.target", () => 1);
-	bus.registerRpc("controller.playback.play", ({ session }) => {
+	bus.handle("test", "controller.volume.target", () => 1);
+	bus.handle("test", "controller.playback.play", ({ session }) => {
 		played.push(session.track);
 	});
-	bus.registerRpc("controller.playback.stop", () => {});
-	bus.registerRpc("plugin.relatedTracks", async ({ track }) => {
+	bus.handle("test", "controller.playback.stop", () => {});
+	bus.handle("test", "plugin.relatedTracks", async ({ track }) => {
 		sourcePassedToRelated = track;
 		return typeof relatedMock === "function" ? relatedMock(track) : relatedMock;
 	});

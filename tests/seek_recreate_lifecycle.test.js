@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { PlayerManager, BasePlugin, PLAYER_QUERY, BUS_EVENT } = require("../ziplayer/dist");
+const { PlayerManager, BasePlugin, BUS_EVENT } = require("../ziplayer/dist");
 
 class MockRecreatePlugin extends BasePlugin {
 	name = "mock-recreate";
@@ -88,7 +88,7 @@ test("Player.seek with async recreate resolves without 'Playback resource contro
 	assert.equal(plugin.recreateCalls[0].position, 30000);
 
 	// The active resource should now belong to track 1 at 30000ms
-	const currentTrack = mgr.bus.querySync(player.id, PLAYER_QUERY.currentTrack);
+	const currentTrack = player.currentTrack;
 	assert.equal(currentTrack.id, "song-1");
 });
 
@@ -115,7 +115,7 @@ test("Seeking on a new track does not play previous track's audio", async (t) =>
 	await player.skip();
 	await new Promise((resolve) => setTimeout(resolve, 50));
 
-	const currentTrackBeforeSeek = mgr.bus.querySync(player.id, PLAYER_QUERY.currentTrack);
+	const currentTrackBeforeSeek = player.currentTrack;
 	assert.equal(currentTrackBeforeSeek.id, "track-B");
 
 	// 3. Seek on track 2
@@ -127,6 +127,6 @@ test("Seeking on a new track does not play previous track's audio", async (t) =>
 	assert.equal(plugin.recreateCalls.at(-1).position, 45000);
 
 	// Current track must still be track-B
-	const currentTrackAfterSeek = mgr.bus.querySync(player.id, PLAYER_QUERY.currentTrack);
+	const currentTrackAfterSeek = player.currentTrack;
 	assert.equal(currentTrackAfterSeek.id, "track-B");
 });

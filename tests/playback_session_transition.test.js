@@ -14,7 +14,6 @@ const {
 	BUS_REQUEST,
 	BUS_OUTPUT,
 	CONTROLLER_RPC,
-	PLAYER_QUERY,
 	PLAYER_RPC,
 } = require("../ziplayer/dist");
 
@@ -40,25 +39,34 @@ const createOrchestrator = ({ autoPlay, related, relatedResolver, loop = "off", 
 		context: {},
 		resolvers: [async (track) => ({ stream: new Readable({ read() {} }), type: "arbitrary" })],
 	});
-	globalBus.registerQuery("filterString", () => "");
-	globalBus.registerRpc("preload.has", ({ track }) => Boolean(preloadController?.has?.(playerId, track)));
-	globalBus.registerRpc("preload.cancel", () => undefined);
-	globalBus.registerRpc("resource.create", ({ stream, track }) => ({ stream, metadata: track }));
-	globalBus.registerRpc("controller.stream.replace", ({ streamInfo, session }) => ({
-		sessionId: session.id,
-		session,
-		track: session.track,
-		stream: streamInfo.stream,
-		streamId: null,
-		inputType: streamInfo.inputType,
-	}));
-	globalBus.registerRpc("controller.playback.stop", () => true);
-	globalBus.registerRpc("controller.track.resetRecovery", () => undefined);
-	globalBus.registerRpc("controller.playback.play", ({ session }) => {
-		played.push(session.track.id);
-		return undefined;
-	});
-	globalBus.registerRpc("plugin.relatedTracks", relatedResolver ?? (async () => related ?? []));
+	globalBus.handle("test", "preload.has", ({ track }) => Boolean(preloadController?.has?.(playerId, track)), { replace: true });
+	globalBus.handle("test", "preload.cancel", () => undefined, { replace: true });
+	globalBus.handle("test", "resource.create", ({ stream, track }) => ({ stream, metadata: track }), { replace: true });
+	globalBus.handle(
+		"test",
+		"controller.stream.replace",
+		({ streamInfo, session }) => ({
+			sessionId: session.id,
+			session,
+			track: session.track,
+			stream: streamInfo.stream,
+			streamId: null,
+			inputType: streamInfo.inputType,
+		}),
+		{ replace: true },
+	);
+	globalBus.handle("test", "controller.playback.stop", () => true, { replace: true });
+	globalBus.handle("test", "controller.track.resetRecovery", () => undefined, { replace: true });
+	globalBus.handle(
+		"test",
+		"controller.playback.play",
+		({ session }) => {
+			played.push(session.track.id);
+			return undefined;
+		},
+		{ replace: true },
+	);
+	globalBus.handle("test", "plugin.relatedTracks", relatedResolver ?? (async () => related ?? []), { replace: true });
 	globalBus.subscribe(playerId, "TRACK_ERROR", (event) => errors.push(event.error?.message ?? String(event.error)));
 	globalBus.onInput(BUS_REQUEST.preloadRequest, (event) => {
 		globalBus.emitOutput({
@@ -92,35 +100,40 @@ test("playing search candidates queues only the first match unless the result is
 		],
 	};
 	const candidatesHarness = createOrchestrator();
-	candidatesHarness.bus.registerRpc(PLAYER_RPC.search, async () => searchResult);
+	candidatesHarness.bus.handle("test", PLAYER_RPC.search, async () => searchResult, { replace: true });
 
-	const playResult = await candidatesHarness.bus.requestRpc(candidatesHarness.playerId, CONTROLLER_RPC.play, {
+	const playResult = await candidatesHarness.bus.dispatch(candidatesHarness.playerId, CONTROLLER_RPC.play, {
 		query: "song title",
 		requestedBy: "user",
 	});
 
 	assert.equal(playResult.track.id, "match-1");
 	assert.deepEqual(
-		candidatesHarness.bus.querySync(candidatesHarness.playerId, PLAYER_QUERY.queue).map((track) => track.id),
+		candidatesHarness.queueController.snapshot().map((track) => track.id),
 		[],
 	);
 	await candidatesHarness.orchestrator.dispose();
 	candidatesHarness.queueController.dispose();
 
 	const playlistHarness = createOrchestrator();
-	playlistHarness.bus.registerRpc(PLAYER_RPC.search, async () => ({
-		...searchResult,
-		playlist: { name: "Album" },
-	}));
+	playlistHarness.bus.handle(
+		"test",
+		PLAYER_RPC.search,
+		async () => ({
+			...searchResult,
+			playlist: { name: "Album" },
+		}),
+		{ replace: true },
+	);
 
-	const playlistPlayResult = await playlistHarness.bus.requestRpc(playlistHarness.playerId, CONTROLLER_RPC.play, {
+	const playlistPlayResult = await playlistHarness.bus.dispatch(playlistHarness.playerId, CONTROLLER_RPC.play, {
 		query: "album title",
 		requestedBy: "user",
 	});
 
 	assert.equal(playlistPlayResult.track.id, "match-1");
 	assert.deepEqual(
-		playlistHarness.bus.querySync(playlistHarness.playerId, PLAYER_QUERY.queue).map((track) => track.id),
+		playlistHarness.queueController.snapshot().map((track) => track.id),
 		["match-2", "match-3"],
 	);
 	await playlistHarness.orchestrator.dispose();
@@ -226,10 +239,15 @@ test("failed queued-track start restores transition guards and retries on a late
 	await play(harness, trackA);
 	harness.queueController.add(trackB);
 	let startAttempts = 0;
-	harness.bus.registerRpc("playback.start", () => {
-		startAttempts++;
-		if (startAttempts === 1) throw new Error("queued track start failed");
-	});
+	harness.bus.handle(
+		"test",
+		"playback.start",
+		() => {
+			startAttempts++;
+			if (startAttempts === 1) throw new Error("queued track start failed");
+		},
+		{ replace: true },
+	);
 	const endedSession = harness.orchestrator.getCurrentSession(harness.playerId);
 	harness.bus.event(harness.playerId, { type: "TRACK_END", session: endedSession.snapshot() });
 	await waitFor(() => streamErrors.length === 1);
@@ -386,39 +404,49 @@ test("TrackLoader rejects new loads after dispose", async () => {
 test("Player.getTime follows the active session across track transitions and seek", () => {
 	const bus = new Bus();
 	const guildId = "test-guild";
+	const { PlayerDataRegistry } = require("../ziplayer/dist");
+	const registry = PlayerDataRegistry.for(bus);
+	const playbackSlots = registry.playerDataMap("controller.playback.slots");
+	const queueStates = registry.playerDataMap("controller.queue.states");
+
 	let activeSession = new PlaybackSession();
 	const track1 = { id: "track-1", title: "Track 1", duration: 180000 };
 	const track2 = { id: "track-2", title: "Track 2", duration: 240000 };
 
-	bus.registerQuery("playbackSession", () => activeSession.snapshot());
-	bus.registerQuery("position", () => activeSession.position);
-	bus.registerQuery("currentTrack", () => activeSession.track);
-
 	activeSession.begin(track1);
 	activeSession.markPlaying();
 	activeSession.updatePosition(12000);
-	const player = Object.create(Player.prototype);
-	player.bus = bus;
-	player.guildId = guildId;
+	playbackSlots.set(guildId, { activeSession });
+	queueStates.set(guildId, { currentTrack: track1 });
+
+	const player = new Player(guildId, bus);
 	assert.equal(player.getTime().current, 12000);
 
 	activeSession = new PlaybackSession();
 	activeSession.begin(track2);
 	activeSession.markPlaying();
+	playbackSlots.set(guildId, { activeSession });
+	queueStates.set(guildId, { currentTrack: track2 });
 	assert.equal(activeSession.position, 0);
 	assert.equal(player.getTime().current, 0);
 
 	activeSession.updatePosition(42000);
 	assert.equal(player.getTime().current, 42000);
+	player.destroy();
 });
 
 test("stop invalidates an in-flight play RPC", async () => {
 	const bus = new Bus();
 	const guildId = "test-guild";
-	bus.registerRpc("play", async () => {
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		return true;
-	});
+	bus.handle(
+		"test",
+		"play",
+		async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return true;
+		},
+		{ replace: true },
+	);
 	const player = Object.create(Player.prototype);
 	player.bus = bus;
 	player.guildId = guildId;
@@ -560,7 +588,7 @@ test("a manual skip that takes over during TRACK_END autoplay lookup does not st
 	harness.bus.event(harness.playerId, { type: "TRACK_END", session: session.snapshot() });
 	await waitFor(() => releases.length === 1); // TRACK_END is now waiting for related tracks
 
-	harness.bus.requestRpcSync(harness.playerId, "queue.add", { track: trackC });
+	harness.bus.dispatchSync(harness.playerId, "queue.add", { track: trackC });
 	const skipped = harness.bus.action(harness.playerId, { type: "SKIP" }, context());
 	await waitFor(() => harness.orchestrator.getCurrentSession(harness.playerId)?.track === trackC);
 
@@ -571,6 +599,66 @@ test("a manual skip that takes over during TRACK_END autoplay lookup does not st
 	}
 	await skipped;
 	assert.deepEqual(harness.played, ["track-a", "track-c"], "TRACK_END must not start a second track after the skip");
+	await harness.orchestrator.dispose();
+	harness.queueController.dispose();
+});
+
+test("PreloadManager preloads willNext when queue is empty in autoplay mode", async () => {
+	const { Readable } = require("node:stream");
+	const { Bus, PreloadManager, QueueController, StreamManager } = require("../ziplayer/dist");
+	const playerId = "test-guild-autoplay-preload";
+	const bus = new Bus();
+	const queueController = new QueueController(bus);
+	const queue = queueController.attach(playerId);
+	queue.setAutoPlay(true);
+
+	const autoplayTrack = { id: "track-autoplay", title: "Autoplay Track", duration: 180000 };
+	queue.setWillNext(autoplayTrack);
+
+	const streamManager = new StreamManager();
+	const sourceStream = new Readable({ read() {} });
+	let resolvedTrack = null;
+	bus.handle("test", "stream.resolve", async ({ track }) => {
+		resolvedTrack = track;
+		return { stream: sourceStream, type: "webm/opus", inputType: 1 };
+	});
+
+	const preloadManager = new PreloadManager(bus);
+	preloadManager.attach(playerId, {
+		streamManager,
+		debug: () => {},
+		isDestroyed: () => false,
+		isEnabled: () => true,
+	});
+
+	const ok = await preloadManager.preloadNextTrack(playerId);
+	assert.equal(ok, true);
+	assert.equal(resolvedTrack?.id, "track-autoplay");
+	assert.equal(preloadManager.hasValidPreload(playerId, autoplayTrack), true);
+
+	preloadManager.dispose();
+	streamManager.dispose();
+	queueController.detach(playerId);
+});
+
+test("TRACK_END reuses prepared willNext in autoplay mode", async () => {
+	const trackA = { id: "track-a", title: "Track A", duration: 180000 };
+	const trackB1 = { id: "track-b1", title: "Track B1", duration: 180000 };
+	const trackB2 = { id: "track-b2", title: "Track B2", duration: 180000 };
+	const harness = createOrchestrator({
+		autoPlay: true,
+		relatedResolver: async () => [trackB1, trackB2],
+	});
+
+	await play(harness, trackA);
+	// Simulate prepareAutoplay having selected trackB2 as willNext (e.g. random pick from pool)
+	harness.bus.dispatchSync(harness.playerId, "queue.willNext", { track: trackB2 });
+
+	const endedSession = harness.orchestrator.getCurrentSession(harness.playerId);
+	harness.bus.event(harness.playerId, { type: "TRACK_END", session: endedSession.snapshot() });
+	await waitFor(() => harness.orchestrator.getCurrentSession(harness.playerId)?.track === trackB2);
+
+	assert.deepEqual(harness.played, ["track-a", "track-b2"]);
 	await harness.orchestrator.dispose();
 	harness.queueController.dispose();
 });

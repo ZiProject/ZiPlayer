@@ -169,7 +169,7 @@ test("Player stop preserves the same WebAudio subscriber for the next query play
 			Array.from({ length: 6 }, (_, index) => Buffer.from([0xf8, 0xff, 0xfe, index])),
 			{ metadata: { title } },
 		);
-	bus.registerRpc(PLAYER_RPC.play, async ({ query }) => {
+	bus.handle("test", PLAYER_RPC.play, async ({ query }) => {
 		const resource = createResource(String(query));
 		audioPlayer.play(resource);
 		return { ok: true, track: resource.metadata };
@@ -424,7 +424,7 @@ test("Player.connect(webConnection) attaches WebAudio output dynamically during 
 	await connectionController.detach("dynamic-web-player");
 });
 
-test("PLAYER_QUERY.connection returns every subscribed WebAudio connection and destroys them on player teardown", async () => {
+test("player.connections returns every subscribed WebAudio connection and destroys them on player teardown", async () => {
 	const { player, controller, connectionController } = createPlayerWithAudioPlayer("multiple-web-outputs-player");
 	const firstConnection = new WebAudioConnection({ sessionId: "multiple-web-first" });
 	const secondConnection = new WebAudioConnection({ sessionId: "multiple-web-second" });

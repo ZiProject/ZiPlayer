@@ -4,24 +4,25 @@ export { Player, assertVoiceChannel } from "./structures/Player";
 export type { PlayerWebAudioRegistration } from "./structures/Player";
 export { PlayerManager } from "./structures/PlayerManager";
 export { Bus } from "./structures/Bus";
+export { PlayerData, PlayerDataRegistry, playerDataMap } from "./structures/PlayerDataRegistry";
 export {
+	BUS_CHANNEL,
 	BUS_REQUEST,
 	BUS_OUTPUT,
 	CONTROLLER_RPC,
 	PLAYER_RPC,
 	BUS_EVENT,
 	PLAYER_ACTION,
-	PLAYER_QUERY,
 	traceBusSignal,
 } from "./structures/BusContract";
 export type {
+	BusChannelKey,
 	BusRequestKey,
 	BusOutputKey,
 	ControllerRpcKey,
 	PlayerRpcKey,
 	BusEventKey,
 	PlayerActionKey,
-	PlayerQueryKey,
 } from "./structures/BusContract";
 export { PlayerAction } from "./structures/PlayerAction";
 
@@ -93,8 +94,8 @@ export type {
 	PlayerEvent,
 	PlayerEventType,
 	BusEvents,
-	PlayerQuery,
-	PlayerQueryMap,
+	BusHandleContext,
+	BusDispatchOptions,
 } from "./structures/Bus";
 
 export { PreloadManager } from "./structures/PreloadManager";

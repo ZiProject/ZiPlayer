@@ -26,7 +26,7 @@ export class SaveController {
 	}
 
 	public constructor(private readonly bus: Bus) {
-		bus.registerRpc<{ track: Track; options?: SaveOptions | string }, Readable>(
+		bus.handle<{ track: Track; options?: SaveOptions | string }, Readable>("SaveController",
 			PLAYER_RPC.save,
 			({ track, options }, context) => {
 				const state = this.states.get(context.playerId);
@@ -34,7 +34,7 @@ export class SaveController {
 				return this.save(state, track, options, context.signal);
 			},
 		);
-		bus.registerRpc<{ track: Track; options?: SaveVideoOptions | string }, Readable>(
+		bus.handle<{ track: Track; options?: SaveVideoOptions | string }, Readable>("SaveController",
 			PLAYER_RPC.saveVideo,
 			({ track, options }, context) => {
 				const state = this.states.get(context.playerId);

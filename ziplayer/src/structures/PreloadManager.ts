@@ -1,8 +1,8 @@
 import { type Track, type StreamInfo, type StreamSlot, type PromotedPreload, normalizeStreamInfo } from "../types";
 import type { StreamManager } from "./StreamManager";
 import { Bus } from "./Bus";
-import { playerDataMap } from "./PlayerDataRegistry";
-import { PLAYER_QUERY, PLAYER_RPC } from "./BusContract";
+import { playerDataMap, readPlayerNamespace } from "./PlayerDataRegistry";
+import { PLAYER_RPC } from "./BusContract";
 import type { DebugLogger } from "../types";
 
 /** Per-player resources handed to the shared `PreloadManager` via `attach(playerId, deps)`. */
@@ -91,24 +91,36 @@ export class PreloadManager {
 	private getNextTrack(slot: PreloadPlayerSlot): Track | null {
 		if (slot.deps.getNextTrack) return slot.deps.getNextTrack() ?? null;
 		if (!this.bus) return null;
-		return this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) === "track" ?
-				this.bus.querySync(slot.playerId, PLAYER_QUERY.queueCurrent)
-			:	this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
+		const q = readPlayerNamespace<{
+			loopMode?: string;
+			currentTrack?: Track | null;
+			nextTrack?: Track | null;
+			willNext?: Track | null;
+		}>(this.bus, slot.playerId, "controller.queue.states");
+		if (!q) return null;
+		return q.loopMode === "track" ? (q.currentTrack ?? null) : (q.nextTrack ?? q.willNext ?? null);
 	}
 	private getStream(slot: PreloadPlayerSlot, track: Track): Promise<StreamInfo | null> {
 		if (slot.deps.getStream) return slot.deps.getStream(track);
 		if (!this.bus) return Promise.resolve(null);
-		return this.bus.requestRpc(slot.playerId, PLAYER_RPC.streamResolve, { track });
+		return this.bus.dispatch(slot.playerId, PLAYER_RPC.streamResolve, { track });
 	}
 	private removeTrack(slot: PreloadPlayerSlot, track: Track): boolean {
 		if (slot.deps.removeTrackFromQueue) return slot.deps.removeTrackFromQueue(track);
 		if (!this.bus) return false;
-		const next = this.bus.querySync(slot.playerId, PLAYER_QUERY.queueNextTrack);
-		const same =
-			next === track ||
-			(next?.id !== undefined && track.id !== undefined && next.id === track.id) ||
-			(next?.url !== undefined && track.url !== undefined && next.url === track.url);
-		return same ? this.bus.requestRpcSync(slot.playerId, PLAYER_RPC.queueRemove, { index: 0 }) !== null : false;
+		const q = readPlayerNamespace<{ nextTrack?: Track | null; willNext?: Track | null }>(
+			this.bus,
+			slot.playerId,
+			"controller.queue.states",
+		);
+		if (this.trackMatches(q?.nextTrack ?? null, track)) {
+			return this.bus.dispatchSync(slot.playerId, PLAYER_RPC.queueRemove, { index: 0 }) !== null;
+		}
+		if (this.trackMatches(q?.willNext ?? null, track)) {
+			this.bus.dispatchSync(slot.playerId, PLAYER_RPC.queueWillNext, { track: null });
+			return true;
+		}
+		return false;
 	}
 	private trackMatches(a: Track | null, b: Track | null): boolean {
 		if (!a || !b) return false;
@@ -203,8 +215,9 @@ export class PreloadManager {
 				debug(`[Preload] Skipped unplayable track: ${nextTrack.title}`);
 				this.removeTrack(slot, nextTrack);
 				this.clearPreloadSlot(id);
-				const loop = this.bus ? this.bus.querySync(slot.playerId, PLAYER_QUERY.queueLoop) : "off";
-				if (loop !== "track") {
+				const q =
+					this.bus ? readPlayerNamespace<{ loopMode?: string }>(this.bus, slot.playerId, "controller.queue.states") : undefined;
+				if (q?.loopMode !== "track") {
 					slot.preloadNext = true;
 				}
 			} else {

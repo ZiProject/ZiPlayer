@@ -101,7 +101,7 @@ test("attach() re-run for an already-attached playerId does not orphan the old r
 test("attach() re-run for an already-attached playerId does not duplicate PlayerEventBridge bus subscriptions", async (t) => {
 	const mgr = new PlayerManager({ autoCleanup: false });
 	t.after(() => mgr.destroy());
-	const { BUS_EVENT } = require("../ziplayer/dist");
+	const { BUS_CHANNEL, BUS_EVENT } = require("../ziplayer/dist");
 
 	mgr.attachPlayerControllers(PLAYER_ID, {});
 	mgr.attachPlayerControllers(PLAYER_ID, {});
@@ -110,7 +110,10 @@ test("attach() re-run for an already-attached playerId does not duplicate Player
 	// listeners twice (attach() never captured/removed the previous `bus.subscribe()` unsubscribe
 	// functions), so a single event would be forwarded to the Player more than once.
 	let forwardCount = 0;
-	const player = { destroyed: false, emit: () => forwardCount++ };
+	mgr.bus.on(BUS_CHANNEL.playerEvent, (payload) => {
+		if (payload.playerId === PLAYER_ID) forwardCount++;
+	});
+	const player = { destroyed: false, emit: () => {} };
 	mgr.controllers.eventBridge.attachPlayer(PLAYER_ID, player);
 	mgr.bus.event(PLAYER_ID, { type: BUS_EVENT.trackStarted, track: { id: "t1" } });
 	assert.equal(forwardCount, 1, "the event must be forwarded exactly once, not once per stale attach()");

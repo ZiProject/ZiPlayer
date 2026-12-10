@@ -275,13 +275,7 @@ export class YouTubePlugin extends BasePlugin {
 		const q = (query || "").trim().toLowerCase();
 		const isUrl = q.startsWith("http://") || q.startsWith("https://");
 		if (isUrl) {
-			try {
-				const parsed = new URL(query);
-				const allowedHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"];
-				return allowedHosts.includes(parsed.hostname.toLowerCase());
-			} catch (e) {
-				return false;
-			}
+			return this.validate(query);
 		}
 
 		if (q.startsWith("youtube:") || q.startsWith("yt:")) return true;
@@ -308,6 +302,7 @@ export class YouTubePlugin extends BasePlugin {
 	validate(url: string): boolean {
 		try {
 			const parsed = new URL(url);
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
 			const allowedHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "m.youtube.com"];
 			return allowedHosts.includes(parsed.hostname.toLowerCase());
 		} catch (e) {
@@ -380,18 +375,22 @@ export class YouTubePlugin extends BasePlugin {
 					const videos: any[] = playlist?.videos || playlist?.items || [];
 					const tracks: Track[] = videos.map((v: any) => this.buildTrack(v, requestedBy, { playlist: listId }));
 
-					return {
-						tracks,
-						playlist: {
-							name: playlist?.title || playlist?.metadata?.title || `Playlist ${listId}`,
-							url: query,
-							thumbnail: playlist?.thumbnails?.[0]?.url || playlist?.thumbnail?.url,
-						},
-					};
+					if (tracks.length > 0 || !this.extractVideoId(query)) {
+						return {
+							tracks,
+							playlist: {
+								name: playlist?.title || playlist?.metadata?.title || `Playlist ${listId}`,
+								url: query,
+								thumbnail: playlist?.thumbnails?.[0]?.url || playlist?.thumbnail?.url,
+							},
+						};
+					}
 				} catch {
-					const withoutList = query.replace(/[?&]list=[^&]+/, "").replace(/[?&]$/, "");
-					return await this.search(withoutList, requestedBy);
+					// fall back to single video search below
 				}
+				const fallbackUrl = new URL(query);
+				fallbackUrl.searchParams.delete("list");
+				return await this.search(fallbackUrl.toString(), requestedBy);
 			}
 
 			const videoId = this.extractVideoId(query);
@@ -1122,17 +1121,20 @@ export class YouTubePlugin extends BasePlugin {
 	private extractVideoId(input: string): string | null {
 		try {
 			const u = new URL(input);
-			const allowedShortHosts = ["youtu.be"];
+			const host = u.hostname.toLowerCase();
+			const allowedShortHosts = ["youtu.be", "www.youtu.be"];
 			const allowedLongHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"];
-			if (allowedShortHosts.includes(u.hostname)) {
+			if (allowedShortHosts.includes(host)) {
 				return u.pathname.split("/").filter(Boolean)[0] || null;
 			}
-			if (allowedLongHosts.includes(u.hostname)) {
-				// watch?v=, shorts/, embed/
-				if (u.searchParams.get("v")) return u.searchParams.get("v");
-				const path = u.pathname;
-				if (path.startsWith("/shorts/")) return path.replace("/shorts/", "");
-				if (path.startsWith("/embed/")) return path.replace("/embed/", "");
+			if (allowedLongHosts.includes(host)) {
+				// watch?v=, shorts/, embed/, live/
+				const v = u.searchParams.get("v");
+				if (v) return v;
+				const segments = u.pathname.split("/").filter(Boolean);
+				if (segments.length >= 2 && ["shorts", "embed", "live", "v"].includes(segments[0])) {
+					return segments[1] || null;
+				}
 			}
 			return null;
 		} catch {

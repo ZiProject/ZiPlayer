@@ -1,6 +1,6 @@
 import type { AudioResource } from "@discordjs/voice";
 import type { Bus, PlayerAction } from "./Bus";
-import { playerDataMap } from "./PlayerDataRegistry";
+import { playerDataMap, readPlayerNamespace } from "./PlayerDataRegistry";
 import { PlaybackSession } from "./PlaybackSession";
 import { PlaybackSessionController } from "../controller/PlaybackSessionController";
 import {
@@ -10,7 +10,7 @@ import {
 	type PlaybackOrchestratorOptions,
 	type PlaybackOrchestratorAttachOptions,
 } from "../types";
-import { CONTROLLER_RPC, PLAYER_QUERY, PLAYER_RPC, BUS_EVENT, PLAYER_ACTION } from "./BusContract";
+import { CONTROLLER_RPC, PLAYER_RPC, BUS_EVENT, PLAYER_ACTION } from "./BusContract";
 import { PlaybackStartController } from "../controller/PlaybackStartController";
 import { PlaybackPreparationController } from "../controller/PlaybackPreparationController";
 import { PlaybackSeekController } from "../controller/PlaybackSeekController";
@@ -40,7 +40,6 @@ interface PlaybackOrchestratorState {
 	readonly skip: PlaybackSkipController;
 	readonly lifecycleAbort: AbortController;
 	readonly debug: DebugLogger;
-	readonly adapters?: PlaybackOrchestratorAttachOptions["adapters"];
 	detachTrackEnd: () => void;
 	detachQueueEnd: () => void;
 	detachQueueChanged: () => void;
@@ -77,14 +76,16 @@ export class PlaybackOrchestrator {
 			return this.handleAction(state, a, c);
 		});
 
-		bus.registerRpc<{ track: Track; context: PlayerMessageContext; from: Track | null }, Promise<void>>(
+		bus.handle<{ track: Track; context: PlayerMessageContext; from: Track | null }, void>(
+			"PlaybackOrchestrator",
 			CONTROLLER_RPC.playbackStart,
 			({ track, context, from }, ctx) => {
 				const state = this.states.get(ctx.playerId);
 				return state ? state.start.start(track, context, from) : Promise.resolve();
 			},
 		);
-		bus.registerRpc<{ resource: AudioResource; track: Track }, Promise<boolean>>(
+		bus.handle<{ resource: AudioResource; track: Track }, boolean>(
+			"PlaybackOrchestrator",
 			CONTROLLER_RPC.playbackStartResource,
 			({ resource, track }, ctx) => {
 				const state = this.states.get(ctx.playerId);
@@ -100,30 +101,35 @@ export class PlaybackOrchestrator {
 				return state.start.startResource(resource, track, context);
 			},
 		);
-		bus.registerRpc<{ session: PlaybackSession; context: PlayerMessageContext; allowEnded?: boolean }, Promise<Track | null>>(
+		bus.handle<{ session: PlaybackSession; context: PlayerMessageContext; allowEnded?: boolean }, Track | null>(
+			"PlaybackOrchestrator",
 			CONTROLLER_RPC.playbackPrepareAutoplay,
 			({ session, context, allowEnded }, ctx) => {
 				const state = this.states.get(ctx.playerId);
 				return state ? state.prepare.prepareAutoplay(session, context, allowEnded) : Promise.resolve(null);
 			},
 		);
-		bus.registerRpc<{ track?: Track | null }, Promise<Track[]>>(CONTROLLER_RPC.playbackCreateRelatedTracks, ({ track }, ctx) => {
-			const state = this.states.get(ctx.playerId);
-			return state ? state.prepare.createRelatedTracks(track) : Promise.resolve([]);
-		});
-		bus.registerRpc<
+		bus.handle<{ track?: Track | null }, Track[]>(
+			"PlaybackOrchestrator",
+			CONTROLLER_RPC.playbackCreateRelatedTracks,
+			({ track }, ctx) => {
+				const state = this.states.get(ctx.playerId);
+				return state ? state.prepare.createRelatedTracks(track) : Promise.resolve([]);
+			},
+		);
+		bus.handle<
 			{
 				query: import("../types").SearchResult | Track | string | null;
 				requestedBy?: import("../types").TrackRequester;
 				plugin?: string | string[];
 			},
 			any
-		>(CONTROLLER_RPC.play, (request, context) => {
+		>("PlaybackOrchestrator", CONTROLLER_RPC.play, (request, context) => {
 			const state = this.states.get(context.playerId);
 			if (!state) return Promise.resolve(false);
 			return state.play.play(request.query, request.requestedBy, context, request.plugin);
 		});
-		bus.registerRpc<{ active: boolean }, void>(CONTROLLER_RPC.playbackTransitionLock, ({ active }, ctx) =>
+		bus.handle<{ active: boolean }, void>("PlaybackOrchestrator", CONTROLLER_RPC.playbackTransitionLock, ({ active }, ctx) =>
 			this.states.get(ctx.playerId)?.trackEnd.setTrackEndTransition(active),
 		);
 	}
@@ -146,7 +152,6 @@ export class PlaybackOrchestrator {
 		};
 		const lifecycleAbort = new AbortController();
 		const debug = options.debug ?? (() => undefined);
-		const adapters = options.adapters;
 		const prepare = new PlaybackPreparationController(playerId, {
 			bus: this.bus,
 			isCurrentSession: callbacks.matchesContext,
@@ -169,7 +174,6 @@ export class PlaybackOrchestrator {
 			transitionEnabled: () => callbacks.transitionEnabled(playerId),
 			stopPlayback: (signal, cancelPreload) => callbacks.stopPlayback(playerId, signal, cancelPreload),
 			prepareTrack: (session, context) => prepare.prepareTrack(session, context),
-			adapters,
 		});
 		const skip = new PlaybackSkipController({
 			bus: this.bus,
@@ -184,7 +188,6 @@ export class PlaybackOrchestrator {
 			isWaitingForQueue: () => trackEnd.isWaitingForQueue,
 			debug,
 			lifecycleSignal: lifecycleAbort.signal,
-			adapters,
 		});
 		const state: PlaybackOrchestratorState = {
 			playerId,
@@ -195,7 +198,6 @@ export class PlaybackOrchestrator {
 			skip,
 			lifecycleAbort,
 			debug,
-			adapters,
 			disposed: false,
 			detachTrackEnd: () => {},
 			detachQueueEnd: () => {},
@@ -260,7 +262,7 @@ export class PlaybackOrchestrator {
 	}
 
 	public getTransitionPolicy(playerId: string) {
-		return this.bus.querySync(playerId, PLAYER_QUERY.transitionSettings);
+		return readPlayerNamespace<any>(this.bus, playerId, "controller.transition.states") ?? null;
 	}
 
 	// ---------------------------------------------------------------------
@@ -268,23 +270,25 @@ export class PlaybackOrchestrator {
 	// ---------------------------------------------------------------------
 
 	private transitionEnabled(playerId: string): boolean {
-		const settings = this.bus.querySync(playerId, PLAYER_QUERY.transitionSettings);
+		const settings = this.getTransitionPolicy(playerId);
 		return !!settings && settings.enabled !== false;
 	}
 
 	private queueSnapshot(playerId: string): Track[] {
-		return this.bus.querySync(playerId, PLAYER_QUERY.queue) ?? [];
+		const q = readPlayerNamespace<any>(this.bus, playerId, "controller.queue.states");
+		return q ? q.snapshot() : [];
 	}
 
 	private queueState(playerId: string): any {
-		return this.bus.querySync(playerId, PLAYER_QUERY.queueSerialized);
+		const q = readPlayerNamespace<any>(this.bus, playerId, "controller.queue.states");
+		return q ? q.serializeInternal() : null;
 	}
 
 	private setQueueRelated(playerId: string, tracks: Track[]): void {
 		const state = this.queueState(playerId);
 		if (!state || typeof state !== "object") return;
 		state.relatedTracks = tracks;
-		this.bus.requestRpcSync(playerId, PLAYER_RPC.queueRestore, { state });
+		this.bus.dispatchSync(playerId, PLAYER_RPC.queueRestore, { state });
 	}
 
 	private async handleAction(state: PlaybackOrchestratorState, a: PlayerAction, context: PlayerMessageContext): Promise<void> {
@@ -308,14 +312,14 @@ export class PlaybackOrchestrator {
 				break;
 			case "STOP": {
 				const session = this.sessionController.current(playerId);
-				const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
-				if (mode === PlaybackMode.REMOTE) {
+				const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+				if (forward?.mode === PlaybackMode.REMOTE) {
 					await this.stopRemotePlayback(playerId, context.signal);
 					break;
 				}
 				if (session && !this.matchesContext(session, context)) break;
 				await this.stopPlayback(playerId, context.signal);
-				this.bus.requestRpcSync(playerId, PLAYER_RPC.queueClear, undefined);
+				await this.bus.dispatch(playerId, PLAYER_RPC.queueClear, undefined);
 				if (session?.isActive()) session.markStopped();
 				this.publishState(playerId);
 				this.bus.event(playerId, { type: BUS_EVENT.playerStop });
@@ -327,12 +331,12 @@ export class PlaybackOrchestrator {
 	/** Shared PAUSE / RESUME handling for both local and remote playback. */
 	private async setPaused(playerId: string, context: PlayerMessageContext, pause: boolean): Promise<void> {
 		const session = this.sessionController.current(playerId);
-		const mode = this.bus.querySync(playerId, PLAYER_QUERY.playbackMode);
+		const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
 		const eventType = pause ? BUS_EVENT.playerPause : BUS_EVENT.playerResume;
 		const markSession = (target: PlaybackSession) => (pause ? target.markPaused() : target.markPlaying());
 
-		if (mode === PlaybackMode.REMOTE) {
-			const ok = this.bus.requestRpcSync(
+		if (forward?.mode === PlaybackMode.REMOTE) {
+			const ok = this.bus.dispatchSync(
 				playerId,
 				pause ? CONTROLLER_RPC.playbackRemotePause : CONTROLLER_RPC.playbackRemoteResume,
 				{},
@@ -340,15 +344,16 @@ export class PlaybackOrchestrator {
 			if (!ok) return;
 			if (session?.isActive()) markSession(session);
 			this.publishState(playerId);
+			const q = readPlayerNamespace<{ currentTrack?: Track | null }>(this.bus, playerId, "controller.queue.states");
 			this.bus.event(playerId, {
 				type: eventType,
-				track: session?.track ?? (this.bus.querySync(playerId, PLAYER_QUERY.currentTrack) as Track | null),
+				track: session?.track ?? q?.currentTrack ?? null,
 			});
 			return;
 		}
 
 		if (!session?.isActive() || !this.matchesContext(session, context)) return;
-		const applied = await this.bus.requestRpc(
+		const applied = await this.bus.dispatch(
 			playerId,
 			pause ? CONTROLLER_RPC.playbackPause : CONTROLLER_RPC.playbackResume,
 			{},
@@ -365,11 +370,12 @@ export class PlaybackOrchestrator {
 		const pending = this.remoteStopOperations.get(playerId);
 		let operation = pending;
 		if (!operation) {
-			operation = this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackRemoteStop, {}).then((stopped) => {
+			operation = this.bus.dispatch(playerId, CONTROLLER_RPC.playbackRemoteStop, {}).then((stopped) => {
 				if (!stopped) return;
-				if (this.bus.querySync(playerId, PLAYER_QUERY.playbackMode) !== PlaybackMode.REMOTE) return;
+				const forward = readPlayerNamespace<{ mode?: PlaybackMode }>(this.bus, playerId, "controller.forward.states");
+				if (forward?.mode !== PlaybackMode.REMOTE) return;
 				const current = this.sessionController.current(playerId);
-				this.bus.requestRpcSync(playerId, PLAYER_RPC.queueClear, undefined);
+				this.bus.dispatchSync(playerId, PLAYER_RPC.queueClear, undefined);
 				if (current?.isActive()) current.markStopped();
 				this.publishState(playerId);
 				this.bus.event(playerId, { type: BUS_EVENT.playerStop });
@@ -396,22 +402,22 @@ export class PlaybackOrchestrator {
 	}
 
 	private async stopPlayback(playerId: string, signal: AbortSignal, cancelPreload = true): Promise<void> {
-		await this.bus.requestRpc(playerId, CONTROLLER_RPC.playbackStop, {}, { signal });
+		await this.bus.dispatch(playerId, CONTROLLER_RPC.playbackStop, {}, { signal });
 		if (!cancelPreload) return;
-		if (this.bus.hasRpc(PLAYER_RPC.preloadCancel)) {
-			this.bus.requestRpcSync(playerId, PLAYER_RPC.preloadCancel, {});
-		} else {
-			this.states.get(playerId)?.adapters?.cancelPreload?.();
+		if (this.bus.hasHandler(PLAYER_RPC.preloadCancel)) {
+			this.bus.dispatchSync(playerId, PLAYER_RPC.preloadCancel, {});
 		}
 	}
 
 	private async nextThroughBus(playerId: string, ignoreLoop: boolean, context: PlayerMessageContext): Promise<Track | null> {
 		if (context.signal.aborted) return null;
-		const previousCurrent = this.bus.querySync(playerId, PLAYER_QUERY.queueCurrent) ?? null;
+		const qBefore = readPlayerNamespace<{ currentTrack?: Track | null }>(this.bus, playerId, "controller.queue.states");
+		const previousCurrent = qBefore?.currentTrack ?? null;
 		await this.bus.action(playerId, { type: PLAYER_ACTION.queueNext, ignoreLoop, requestId: context.requestId }, context);
-		const next = await this.bus.query(playerId, PLAYER_QUERY.queueCurrent);
+		const qAfter = readPlayerNamespace<{ currentTrack?: Track | null }>(this.bus, playerId, "controller.queue.states");
+		const next = qAfter?.currentTrack ?? null;
 		if (context.signal.aborted) {
-			await this.bus.requestRpc(playerId, PLAYER_RPC.queueRestoreNext, { previousCurrent, nextTrack: next });
+			await this.bus.dispatch(playerId, PLAYER_RPC.queueRestoreNext, { previousCurrent, nextTrack: next });
 			return null;
 		}
 		return next;
