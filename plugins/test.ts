@@ -5,12 +5,12 @@ import { YouTubePlugin } from "./src";
 
 const plugin = new YouTubePlugin({
 	debug: console.log,
-	preferYoutubei: true,
+	preferYoutubei: false,
 });
 
 const track = {
-	id: "um5oXp4mmxM",
-	url: `https://www.youtube.com/watch?v=${"um5oXp4mmxM"}`,
+	id: "aKyih5XKJzE",
+	url: `https://www.youtube.com/watch?v=${"aKyih5XKJzE"}`,
 	title: "test",
 	metadata: {},
 } as any;

@@ -243,6 +243,9 @@ export class FilterEngine {
 				recreated.destroy();
 				throw new Error("FFmpeg generation outdated");
 			}
+			if (streamInfo.stream && streamInfo.stream !== recreated && !streamInfo.stream.destroyed) {
+				streamInfo.stream.destroy();
+			}
 			wasRecreated = true;
 			currentStreamInfo = {
 				...streamInfo,
@@ -443,7 +446,8 @@ export class FilterController {
 		bus.onAction((action, context) => {
 			return this.engines.get(context.playerId)?.handleAction(action, context.signal);
 		});
-		bus.handle("FilterController",
+		bus.handle(
+			"FilterController",
 			PLAYER_RPC.filterList,
 			(_req, ctx) =>
 				this.engines
@@ -451,23 +455,31 @@ export class FilterController {
 					?.getActiveFilters()
 					.map((f) => f.name) ?? [],
 		);
-		bus.handle<{ filter: string; value: unknown }, any>("FilterController", PLAYER_RPC.filterSet, async ({ filter, value }, ctx) => {
-			const engine = this.engines.get(ctx.playerId);
-			if (!engine) return false;
-			const enabled =
-				typeof value === "string" ? !["", "false", "0", "off", "no"].includes(value.trim().toLowerCase()) : Boolean(value);
-			return enabled ? engine.applyFilter(filter) : engine.removeFilter(filter);
-		});
+		bus.handle<{ filter: string; value: unknown }, any>(
+			"FilterController",
+			PLAYER_RPC.filterSet,
+			async ({ filter, value }, ctx) => {
+				const engine = this.engines.get(ctx.playerId);
+				if (!engine) return false;
+				const enabled =
+					typeof value === "string" ? !["", "false", "0", "off", "no"].includes(value.trim().toLowerCase()) : Boolean(value);
+				return enabled ? engine.applyFilter(filter) : engine.removeFilter(filter);
+			},
+		);
 		bus.handle<{ filter: string | AudioFilter }, boolean>("FilterController", PLAYER_RPC.filterApply, async ({ filter }, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;
 			return engine.applyFilter(filter);
 		});
-		bus.handle<{ filters: (string | AudioFilter)[] }, boolean>("FilterController", PLAYER_RPC.filterApplyMany, async ({ filters }, ctx) => {
-			const engine = this.engines.get(ctx.playerId);
-			if (!engine) return false;
-			return engine.applyFilters(filters);
-		});
+		bus.handle<{ filters: (string | AudioFilter)[] }, boolean>(
+			"FilterController",
+			PLAYER_RPC.filterApplyMany,
+			async ({ filters }, ctx) => {
+				const engine = this.engines.get(ctx.playerId);
+				if (!engine) return false;
+				return engine.applyFilters(filters);
+			},
+		);
 		bus.handle<{ filterName: string }, boolean>("FilterController", PLAYER_RPC.filterRemove, async ({ filterName }, ctx) => {
 			const engine = this.engines.get(ctx.playerId);
 			if (!engine) return false;

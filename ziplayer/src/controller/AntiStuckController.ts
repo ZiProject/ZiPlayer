@@ -1,12 +1,6 @@
 import type { PlaybackSession } from "../structures/PlaybackSession";
 import type { Track, AntiStuckControllerOptions, AntiStuckRetryHandlers } from "../types";
-import {
-	BUS_OUTPUT,
-	CONTROLLER_RPC,
-	BUS_EVENT,
-	traceBusSignal,
-	type AntiStuckReportRequest,
-} from "../structures/BusContract";
+import { BUS_OUTPUT, CONTROLLER_RPC, BUS_EVENT, traceBusSignal, type AntiStuckReportRequest } from "../structures/BusContract";
 import type { Bus } from "../structures/Bus";
 import { playerDataMap } from "../structures/PlayerDataRegistry";
 import type { DebugLogger } from "../types";
@@ -95,15 +89,18 @@ async function recover(
 	const retry = getRetryCount(state, track);
 	bus.event(playerId, { type: BUS_EVENT.stuckDetected, session: session.snapshot(), reason });
 	if (retry >= state.maxRetries) {
+		state.debug?.(
+			`[AntiStuckController] maxRetries (${state.maxRetries}) reached for guild=${playerId}, skipping reason=${reason}`,
+		);
 		await handlers.skip({ session, track, retry, reason });
 		return false;
 	}
 	state.recordFailure(trackKey(track), retry + 1);
 	bus.event(playerId, { type: BUS_EVENT.recoveryStarted, session: session.snapshot() });
+	state.debug?.(
+		`[AntiStuckController] ${traceBusSignal(BUS_OUTPUT.recoveryRetrying)} guild=${playerId} attempt=${retry + 1} reason=${reason}`,
+	);
 	if (requestId) {
-		state.debug?.(
-			`[AntiStuckController] ${traceBusSignal(BUS_OUTPUT.recoveryRetrying)} guild=${playerId} attempt=${retry + 1} reason=${reason}`,
-		);
 		bus.emitOutput({
 			type: BUS_OUTPUT.recoveryRetrying,
 			requestId,
@@ -118,8 +115,8 @@ async function recover(
 	const ok = await handlers.retry({ session, track, retry: retry + 1, reason });
 	if (ok) {
 		state.failures.delete(trackKey(track));
+		state.debug?.(`[AntiStuckController] ${traceBusSignal(BUS_OUTPUT.recoveryRecovered)} guild=${playerId}`);
 		if (requestId) {
-			state.debug?.(`[AntiStuckController] ${traceBusSignal(BUS_OUTPUT.recoveryRecovered)} guild=${playerId}`);
 			bus.emitOutput({
 				type: BUS_OUTPUT.recoveryRecovered,
 				requestId,
@@ -131,8 +128,8 @@ async function recover(
 	}
 	if (session.isActive()) {
 		bus.event(playerId, { type: BUS_EVENT.recoveryFailed, session: session.snapshot() });
+		state.debug?.(`[AntiStuckController] ${traceBusSignal(BUS_OUTPUT.recoveryFailed)} guild=${playerId}: ${reason}`);
 		if (requestId) {
-			state.debug?.(`[AntiStuckController] ${traceBusSignal(BUS_OUTPUT.recoveryFailed)} guild=${playerId}: ${reason}`);
 			bus.emitOutput({
 				type: BUS_OUTPUT.recoveryFailed,
 				requestId,
@@ -161,7 +158,8 @@ export class AntiStuckController {
 			clearTimer(state);
 			state.generation++;
 		});
-		bus.handle<AntiStuckReportRequest, boolean>("AntiStuckController",
+		bus.handle<AntiStuckReportRequest, boolean>(
+			"AntiStuckController",
 			CONTROLLER_RPC.antiStuckReport,
 			({ session, reason, handlers, immediate }, ctx) => {
 				const state = this.states.get(ctx.playerId);
