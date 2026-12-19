@@ -1,0 +1,151 @@
+import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { ForwardHealthStatus } from "../types";
+import type { ConnectionController } from "./ConnectionController";
+
+interface ForwardEntry {
+	leaderId: string | null;
+	followers: Set<string>;
+}
+
+/**
+ * Manages leader-follower audio forwarding (`forward.subscribe`).
+ */
+export class ForwardController {
+	private readonly b: BusOwner;
+	private readonly entries = new Map<string, ForwardEntry>();
+
+	public constructor(
+		private readonly bus: Bus,
+		private readonly connections: ConnectionController,
+	) {
+		this.b = bus.owner("ForwardController");
+		this.register();
+	}
+
+	private ensure(playerId: string): ForwardEntry {
+		let entry = this.entries.get(playerId);
+		if (!entry) {
+			entry = { leaderId: null, followers: new Set() };
+			this.entries.set(playerId, entry);
+		}
+		return entry;
+	}
+
+	public isForwarding(playerId: string): boolean {
+		return Boolean(this.entries.get(playerId)?.leaderId);
+	}
+
+	public getLeaderId(playerId: string): string | null {
+		return this.entries.get(playerId)?.leaderId ?? null;
+	}
+
+	public getStatus(playerId: string): ForwardHealthStatus {
+		const entry = this.entries.get(playerId);
+		const conn = this.connections.get(playerId);
+		if (entry?.leaderId) {
+			return {
+				guildId: playerId,
+				healthy: Boolean(conn?.discord),
+				role: "follower",
+				issues: conn?.discord ? [] : ["Follower has no Discord voice connection"],
+				details: {
+					leaderId: entry.leaderId,
+					connectionState: conn?.discord?.state?.status,
+				},
+			};
+		}
+		if (entry && entry.followers.size > 0) {
+			return {
+				guildId: playerId,
+				healthy: true,
+				role: "leader",
+				issues: [],
+				details: {
+					followerCount: entry.followers.size,
+					connectionState: conn?.discord?.state?.status,
+				},
+			};
+		}
+		return {
+			guildId: playerId,
+			healthy: true,
+			role: "none",
+			issues: [],
+			details: {},
+		};
+	}
+
+	public detach(playerId: string): void {
+		this.unsubscribe(playerId, "detach");
+		const entry = this.entries.get(playerId);
+		if (entry) {
+			for (const followerId of [...entry.followers]) {
+				this.unsubscribe(followerId, "leader_destroyed");
+			}
+		}
+		this.entries.delete(playerId);
+	}
+
+	public dispose(): void {
+		this.b.dispose();
+		this.entries.clear();
+	}
+
+	private subscribe(followerId: string, leaderId: string): boolean {
+		if (followerId === leaderId) throw new Error("Cannot subscribe a player to itself");
+		const leaderSlot = this.connections.get(leaderId);
+		const followerSlot = this.connections.get(followerId);
+		if (!leaderSlot?.audioPlayer || !followerSlot?.discord) return false;
+
+		this.unsubscribe(followerId, "rebind");
+		const followerEntry = this.ensure(followerId);
+		const leaderEntry = this.ensure(leaderId);
+
+		followerSlot.discordSub?.unsubscribe();
+		followerSlot.discordSub = followerSlot.discord.subscribe(leaderSlot.audioPlayer) ?? null;
+		followerEntry.leaderId = leaderId;
+		leaderEntry.followers.add(followerId);
+
+		this.b.emit(followerId, "forward.started", { leaderId, followerId });
+		return true;
+	}
+
+	private unsubscribe(followerId: string, reason?: string): void {
+		const entry = this.entries.get(followerId);
+		if (!entry?.leaderId) return;
+		const leaderId = entry.leaderId;
+		entry.leaderId = null;
+		this.entries.get(leaderId)?.followers.delete(followerId);
+
+		const followerSlot = this.connections.get(followerId);
+		if (followerSlot?.discordSub) {
+			try {
+				followerSlot.discordSub.unsubscribe();
+			} catch {}
+			followerSlot.discordSub = null;
+			if (followerSlot.discord && followerSlot.audioPlayer) {
+				followerSlot.discordSub = followerSlot.discord.subscribe(followerSlot.audioPlayer) ?? null;
+			}
+		}
+		this.b.emit(followerId, "forward.ended", { leaderId, followerId, reason });
+	}
+
+	private register(): void {
+		this.b.reg("forward.subscribe", (ctx: ExecContext<{ followerId?: string; leaderId: string }>) => {
+			const followerId = ctx.input?.followerId ?? ctx.playerId;
+			if (!followerId || !ctx.input?.leaderId) return false;
+			return this.subscribe(followerId, ctx.input.leaderId);
+		});
+
+		this.b.reg("forward.unsubscribe", (ctx: ExecContext<{ followerId?: string; reason?: string }>) => {
+			const followerId = ctx.input?.followerId ?? ctx.playerId;
+			if (!followerId) return;
+			this.unsubscribe(followerId, ctx.input?.reason);
+		});
+
+		this.b.reg("forward.status", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.input?.playerId ?? ctx.playerId;
+			return playerId ? this.getStatus(playerId) : undefined;
+		});
+	}
+}

@@ -1,34 +1,83 @@
-import { PlayerManager, getGlobalManager } from "./structures/PlayerManager";
+import { PlayerManager, getGlobalManager } from "./player/PlayerManager";
 
-export { Player, assertVoiceChannel } from "./structures/Player";
-export type { PlayerWebAudioRegistration } from "./structures/Player";
-export { PlayerManager } from "./structures/PlayerManager";
-export { Bus } from "./structures/Bus";
-export { PlayerData, PlayerDataRegistry, playerDataMap } from "./structures/PlayerDataRegistry";
-export {
-	BUS_CHANNEL,
-	BUS_REQUEST,
-	BUS_OUTPUT,
-	CONTROLLER_RPC,
-	PLAYER_RPC,
-	BUS_EVENT,
-	PLAYER_ACTION,
-	traceBusSignal,
-} from "./structures/BusContract";
+export { Player, assertVoiceChannel } from "./player/Player";
+export type { PlayerHost, PlayerWebAudioRegistration } from "./player/Player";
+export { PlayerManager, getGlobalManager } from "./player/PlayerManager";
+export type { ExtendedPlayerManagerOptions } from "./player/PlayerManager";
+export { attachEventBridge } from "./player/EventBridge";
+export type { EventBridgeHost } from "./player/EventBridge";
+
+export { Bus, BusOwner, BusExecError, isBusExecError } from "./bus";
 export type {
-	BusChannelKey,
-	BusRequestKey,
-	BusOutputKey,
-	ControllerRpcKey,
-	PlayerRpcKey,
-	BusEventKey,
-	PlayerActionKey,
-} from "./structures/BusContract";
-export { PlayerAction } from "./structures/PlayerAction";
+	BusErrorCode,
+	BusExecErrorInit,
+	BusOptions as EventBusOptions,
+	BusSource,
+	ExecMode,
+	Stage,
+	LanePolicy,
+	LaneSpec,
+	LogLevel,
+	LogFn,
+	RegOptions,
+	ExecOptions,
+	NameDefaults,
+	TryResult,
+	ExecContext,
+	Handler,
+	EventMeta,
+	Listener,
+	ListenOptions,
+	TraceKind,
+	TraceStatus,
+	TraceRecord,
+	TraceFilter,
+	HandlerInfo,
+	InspectResult,
+} from "./bus";
 
-export { PlaybackOrchestrator, createPlaybackOrchestrator } from "./structures/PlaybackOrchestrator";
-export { createSharedControllers } from "./structures/PlayerManager";
-export { PlaybackSession } from "./structures/PlaybackSession";
+export {
+	flow,
+	exec,
+	code,
+	emit,
+	FlowBuilder,
+	BranchBuilder,
+	validateFlow,
+	FlowPatcher,
+	FlowRegistry,
+	DEFAULT_FLOWS,
+	registerDefaultFlows,
+	connConnectFlow,
+	playerDestroyFlow,
+	playRequestFlow,
+	playStartFlow,
+	streamRepositionFlow,
+	trackEndFlow,
+} from "./flows";
+export type * from "./flows";
+
+export {
+	createControllers,
+	AudioController,
+	ConnectionController,
+	FadeController,
+	FlowController,
+	ForwardController,
+	PlayController,
+	PluginController,
+	PreloadController,
+	PresenceController,
+	QueueController,
+	RecoveryController,
+	ResolveController,
+	SaveController,
+	StreamController,
+	TTSController,
+	isSafeCustomFilter,
+} from "./controllers";
+export type { ControllerSet, PlayerHandle, PlayFlowState, QueueLoopMode } from "./controllers";
+
 export {
 	WebAudioConnection,
 	encodeWebAudioOpusFrame,
@@ -50,6 +99,7 @@ export type {
 	WebAudioConnectionState,
 	WebSocketLike,
 } from "./output/WebAudioConnection";
+
 export {
 	createOpusAudioResource,
 	demuxOggOpusToPackets,
@@ -59,25 +109,6 @@ export {
 	validateOpusPacketFraming,
 } from "./audio/OpusSourceAdapter";
 export type { CreateOpusAudioResourceOptions } from "./audio/OpusSourceAdapter";
-export { TrackLoader } from "./structures/TrackLoader";
-export { PlaybackController } from "./controller/PlaybackController";
-export { ConnectionController } from "./controller/ConnectionController";
-export { VolumeController, defaults } from "./controller/VolumeController";
-export { StreamController } from "./controller/StreamController";
-export { QueueController, QueueState, QueueState as Queue } from "./controller/QueueController";
-export type { PlayerQueue } from "./controller/QueueController";
-export { AntiStuckController } from "./controller/AntiStuckController";
-export { PlaybackSessionController } from "./controller/PlaybackSessionController";
-export { TransitionController } from "./controller/TransitionController";
-export { PreloadController } from "./controller/PreloadController";
-export { SaveController } from "./controller/SaveController";
-export { TTSController } from "./controller/TTSController";
-export { PlaybackSkipController } from "./controller/PlaybackSkipController";
-export { BusLatencyTrace } from "./controller/BusLatencyTrace";
-export { PlayerEventBridge } from "./controller/PlayerEventBridge";
-export { PlayerEventDebug, DEBUG_PRIORITY } from "./controller/PlayerEventDebug";
-export { GlobalControllerRegistry, globalControllerRegistry } from "./controller/GlobalControllerRegistry";
-export { FilterEngine, isSafeCustomFilter } from "./controller/FilterController";
 export { StreamManager } from "./structures/StreamManager";
 export { resolveFfmpegExecutable } from "./audio/ffmpegLimits";
 export {
@@ -89,16 +120,6 @@ export {
 	UnsafeMediaUrlError,
 } from "./audio/urlSafety";
 
-export type {
-	PlayerAction as PlayerActionMessage,
-	PlayerEvent,
-	PlayerEventType,
-	BusEvents,
-	BusHandleContext,
-	BusDispatchOptions,
-} from "./structures/Bus";
-
-export { PreloadManager } from "./structures/PreloadManager";
 export * from "./types";
 export * from "./plugins";
 export * from "./extensions";

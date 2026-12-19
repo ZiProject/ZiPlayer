@@ -9,10 +9,10 @@ import type {
 	StreamInfo,
 	ExtensionSearchRequest,
 	PlayerDebugLevel,
-	PlayerEvent,
-	PlayerEventType,
 } from "../types";
-import type { Player } from "../structures/Player";
+import type { Player } from "../player/Player";
+type PlayerEvent = any;
+type PlayerEventType = string;
 import { EventEmitter } from "events";
 
 export abstract class BaseExtension extends EventEmitter implements SourceExtension {
@@ -32,11 +32,11 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 		listener: (event: Extract<PlayerEvent, { type: K }>) => void,
 		player: Player | null = this.player,
 	): () => void {
-		if (!player || player.destroyed) {
+		if (!player || player.isDestroyed) {
 			throw new Error(`Cannot subscribe ${this.name} to Bus events without an attached player`);
 		}
 
-		const unsubscribe = player.bus.subscribe(player.playerId, type, listener);
+		const unsubscribe = player.bus.on(type, listener as any, { playerId: player.playerId });
 		let playerUnsubscribers = this.busUnsubscribers.get(player);
 		if (!playerUnsubscribers) {
 			playerUnsubscribers = new Set();
@@ -63,7 +63,7 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 
 	// Player event forwarders
 	protected forwardToPlayer(event: string, ...args: any[]): void {
-		if (this.player && !this.player.destroyed) {
+		if (this.player && !this.player.isDestroyed) {
 			this.player.emit(event as any, ...args);
 		}
 	}
@@ -86,21 +86,20 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 
 	// Direct player control methods
 	protected async playerPlayNext(): Promise<void> {
-		if (this.player && !this.player.destroyed) {
+		if (this.player && !this.player.isDestroyed) {
 			await (this.player as any).playNext();
 		}
 	}
 
 	protected async playerSkip(): Promise<void> {
-		if (this.player && !this.player.destroyed) {
+		if (this.player && !this.player.isDestroyed) {
 			(this.player as any).skip();
 		}
 	}
 
 	protected updatePlayerState(state: Partial<{ playing: boolean; paused: boolean; track: any }>): void {
-		if (this.player && !this.player.destroyed) {
-			// Update internal player state if needed
-			if (state.track !== undefined) this.player.setCurrentTrack(state.track);
+		if (this.player && !this.player.isDestroyed && state.track !== undefined) {
+			(this.player.queue as any).currentTrack = state.track;
 		}
 	}
 

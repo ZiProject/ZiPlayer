@@ -1,5 +1,5 @@
-import type { Player } from "../structures/Player";
-import type { PlayerManager } from "../structures/PlayerManager";
+import type { Player } from "../player/Player";
+import type { PlayerManager } from "../player/PlayerManager";
 import type {
 	ExtensionSearchRequest,
 	ExtensionMethod,

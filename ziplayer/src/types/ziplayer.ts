@@ -1,6 +1,6 @@
 import { Readable } from "stream";
-import { Player } from "../structures/Player";
-import type { PlayerManager } from "../structures/PlayerManager";
+import type { Player } from "../player/Player";
+import type { PlayerManager } from "../player/PlayerManager";
 import type { AudioFilter } from "./filter";
 import type { SourcePluginLike } from "./plugin";
 import type { AudioResource, StreamType } from "@discordjs/voice";

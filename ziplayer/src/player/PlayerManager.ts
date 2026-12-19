@@ -1,0 +1,276 @@
+import { EventEmitter } from "node:events";
+import { Bus } from "../bus";
+import { createControllers, type ControllerSet } from "../controllers";
+import { FlowRegistry, registerDefaultFlows, type FlowPatcher } from "../flows";
+import {
+	normalizeTrackMiddleware,
+	type PlayerManagerOptions,
+	type PlayerManagerStats,
+	type PlayerOptions,
+	type SearchOptions,
+	type SearchResult,
+	type SourcePluginLike,
+	type TrackRequester,
+} from "../types";
+import { attachEventBridge } from "./EventBridge";
+import { Player, type PlayerHost } from "./Player";
+
+let globalManager: PlayerManager | null = null;
+
+export function getGlobalManager(): PlayerManager | null {
+	return globalManager;
+}
+
+export type FlowPatchFn = (f: FlowPatcher) => void;
+
+export interface ExtendedPlayerManagerOptions extends PlayerManagerOptions {
+	flows?: Record<string, FlowPatchFn>;
+}
+
+function resolveGuildId(guildOrId: string | { id: string } | { guildId: string }): string {
+	if (typeof guildOrId === "string") return guildOrId;
+	if (guildOrId && typeof guildOrId === "object") {
+		if (typeof (guildOrId as any).guildId === "string") return (guildOrId as any).guildId;
+		if (typeof (guildOrId as any).id === "string") return (guildOrId as any).id;
+	}
+	throw new TypeError("Invalid guild or player identifier");
+}
+
+/**
+ * Coordinates `Bus`, `FlowRegistry`, `ControllerSet`, and `Player` instances.
+ */
+export class PlayerManager extends EventEmitter implements PlayerHost {
+	public readonly bus: Bus;
+	public readonly flows: FlowRegistry;
+	public readonly controllers: ControllerSet;
+	public readonly players = new Map<string, Player>();
+	public readonly extensions = new Map<string, any>();
+	private readonly lastActivity = new Map<string, number>();
+	private readonly options: ExtendedPlayerManagerOptions;
+	private readonly unbridge: () => void;
+	private readonly untrace: () => void;
+	private cleanupTimer: ReturnType<typeof setInterval> | null = null;
+
+	public constructor(options: ExtendedPlayerManagerOptions = {}) {
+		super();
+		this.options = {
+			extractorTimeout: 50_000,
+			autoCleanup: false,
+			cleanupInterval: 60_000,
+			...options,
+		};
+
+		this.bus = new Bus({
+			defaultTimeoutMs: this.options.extractorTimeout ?? 50_000,
+			log: (level, message, meta) => {
+				if (!this.debugEnabled) return;
+				this.emit("debug", `[${level}] ${message}`, meta);
+			},
+		});
+
+		this.flows = new FlowRegistry(this.bus);
+		registerDefaultFlows(this.flows);
+
+		if (this.options.flows) {
+			for (const [name, fn] of Object.entries(this.options.flows)) {
+				this.flows.patch(name, fn);
+			}
+		}
+
+		this.controllers = createControllers(this.bus);
+		if (this.options.trackMiddleware) {
+			this.controllers.resolve.setManagerMiddlewares(normalizeTrackMiddleware(this.options.trackMiddleware));
+		}
+
+		for (const plugin of this.options.plugins ?? []) {
+			this.controllers.plugins.addPlugin(plugin);
+		}
+
+		for (const ext of this.options.extensions ?? []) {
+			this.registerExtension(ext);
+		}
+
+		this.unbridge = attachEventBridge(this.bus, {
+			getPlayer: (id) => this.players.get(id),
+			emitManager: (event, ...args) => this.emit(event, ...args),
+			touchActivity: (id) => this.lastActivity.set(id, Date.now()),
+		});
+
+		this.untrace = this.bus.onTrace((rec) => {
+			if (!this.debugEnabled) return;
+			const who = rec.playerId ? ` player=${rec.playerId}` : "";
+			const handler = rec.handlerId ? ` handler=${rec.handlerId}` : "";
+			const err = rec.error ? ` error=${rec.error}` : "";
+			this.emit(
+				"debug",
+				`[bus:${rec.kind}] ${rec.name} status=${rec.status} ${rec.durationMs}ms${who}${handler} source=${rec.source}${err}`,
+			);
+		});
+
+		if (this.options.autoCleanup) {
+			const interval = Math.max(1000, this.options.cleanupInterval ?? 60_000);
+			this.cleanupTimer = setInterval(() => {
+				const now = Date.now();
+				for (const [id, player] of this.players.entries()) {
+					const last = this.lastActivity.get(id) ?? now;
+					if (!player.isPlaying && now - last > interval * 5) {
+						void player.destroy();
+					}
+				}
+			}, interval);
+			this.cleanupTimer.unref?.();
+		}
+
+		globalManager = this;
+	}
+
+	public get debugEnabled(): boolean {
+		return Boolean(this.options.debugLevel) && String(this.options.debugLevel) !== "none" && String(this.options.debugLevel) !== "off";
+	}
+
+	private registerExtension(ext: any): void {
+		if (!ext || typeof ext !== "object") return;
+		const name = ext.name ?? `ext-${this.extensions.size + 1}`;
+		this.extensions.set(name, ext);
+		if (typeof ext.active === "function") {
+			void ext.active(this.bus, this);
+		}
+	}
+
+	public addPlugin(plugin: SourcePluginLike) {
+		return this.controllers.plugins.addPlugin(plugin);
+	}
+
+	public removePlugin(plugin: string | { name: string }) {
+		return this.controllers.plugins.removePlugin(typeof plugin === "string" ? plugin : plugin.name);
+	}
+
+	public async create(guildOrId: string | { id: string } | { guildId: string }, options: PlayerOptions = {}): Promise<Player> {
+		const id = resolveGuildId(guildOrId);
+		const existing = this.players.get(id);
+		if (existing && !existing.isDestroyed) return existing;
+
+		const merged: PlayerOptions = {
+			extractorTimeout: this.options.extractorTimeout,
+			...options,
+		};
+		const player = new Player(id, merged, this);
+		this.players.set(id, player);
+		this.lastActivity.set(id, Date.now());
+
+		for (const extRef of merged.extensions ?? []) {
+			if (typeof extRef === "string") {
+				const ext = this.extensions.get(extRef);
+				if (ext) await player.attachExtension(ext);
+			} else if (extRef && typeof extRef === "object") {
+				if (!this.extensions.has(extRef.name)) this.registerExtension(extRef);
+				await player.attachExtension(extRef);
+			}
+		}
+
+		return player;
+	}
+
+	public get(guildOrId: string | { id: string } | { guildId: string }): Player | undefined {
+		const id = resolveGuildId(guildOrId);
+		return this.players.get(id);
+	}
+
+	public has(guildOrId: string | { id: string } | { guildId: string }): boolean {
+		return this.players.has(resolveGuildId(guildOrId));
+	}
+
+	public async search(query: string, optionsOrRequestedBy?: SearchOptions | TrackRequester): Promise<SearchResult> {
+		const options: SearchOptions =
+			optionsOrRequestedBy && typeof optionsOrRequestedBy === "object" && ("plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy || "requestedBy" in optionsOrRequestedBy) ?
+				(optionsOrRequestedBy as SearchOptions)
+			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester }
+			: {};
+		const res = await this.bus.value<SearchResult>(
+			"search.resolve",
+			{ query, requestedBy: options.requestedBy, options },
+			{ mode: "first", signal: options.signal },
+		);
+		return res ?? { tracks: [], query };
+	}
+
+	public async destroy(guildOrId?: string | { id: string } | { guildId: string }): Promise<void> {
+		if (!guildOrId) {
+			await this.dispose();
+			return;
+		}
+		const id = resolveGuildId(guildOrId);
+		const player = this.players.get(id);
+		if (player) await player.destroy();
+	}
+
+	public changePlayerId(currentId: string | { id: string }, nextId: string | { id: string }): Player {
+		const oldKey = resolveGuildId(currentId);
+		const player = this.players.get(oldKey);
+		if (!player) throw new Error(`Player not found: ${oldKey}`);
+		player.changePlayerId(nextId);
+		return player;
+	}
+
+	public onPlayerIdChange(oldId: string, newId: string, player: Player): void {
+		this.players.delete(oldId);
+		this.players.set(newId, player);
+		const act = this.lastActivity.get(oldId);
+		this.lastActivity.delete(oldId);
+		if (act !== undefined) this.lastActivity.set(newId, act);
+		this.emit("playerIdChange", player, newId, oldId);
+	}
+
+	public onPlayerDestroyed(playerId: string): void {
+		this.players.delete(playerId);
+		this.lastActivity.delete(playerId);
+	}
+
+	public getStats(): PlayerManagerStats {
+		let playing = 0;
+		let paused = 0;
+		let idle = 0;
+		let totalTracks = 0;
+		let connected = 0;
+		for (const p of this.players.values()) {
+			if (p.isPaused) paused++;
+			else if (p.isPlaying) playing++;
+			else idle++;
+			totalTracks += p.queue.size;
+			if (p.connection) connected++;
+		}
+		return {
+			players: this.players.size,
+			totalPlayers: this.players.size,
+			playback: { playing, paused, idle },
+			streams: { active: playing, loading: 0 },
+			queues: { totalTracks },
+			preload: { active: 0 },
+			transitions: { active: 0 },
+			leader: 0,
+			follower: 0,
+			activePlayers: playing,
+			pausedPlayers: paused,
+			connectedPlayers: connected,
+			totalTracksInQueue: totalTracks,
+			forwardHealthStatus: [...this.players.values()].map((p) => p.getForwardHealthStatus()),
+		};
+	}
+
+	public async dispose(): Promise<void> {
+		if (this.cleanupTimer) {
+			clearInterval(this.cleanupTimer);
+			this.cleanupTimer = null;
+		}
+		for (const player of [...this.players.values()]) {
+			await player.destroy().catch(() => {});
+		}
+		this.untrace();
+		this.unbridge();
+		this.controllers.dispose();
+		this.bus.dispose();
+		this.players.clear();
+		this.lastActivity.clear();
+		if (globalManager === this) globalManager = null;
+	}
+}

@@ -1,6 +1,36 @@
 import { Readable } from "stream";
 import { EventEmitter } from "events";
-import type { Track, ManagedStream, StreamManagerOptions } from "../types";
+import type { Track, StreamInfo } from "../types";
+
+export interface ManagedStream {
+	id: string;
+	stream: Readable;
+	track: Track;
+	createdAt: number;
+	lastAccessed: number;
+	metadata: {
+		source: string;
+		isPreload?: boolean;
+		priority: number;
+		isRemote?: boolean;
+		[key: string]: any;
+	};
+	listeners: Record<string, any>;
+	status: "active" | "paused" | "ended" | "error" | "destroyed";
+	byteCount: number;
+	cleanup?: () => void | Promise<void>;
+	[key: string]: any;
+}
+
+export interface StreamManagerOptions {
+	maxConcurrentStreams?: number;
+	streamTimeout?: number;
+	maxListenersPerStream?: number;
+	cleanupInterval?: number;
+	enableMetrics?: boolean;
+	autoDestroy?: boolean;
+	debug?: (...args: any[]) => void;
+}
 import { DEFAULT_STREAM_TIMEOUT_MS } from "../utils/constants";
 
 export class StreamManager extends EventEmitter {
@@ -28,6 +58,7 @@ export class StreamManager extends EventEmitter {
 			cleanupInterval: 60000, // 1 minute
 			enableMetrics: true,
 			autoDestroy: true,
+			debug: () => {},
 			...options,
 		};
 
