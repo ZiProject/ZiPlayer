@@ -11,3 +11,8 @@ export type PlayerDebugLevel = "off" | "error" | "warn" | "info" | "debug" | "ve
  * plugins, extensions - can forward extra args through untouched.
  */
 export type DebugLogger = (message?: any, ...args: any[]) => void;
+
+export interface PlayerEventTraceInfo {
+	sequence: number;
+	fingerprint: string;
+}

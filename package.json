@@ -2,8 +2,8 @@
 	"name": "ziplayer-dev-root",
 	"private": true,
 	"scripts": {
-		"build:core": "npm install --prefix core && npm run build --prefix core",
-		"build:core:fast": "npm run build:fast --prefix core",
+		"build:core": "npm install --prefix ziplayer && npm run build --prefix ziplayer",
+		"build:core:fast": "npm run build:fast --prefix ziplayer",
 		"build:plugins": "npm install --prefix plugins && npm run build --prefix plugins",
 		"build:extensions": "npm install --prefix extensions && npm run build --prefix extensions",
 		"build:net": "npm install --prefix net && npm run build --prefix net",

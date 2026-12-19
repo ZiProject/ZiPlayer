@@ -282,32 +282,60 @@ export async function getOnesiePlayerResponse(innertube: Innertube, videoId: str
 }
 
 /**
- * Resolves player response trying makePlayerRequest first, then fallback clients, then Onesie UMP.
+ * Clients tried (in order) for the SABR player request.
+ *
+ * Mirrors googlevideo's `sabr-shaka-example`, which requests /player with the VISIONOS client and notes that
+ * "WebPO tokens only work on web based clients" and that YouTube changed how PO tokens work on WEB.
+ * With WEB, SABR served only the first ~60s and then answered every request with
+ * "Stream protection attestation pending" (no more media).
  */
-async function resolvePlayerResponse(innertube: Innertube, videoId: string, signal?: AbortSignal): Promise<any> {
-	try {
-		const res = await makePlayerRequest(innertube, videoId);
-		if (res?.streaming_data?.server_abr_streaming_url || res?.streaming_data?.adaptive_formats?.length) {
-			return res;
-		}
-	} catch {}
+const SABR_PLAYER_CLIENTS = ["VISIONOS", "WEB"] as const;
+
+type ResolvedPlayerResponse = {
+	playerResponse: any;
+	/** Client that produced the streaming URL; also used for reloadPlaybackContext requests. */
+	client: string;
+};
+
+/**
+ * Resolves player response trying the SABR player clients first, then fallback clients, then Onesie UMP.
+ */
+async function resolvePlayerResponse(
+	innertube: Innertube,
+	videoId: string,
+	signal?: AbortSignal,
+): Promise<ResolvedPlayerResponse> {
+	for (const client of SABR_PLAYER_CLIENTS) {
+		if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+		try {
+			const res = await makePlayerRequest(innertube, videoId, undefined, client);
+			const status = res?.playability_status?.status;
+			if (status && status !== "OK") continue;
+			if (
+				res?.streaming_data?.server_abr_streaming_url &&
+				res?.player_config?.media_common_config?.media_ustreamer_request_config?.video_playback_ustreamer_config
+			) {
+				return { playerResponse: res, client };
+			}
+		} catch {}
+	}
 
 	try {
 		const res = await innertube.getBasicInfo(videoId, { client: "YTMUSIC" });
 		if (res?.streaming_data?.server_abr_streaming_url || res?.streaming_data?.adaptive_formats?.length) {
-			return res;
+			return { playerResponse: res, client: "WEB" };
 		}
 	} catch {}
 
 	try {
 		const res = await innertube.getInfo(videoId, { client: "TV" as any });
 		if (res?.streaming_data?.server_abr_streaming_url || res?.streaming_data?.adaptive_formats?.length) {
-			return res;
+			return { playerResponse: res, client: "WEB" };
 		}
 	} catch {}
 
 	// Fallback to UMP Onesie request
-	return await getOnesiePlayerResponse(innertube, videoId, signal);
+	return { playerResponse: await getOnesiePlayerResponse(innertube, videoId, signal), client: "WEB" };
 }
 
 function getClientInfo(innertube: Innertube) {
@@ -336,7 +364,10 @@ export async function createSabrStream(
 
 	try {
 		throwIfAborted();
-		const playerResponse = await resolvePlayerResponse(innertube, videoId, signal);
+		const resolved = await resolvePlayerResponse(innertube, videoId, signal);
+		const playerResponse = resolved.playerResponse;
+		const playerClient = resolved.client;
+		console.debug(`[SabrFactory] ${videoId}: player client = ${playerClient}`);
 		throwIfAborted();
 
 		if (playerResponse.playability_status?.status && playerResponse.playability_status.status !== "OK") {
@@ -379,7 +410,7 @@ export async function createSabrStream(
 			callbacks: {
 				onMintPoToken: () => mintYouTubePoTokenBytes(videoId, signal),
 				onReloadPlayerResponse: async (playbackContext) => {
-					const reloadRes = await makePlayerRequest(innertube, videoId, playbackContext);
+					const reloadRes = await makePlayerRequest(innertube, videoId, playbackContext, playerClient);
 					const newUrl =
 						reloadRes.streaming_data?.server_abr_streaming_url ?
 							await innertube.session.player?.decipher(reloadRes.streaming_data.server_abr_streaming_url)
@@ -513,7 +544,10 @@ export async function createSabrVideoStream(
 
 	try {
 		throwIfAborted();
-		const playerResponse = await resolvePlayerResponse(innertube, videoId, signal);
+		const resolved = await resolvePlayerResponse(innertube, videoId, signal);
+		const playerResponse = resolved.playerResponse;
+		const playerClient = resolved.client;
+		console.debug(`[SabrFactory] ${videoId}: player client = ${playerClient}`);
 		throwIfAborted();
 
 		if (playerResponse.playability_status?.status && playerResponse.playability_status.status !== "OK") {
@@ -556,7 +590,7 @@ export async function createSabrVideoStream(
 			callbacks: {
 				onMintPoToken: () => mintYouTubePoTokenBytes(videoId, signal),
 				onReloadPlayerResponse: async (playbackContext) => {
-					const reloadRes = await makePlayerRequest(innertube, videoId, playbackContext);
+					const reloadRes = await makePlayerRequest(innertube, videoId, playbackContext, playerClient);
 					const newUrl =
 						reloadRes.streaming_data?.server_abr_streaming_url ?
 							await innertube.session.player?.decipher(reloadRes.streaming_data.server_abr_streaming_url)

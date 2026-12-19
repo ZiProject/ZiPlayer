@@ -1,0 +1,158 @@
+import type { Bus, BusOwner, ExecContext } from "../bus";
+import { PlaybackMode, type Track } from "../types";
+import type { AudioController } from "./AudioController";
+import type { ForwardController } from "./ForwardController";
+import type { QueueController } from "./QueueController";
+import type { PlayFlowState } from "./types";
+
+interface PlaySlot {
+	mode: PlaybackMode;
+	paused: boolean;
+}
+
+function isTrackObject(v: unknown): v is Track {
+	return Boolean(v && typeof v === "object" && typeof (v as Track).url === "string" && typeof (v as Track).title === "string");
+}
+
+/**
+ * Handles `input.normalize`, `play.stop`, `play.pause`, `play.resume`, `remote.exit`, and `playbackMode`.
+ */
+export class PlayController {
+	private readonly b: BusOwner;
+	private readonly slots = new Map<string, PlaySlot>();
+
+	public constructor(
+		private readonly bus: Bus,
+		private readonly queue: QueueController,
+		private readonly audio: AudioController,
+		private readonly forward: ForwardController,
+	) {
+		this.b = bus.owner("PlayController");
+		this.register();
+	}
+
+	public ensure(playerId: string): PlaySlot {
+		let slot = this.slots.get(playerId);
+		if (!slot) {
+			slot = { mode: PlaybackMode.NATIVE, paused: false };
+			this.slots.set(playerId, slot);
+		}
+		return slot;
+	}
+
+	public getMode(playerId: string): PlaybackMode {
+		if (this.forward.isForwarding(playerId)) return PlaybackMode.FORWARD;
+		return this.slots.get(playerId)?.mode ?? PlaybackMode.NATIVE;
+	}
+
+	public setMode(playerId: string, mode: PlaybackMode): void {
+		this.ensure(playerId).mode = mode;
+	}
+
+	public isPaused(playerId: string): boolean {
+		return this.slots.get(playerId)?.paused ?? false;
+	}
+
+	public detach(playerId: string): void {
+		this.slots.delete(playerId);
+	}
+
+	public dispose(): void {
+		this.b.dispose();
+		this.slots.clear();
+	}
+
+	private register(): void {
+		this.b.reg("input.normalize", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) throw new Error("playerId is required");
+			if (this.getMode(playerId) === PlaybackMode.FORWARD) {
+				throw new Error("Cannot control playback while in forward mode (subscribed to a leader)");
+			}
+
+			const state = ctx.input;
+			const qEntry = this.queue.ensure(playerId);
+			const audioSlot = this.audio.get(playerId);
+			state.alreadyPlaying = Boolean(qEntry.currentTrack && (audioSlot?.activeResource || this.isPaused(playerId)));
+			state.queueVersion = qEntry.version;
+
+			const raw = state.query;
+			if (Array.isArray(raw)) {
+				const valid = raw.filter(isTrackObject);
+				if (valid.length === 0) throw new Error("No valid tracks provided");
+				state.tracks = valid;
+				state.track = valid[0];
+			} else if (isTrackObject(raw)) {
+				state.tracks = [raw];
+				state.track = raw;
+			} else if (typeof raw === "string") {
+				const trimmed = raw.trim();
+				if (!trimmed) throw new Error("Search query cannot be empty");
+				state.query = trimmed;
+			} else {
+				throw new Error("Invalid play input: expected query string, Track, or Track[]");
+			}
+			return state;
+		});
+
+		this.b.reg("play.pause", async (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.ensure(playerId);
+			const wasPaused = slot.paused;
+			slot.paused = true;
+			const vals = await ctx.exec("audio.pause", { playerId });
+			const ok = Boolean(vals.at(-1));
+			const audioSlot = this.audio.get(playerId);
+			if (!ok && !wasPaused && audioSlot?.activeResource) {
+				this.b.emit(playerId, "player.paused", { track: audioSlot.activeTrack });
+				return true;
+			}
+			return ok;
+		});
+
+		this.b.reg("play.resume", async (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.ensure(playerId);
+			const wasPaused = slot.paused;
+			slot.paused = false;
+			const vals = await ctx.exec("audio.resume", { playerId });
+			const ok = Boolean(vals.at(-1));
+			const audioSlot = this.audio.get(playerId);
+			if (!ok && wasPaused && audioSlot?.activeResource) {
+				this.b.emit(playerId, "player.resumed", { track: audioSlot.activeTrack });
+				return true;
+			}
+			return ok;
+		});
+
+		this.b.reg("play.stop", async (ctx: ExecContext<{ playerId?: string; clearQueue?: boolean }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const slot = this.ensure(playerId);
+			slot.paused = false;
+			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
+			await ctx.exec("stream.destroy", { playerId });
+			const qEntry = this.queue.get(playerId);
+			if (qEntry) {
+				qEntry.currentTrack = null;
+				if (ctx.input?.clearQueue) {
+					qEntry.tracks = [];
+					qEntry.willNext = null;
+				}
+			}
+			this.b.emit(playerId, "player.stopped", {});
+		});
+
+		this.b.reg("remote.exit", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const slot = this.ensure(playerId);
+			if (slot.mode === PlaybackMode.REMOTE) {
+				slot.mode = PlaybackMode.NATIVE;
+				this.b.emit(playerId, "remote.exited", {});
+			}
+		});
+	}
+}

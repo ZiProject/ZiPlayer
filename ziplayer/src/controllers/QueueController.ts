@@ -1,0 +1,285 @@
+import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { LoopMode, Track } from "../types";
+import type { PlayFlowState } from "./types";
+
+export interface QueueEntry {
+	tracks: Track[];
+	history: Track[];
+	currentTrack: Track | null;
+	willNext: Track | null;
+	related: Track[];
+	loopMode: LoopMode;
+	autoPlay: boolean;
+	version: number;
+}
+
+const MAX_HISTORY_SIZE = 200;
+const MAX_QUEUE_SIZE = 1000;
+
+function createEmptyEntry(): QueueEntry {
+	return {
+		tracks: [],
+		history: [],
+		currentTrack: null,
+		willNext: null,
+		related: [],
+		loopMode: "off",
+		autoPlay: false,
+		version: 0,
+	};
+}
+
+/**
+ * Owns per-player queue state, history, loop mode, autoplay, and `willNext` prediction.
+ */
+export class QueueController {
+	private readonly b: BusOwner;
+	private readonly queues = new Map<string, QueueEntry>();
+
+	public constructor(private readonly bus: Bus) {
+		this.b = bus.owner("QueueController");
+		this.register();
+	}
+
+	public ensure(playerId: string): QueueEntry {
+		let entry = this.queues.get(playerId);
+		if (!entry) {
+			entry = createEmptyEntry();
+			this.queues.set(playerId, entry);
+		}
+		return entry;
+	}
+
+	public get(playerId: string): QueueEntry | undefined {
+		return this.queues.get(playerId);
+	}
+
+	public detach(playerId: string): void {
+		this.queues.delete(playerId);
+	}
+
+	public dispose(): void {
+		this.b.dispose();
+		this.queues.clear();
+	}
+
+	private bump(playerId: string, entry: QueueEntry): void {
+		entry.version++;
+		if (entry.tracks.length > 0 && entry.willNext) {
+			entry.willNext = null;
+		}
+		this.b.emit(playerId, "queue.changed", {
+			size: entry.tracks.length,
+			currentTrack: entry.currentTrack,
+			loopMode: entry.loopMode,
+			autoPlay: entry.autoPlay,
+			version: entry.version,
+		});
+	}
+
+	private pushHistory(entry: QueueEntry, track: Track | null): void {
+		if (!track) return;
+		entry.history.push(track);
+		if (entry.history.length > MAX_HISTORY_SIZE) {
+			entry.history.splice(0, entry.history.length - MAX_HISTORY_SIZE);
+		}
+	}
+
+	private register(): void {
+		this.b.reg("queue.add", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const entry = this.ensure(playerId);
+			const state = ctx.input;
+			if (state?.searchResult && (!Array.isArray(state.tracks) || state.tracks.length === 0)) {
+				const sr = state.searchResult;
+				const reqBy = state.requestedBy ?? state.options?.requestedBy;
+				const srTracks: Track[] = (sr.tracks ?? []).map((t: Track) =>
+					reqBy !== undefined && !t.requestedBy ? { ...t, requestedBy: reqBy } : t,
+				);
+				state.playlist = sr.playlist ?? null;
+				if (sr.playlist) {
+					state.tracks = srTracks;
+					state.track = srTracks[0];
+				} else if (srTracks.length > 0) {
+					state.tracks = [srTracks[0]];
+					state.track = srTracks[0];
+				}
+			}
+			const toAdd: Track[] = Array.isArray(state?.tracks) && state.tracks.length > 0 ? state.tracks : state?.track ? [state.track] : [];
+			if (toAdd.length === 0) return;
+
+			if (entry.tracks.length + toAdd.length > MAX_QUEUE_SIZE) {
+				throw new Error(`Adding ${toAdd.length} tracks would exceed queue size limit (${MAX_QUEUE_SIZE})`);
+			}
+
+			// If nothing is currently playing and queue was empty, first track becomes currentTrack
+			if (!entry.currentTrack && !state?.alreadyPlaying) {
+				const [first, ...rest] = toAdd;
+				entry.currentTrack = first;
+				if (state) state.track = first;
+				if (rest.length > 0) entry.tracks.push(...rest);
+			} else {
+				entry.tracks.push(...toAdd);
+			}
+
+			this.bump(playerId, entry);
+			if (toAdd.length === 1) {
+				this.b.emit(playerId, "queue.add", { track: toAdd[0] });
+			} else {
+				this.b.emit(playerId, "queue.addList", { tracks: toAdd });
+			}
+			return entry.tracks.length;
+		});
+
+		this.b.reg("queue.insert", (ctx: ExecContext<{ playerId?: string; track?: Track; tracks?: Track[]; index?: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return 0;
+			const entry = this.ensure(playerId);
+			const list = ctx.input?.tracks ?? (ctx.input?.track ? [ctx.input.track] : []);
+			if (list.length === 0) return entry.tracks.length;
+			if (entry.tracks.length + list.length > MAX_QUEUE_SIZE) {
+				throw new Error(`Inserting ${list.length} tracks would exceed queue size limit (${MAX_QUEUE_SIZE})`);
+			}
+			const rawIdx = ctx.input?.index ?? entry.tracks.length;
+			const idx = Number.isFinite(rawIdx) ? Math.max(0, Math.min(Math.floor(rawIdx), entry.tracks.length)) : entry.tracks.length;
+			entry.tracks.splice(idx, 0, ...list);
+			this.bump(playerId, entry);
+			if (list.length === 1) this.b.emit(playerId, "queue.add", { track: list[0] });
+			else this.b.emit(playerId, "queue.addList", { tracks: list });
+			return entry.tracks.length;
+		});
+
+		this.b.reg("queue.remove", (ctx: ExecContext<{ playerId?: string; index: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return null;
+			const entry = this.ensure(playerId);
+			const idx = ctx.input?.index ?? -1;
+			if (idx < 0 || idx >= entry.tracks.length) return null;
+			const [removed] = entry.tracks.splice(idx, 1);
+			this.bump(playerId, entry);
+			if (removed) this.b.emit(playerId, "queue.remove", { track: removed, index: idx });
+			return removed ?? null;
+		});
+
+		this.b.reg("queue.clear", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const entry = this.ensure(playerId);
+			entry.tracks = [];
+			entry.willNext = null;
+			this.bump(playerId, entry);
+		});
+
+		this.b.reg("queue.shuffle", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const entry = this.ensure(playerId);
+			for (let i = entry.tracks.length - 1; i > 0; i--) {
+				const j = Math.floor(Math.random() * (i + 1));
+				[entry.tracks[i], entry.tracks[j]] = [entry.tracks[j], entry.tracks[i]];
+			}
+			this.bump(playerId, entry);
+		});
+
+		this.b.reg("queue.loop", (ctx: ExecContext<{ playerId?: string; mode: LoopMode }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return "off";
+			const entry = this.ensure(playerId);
+			entry.loopMode = ctx.input?.mode ?? "off";
+			this.bump(playerId, entry);
+			return entry.loopMode;
+		});
+
+		this.b.reg("queue.addRelated", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const entry = this.ensure(playerId);
+			const incoming = Array.isArray(ctx.input?.related) ? ctx.input.related : [];
+			if (incoming.length === 0) return entry.related;
+			const seen = new Set(entry.related.map((t) => t.url || t.id));
+			for (const t of incoming) {
+				const key = t.url || t.id;
+				if (!seen.has(key)) {
+					seen.add(key);
+					entry.related.push(t);
+				}
+			}
+			if (entry.related.length > 50) entry.related.splice(0, entry.related.length - 50);
+			return entry.related;
+		});
+
+		this.b.reg("next.compute", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return null;
+			const entry = this.ensure(playerId);
+			const startVersion = ctx.input?.queueVersion ?? entry.version;
+			// Re-check queue version to avoid race with concurrent queue modifications
+			if (entry.version !== startVersion || entry.tracks.length > 0 || !entry.autoPlay) {
+				entry.willNext = null;
+				return null;
+			}
+			const candidate =
+				entry.related.find((t) => t.url !== entry.currentTrack?.url && !entry.history.some((h) => h.url === t.url)) ??
+				entry.related[0] ??
+				null;
+			entry.willNext = candidate;
+			if (candidate) {
+				this.b.emit(playerId, "willPlay", { track: candidate, relatedTracks: entry.related.slice() });
+			}
+			return candidate;
+		});
+
+		this.b.reg("next.pick", (ctx: ExecContext<{ playerId?: string; ignoreLoop?: boolean }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return null;
+			const entry = this.ensure(playerId);
+			const ignoreLoop = Boolean(ctx.input?.ignoreLoop);
+
+			if (!ignoreLoop && entry.loopMode === "track" && entry.currentTrack) {
+				return entry.currentTrack;
+			}
+
+			const previous = entry.currentTrack;
+			if (previous) {
+				this.pushHistory(entry, previous);
+				if (entry.loopMode === "queue") {
+					entry.tracks.push(previous);
+				}
+			}
+
+			if (entry.tracks.length > 0) {
+				const next = entry.tracks.shift()!;
+				entry.currentTrack = next;
+				this.bump(playerId, entry);
+				return next;
+			}
+
+			if (entry.autoPlay && entry.willNext) {
+				const next = entry.willNext;
+				entry.willNext = null;
+				entry.currentTrack = next;
+				this.bump(playerId, entry);
+				return next;
+			}
+
+			entry.currentTrack = null;
+			this.bump(playerId, entry);
+			return null;
+		});
+
+		this.b.reg("queue.previous", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return null;
+			const entry = this.ensure(playerId);
+			const prev = entry.history.pop();
+			if (!prev) return null;
+			if (entry.currentTrack) {
+				entry.tracks.unshift(entry.currentTrack);
+			}
+			entry.currentTrack = prev;
+			this.bump(playerId, entry);
+			return prev;
+		});
+	}
+}

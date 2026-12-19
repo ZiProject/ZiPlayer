@@ -10,8 +10,8 @@ import type {
 	RawStreamInfo,
 } from "../types";
 import { normalizeStreamInfo } from "../types";
-import type { PlayerManager } from "../structures/PlayerManager";
-import type { Player } from "../structures/Player";
+import type { PlayerManager } from "../player/PlayerManager";
+import type { Player } from "../player/Player";
 import { StreamManager } from "../structures/StreamManager";
 import { TtlCache } from "../utils/cache";
 import { PLUGIN_SEARCH_CACHE_TTL_MS, STREAM_CACHE_TTL_MS } from "../utils/constants";

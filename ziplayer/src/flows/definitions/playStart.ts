@@ -1,0 +1,38 @@
+import { flow } from "../builder";
+import type { FlowDef } from "../types";
+
+export const playStartFlow: FlowDef = flow("play.start")
+	.lane({ key: "play", policy: "replace" })
+	.exec("idle.cancel", { optional: true })
+	.exec("track.load", { timeoutMs: 10_000 })
+	.par(
+		"playback",
+		{
+			main: (b) =>
+				b
+					.exec("stream.get", {
+						mode: "first",
+						require: true,
+						out: "stream",
+						timeoutMs: (s) => s.player?.options?.extractorTimeout,
+					})
+					.exec("stream.filter", {
+						when: (s) => Boolean(s.player?.hasFilters),
+						out: "stream",
+					})
+					.exec("resource.create", { require: true, out: "resource" })
+					.exec("audio.play", { require: true })
+					.exec("fade.in", { optional: true, timeoutMs: 0 })
+					.exec("fade.watch", { optional: true, timeoutMs: 0 })
+					.exec("recovery.watch", { optional: true }),
+			related: (b) =>
+				b
+					.exec("related.get", { mode: "parallel", out: "related" })
+					.exec("queue.addRelated")
+					.exec("next.compute", { out: "next" })
+					.exec("preload.run", { timeoutMs: 30_000, optional: true }),
+		},
+		{ required: ["main"], join: "all", timeoutMs: 120_000 },
+	)
+	.exec("analytics.track", { optional: true })
+	.build();

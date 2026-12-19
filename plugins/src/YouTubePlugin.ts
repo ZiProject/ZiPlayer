@@ -8,7 +8,8 @@ import { webStreamToNodeStream, calculateSeekBytes } from "./utils/stream-conver
 import { mintYouTubePoToken } from "./utils/youtube-botguard.js";
 import { Readable } from "stream";
 import { createPluginDebugLogger } from "./utils/debugLog.js";
-
+// import { Logger, LogLevel } from "googlevideo/utils";
+// Logger.getInstance().setLogLevels(LogLevel.ALL);
 /**
  * YouTube VM shim
  * This allows the SABR stream to execute YouTube's custom JavaScript for deciphering signatures and generating tokens
@@ -23,6 +24,26 @@ export interface PluginOptions {
 	clientType?: Types.InnerTubeClient;
 	searchClientType?: Types.InnerTubeClient;
 	preferYoutubei?: boolean;
+	/**
+	 * Downloads the non-live audio stream in the background while streaming to the player
+	 * as soon as the first chunk arrives. Enabled by default (`true`) to prevent mid-track
+	 * `ERR_STREAM_PREMATURE_CLOSE` interruptions without delaying playback start.
+	 * Set to `false` to disable background buffering.
+	 */
+	downloadFullStream?: boolean;
+	/**
+	 * Minimum bytes to buffer before returning the stream when `downloadFullStream` is enabled.
+	 * Defaults to `3145728` (3 MB), matching SABR's default audio high-water mark, so the player
+	 * receives a large first burst while the rest continues downloading in the background.
+	 */
+	initialBufferBytes?: number;
+	/**
+	 * If the upstream goes quiet for this many ms after data has started arriving (e.g. SABR finished
+	 * its fast initial burst and is waiting on `backoffTimeMs`) before `initialBufferBytes` is reached,
+	 * the stream is returned to the player right away with what is buffered, and the download keeps
+	 * going in the background. Defaults to `1500`. Set to `0` to disable.
+	 */
+	burstIdleMs?: number;
 	videoPreferences?: Partial<VideoFormatPreferences>;
 	audioPreferences?: Partial<AudioFormatPreferences>;
 	fallbackStream?: (track: Track) => Promise<StreamInfo>;
@@ -66,6 +87,14 @@ export class YouTubePlugin extends BasePlugin {
 	private options: PluginOptions;
 	/** Used only when no `options.player` is bound; see debug(). */
 	private readonly fallbackDebugLogger: (message?: any, ...optionalParams: any[]) => void;
+	/** Optional resume/length hints keyed by raw upstream Readable so StreamInfo stays clean. */
+	private readonly streamResumeHints = new WeakMap<
+		Readable,
+		{
+			expectedLength?: number;
+			resumeFrom?: (offsetBytes: number, signal?: AbortSignal) => Promise<Readable>;
+		}
+	>();
 	/**
 	 * Creates a new YouTubePlugin instance.
 	 *
@@ -275,13 +304,7 @@ export class YouTubePlugin extends BasePlugin {
 		const q = (query || "").trim().toLowerCase();
 		const isUrl = q.startsWith("http://") || q.startsWith("https://");
 		if (isUrl) {
-			try {
-				const parsed = new URL(query);
-				const allowedHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"];
-				return allowedHosts.includes(parsed.hostname.toLowerCase());
-			} catch (e) {
-				return false;
-			}
+			return this.validate(query);
 		}
 
 		if (q.startsWith("youtube:") || q.startsWith("yt:")) return true;
@@ -308,6 +331,7 @@ export class YouTubePlugin extends BasePlugin {
 	validate(url: string): boolean {
 		try {
 			const parsed = new URL(url);
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
 			const allowedHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "m.youtube.com"];
 			return allowedHosts.includes(parsed.hostname.toLowerCase());
 		} catch (e) {
@@ -380,18 +404,22 @@ export class YouTubePlugin extends BasePlugin {
 					const videos: any[] = playlist?.videos || playlist?.items || [];
 					const tracks: Track[] = videos.map((v: any) => this.buildTrack(v, requestedBy, { playlist: listId }));
 
-					return {
-						tracks,
-						playlist: {
-							name: playlist?.title || playlist?.metadata?.title || `Playlist ${listId}`,
-							url: query,
-							thumbnail: playlist?.thumbnails?.[0]?.url || playlist?.thumbnail?.url,
-						},
-					};
+					if (tracks.length > 0 || !this.extractVideoId(query)) {
+						return {
+							tracks,
+							playlist: {
+								name: playlist?.title || playlist?.metadata?.title || `Playlist ${listId}`,
+								url: query,
+								thumbnail: playlist?.thumbnails?.[0]?.url || playlist?.thumbnail?.url,
+							},
+						};
+					}
 				} catch {
-					const withoutList = query.replace(/[?&]list=[^&]+/, "").replace(/[?&]$/, "");
-					return await this.search(withoutList, requestedBy);
+					// fall back to single video search below
 				}
+				const fallbackUrl = new URL(query);
+				fallbackUrl.searchParams.delete("list");
+				return await this.search(fallbackUrl.toString(), requestedBy);
 			}
 
 			const videoId = this.extractVideoId(query);
@@ -552,12 +580,27 @@ export class YouTubePlugin extends BasePlugin {
 						run: () => (this as any).downloadWithYoutubei?.(track, id, signal) ?? this.downloadWithDirectUrl(track, id, signal),
 					},
 				];
+		const downloadFullStream = this.options?.downloadFullStream ?? true;
 		let lastError: unknown;
 		for (let index = 0; index < downloads.length; index++) {
 			const download = downloads[index];
 			try {
 				this.debug(`🚀 Attempting ${download.name}`);
-				return await download.run();
+				const streamInfo = await download.run();
+				if (downloadFullStream && !isLive && streamInfo?.stream && Readable.isReadable(streamInfo.stream)) {
+					const expectedLength = Number((streamInfo.metadata as any)?.contentLength ?? 0) || undefined;
+					this.debug(`⬇️ Buffering audio stream in background for ${id} (expected ${expectedLength ?? "unknown"} bytes)...`);
+					streamInfo.stream = await this.createProgressiveBufferedStream(streamInfo.stream, id, signal, expectedLength);
+					const originalRecreate = streamInfo.recreate;
+					if (originalRecreate) {
+						streamInfo.recreate = async (position: number, recreateSignal?: AbortSignal) => {
+							const recreated = await originalRecreate(position, recreateSignal);
+							if (!Readable.isReadable(recreated)) return recreated;
+							return await this.createProgressiveBufferedStream(recreated, id, recreateSignal);
+						};
+					}
+				}
+				return streamInfo;
 			} catch (error) {
 				if (signal?.aborted) {
 					throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
@@ -583,6 +626,318 @@ export class YouTubePlugin extends BasePlugin {
 		}
 
 		throw lastError;
+	}
+
+	private async createProgressiveBufferedStream(
+		initialSource: Readable,
+		id: string,
+		signal?: AbortSignal,
+		fallbackExpectedLength?: number,
+	): Promise<Readable> {
+		if (signal?.aborted) {
+			if (!initialSource.destroyed) initialSource.destroy();
+			throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+		}
+		if (initialSource.errored) {
+			throw initialSource.errored;
+		}
+		if (initialSource.destroyed && !initialSource.readableEnded) {
+			throw new Error("Stream closed prematurely before download completed");
+		}
+
+		const hint = this.streamResumeHints?.get(initialSource);
+		const expectedLength = hint?.expectedLength ?? fallbackExpectedLength;
+		const resumeFrom = hint?.resumeFrom;
+		const maxResumeRetries = 5;
+		// Use a short stall timeout when Range-resume is supported, and 35s for SabrStream
+		// so normal YouTube backoffTimeMs (~20-30s) completes while genuine stalls still
+		// trigger recovery before the ~1 MB initial buffer (~65s) runs dry.
+		const stallTimeoutMs = resumeFrom ? 20_000 : 35_000;
+		const configuredInitialBytes = this.options?.initialBufferBytes;
+		const initialBufferBytes =
+			typeof configuredInitialBytes === "number" && Number.isFinite(configuredInitialBytes) && configuredInitialBytes > 0 ?
+				Math.floor(configuredInitialBytes)
+			:	3 * 1024 * 1024;
+		const configuredBurstIdle = this.options?.burstIdleMs;
+		const burstIdleMs =
+			typeof configuredBurstIdle === "number" && Number.isFinite(configuredBurstIdle) && configuredBurstIdle >= 0 ?
+				Math.floor(configuredBurstIdle)
+			:	1500;
+
+		const chunks: Buffer[] = [];
+		let currentSource: Readable = initialSource;
+		let chunkIndex = 0;
+		let totalBytes = 0;
+		let upstreamEnded = false;
+		let upstreamError: Error | null = null;
+		let outputDestroyed = false;
+		let canPush = false;
+		let initialSettled = false;
+		let resumeAttempts = 0;
+		let resuming = false;
+		let stallTimer: NodeJS.Timeout | null = null;
+		let burstTimer: NodeJS.Timeout | null = null;
+		// Diagnostics: timing of upstream data so stalls/backoff can be told apart from consumer-side closes.
+		const t0 = Date.now();
+		let lastDataAt = t0;
+		let dataEvents = 0;
+
+		let resolveInitial!: (stream: Readable) => void;
+		let rejectInitial!: (err: unknown) => void;
+		const initialPromise = new Promise<Readable>((resolve, reject) => {
+			resolveInitial = resolve;
+			rejectInitial = reject;
+		});
+
+		const detachSource = (src: Readable) => {
+			src.off("data", onData);
+			src.off("end", onEnd);
+			src.off("error", onError);
+			src.off("close", onClose);
+		};
+
+		const clearStallTimer = () => {
+			if (stallTimer) {
+				clearTimeout(stallTimer);
+				stallTimer = null;
+			}
+		};
+
+		const resetStallTimer = () => {
+			clearStallTimer();
+			if (outputDestroyed || upstreamEnded || upstreamError || resuming) return;
+			stallTimer = setTimeout(() => {
+				if (!outputDestroyed && !upstreamEnded && !upstreamError && !resuming) {
+					this.debug(`🐌 stall watchdog fired ${id} at ${totalBytes} bytes, idle=${Date.now() - lastDataAt}ms`);
+					tryResumeOrFail(new Error(`Upstream download stalled after ${stallTimeoutMs}ms`));
+				}
+			}, stallTimeoutMs);
+			stallTimer.unref?.();
+		};
+
+		const clearBurstTimer = () => {
+			if (burstTimer) {
+				clearTimeout(burstTimer);
+				burstTimer = null;
+			}
+		};
+
+		const cleanup = () => {
+			clearStallTimer();
+			clearBurstTimer();
+			detachSource(currentSource);
+			signal?.removeEventListener("abort", onAbort);
+		};
+
+		const logDebug = this.debug.bind(this);
+		const output = new Readable({
+			highWaterMark: 64 * 1024,
+			read() {
+				canPush = true;
+				flushToOutput();
+			},
+			destroy(err, callback) {
+				if (!upstreamEnded && initialSettled) {
+					const now = Date.now();
+					logDebug(
+						`⏹️ Output stream destroyed early for ${id}: downloaded ${totalBytes}/${expectedLength ?? "?"} bytes, consumed ${chunkIndex}/${chunks.length} chunks, upstreamEnded=${upstreamEnded}, t=${now - t0}ms, idleSinceLastData=${now - lastDataAt}ms, err=${err?.message ?? "none"}, srcFlowing=${currentSource.readableFlowing}, srcDestroyed=${currentSource.destroyed}`,
+					);
+				}
+				outputDestroyed = true;
+				chunks.length = 0;
+				cleanup();
+				if (!currentSource.destroyed) {
+					currentSource.destroy();
+				}
+				callback(err);
+			},
+		});
+
+		const flushToOutput = () => {
+			while (canPush && chunkIndex < chunks.length && !outputDestroyed) {
+				const chunk = chunks[chunkIndex];
+				// Release reference so GC can reclaim already-played chunks.
+				(chunks as (Buffer | undefined)[])[chunkIndex] = undefined;
+				chunkIndex++;
+				canPush = output.push(chunk);
+			}
+
+			if (chunkIndex >= chunks.length && !outputDestroyed) {
+				if (upstreamEnded) {
+					output.push(null);
+				} else if (upstreamError && !resuming) {
+					output.destroy(upstreamError);
+				}
+			}
+		};
+
+		const finalizeFailure = (err: unknown) => {
+			const errorObj = err instanceof Error ? err : new Error(String(err));
+			upstreamError = errorObj;
+			resuming = false;
+			cleanup();
+			if (!currentSource.destroyed) {
+				currentSource.destroy();
+			}
+			if (!initialSettled) {
+				initialSettled = true;
+				outputDestroyed = true;
+				chunks.length = 0;
+				rejectInitial(err);
+				return;
+			}
+			this.debug(`⚠️ Background audio download failed for ${id} at ${totalBytes} bytes:`, errorObj.message);
+			if (!outputDestroyed) {
+				output.destroy(errorObj);
+			}
+		};
+
+		const tryResumeOrFail = (err: unknown) => {
+			if (outputDestroyed || signal?.aborted || !resumeFrom || resumeAttempts >= maxResumeRetries) {
+				finalizeFailure(err);
+				return;
+			}
+
+			if (resuming) return;
+			resuming = true;
+			clearStallTimer();
+			const attempt = ++resumeAttempts;
+			const delayMs = 250 * attempt;
+			detachSource(currentSource);
+			if (!currentSource.destroyed) {
+				currentSource.destroy();
+			}
+
+			this.debug(
+				`⚠️ Background download interrupted for ${id} at ${totalBytes} bytes, resuming (${attempt}/${maxResumeRetries})...`,
+			);
+
+			setTimeout(() => {
+				if (outputDestroyed || signal?.aborted) {
+					finalizeFailure(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
+					return;
+				}
+				void resumeFrom(totalBytes, signal)
+					.then((nextSource) => {
+						if (outputDestroyed || signal?.aborted) {
+							if (!nextSource.destroyed) nextSource.destroy();
+							finalizeFailure(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
+							return;
+						}
+						resuming = false;
+						attachSource(nextSource);
+					})
+					.catch((resumeErr) => {
+						resuming = false;
+						tryResumeOrFail(resumeErr);
+					});
+			}, delayMs);
+		};
+
+		const onData = (chunk: Buffer | Uint8Array | string) => {
+			if (outputDestroyed) return;
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			if (buf.length === 0) return;
+			resetStallTimer();
+			const nowData = Date.now();
+			dataEvents++;
+			// Log every chunk for the first 20, then only gaps >= 2s or every ~1 MB.
+			const gap = nowData - lastDataAt;
+			if (dataEvents <= 20 || gap >= 2000 || Math.floor((totalBytes + buf.length) / 1048576) > Math.floor(totalBytes / 1048576)) {
+				this.debug(`📦 ${id} +${buf.length}B total=${totalBytes + buf.length} gap=${gap}ms t=${nowData - t0}ms`);
+			}
+			lastDataAt = nowData;
+			chunks.push(buf);
+			totalBytes += buf.length;
+
+			if (!initialSettled) {
+				if (totalBytes >= initialBufferBytes) {
+					initialSettled = true;
+					clearBurstTimer();
+					this.debug(
+						`▶️ Initial buffer ready for ${id} (${totalBytes} bytes, ${chunks.length} chunks, t=${nowData - t0}ms), continuing download in background`,
+					);
+					resolveInitial(output);
+				} else if (burstIdleMs > 0) {
+					// SABR's fast burst can end before initialBufferBytes (then it waits on backoffTimeMs).
+					// If upstream goes quiet, hand the stream to the player now and keep downloading in background.
+					clearBurstTimer();
+					burstTimer = setTimeout(() => {
+						burstTimer = null;
+						if (initialSettled || outputDestroyed || upstreamEnded || upstreamError) return;
+						initialSettled = true;
+						this.debug(
+							`▶️ Fast burst ended for ${id} (upstream idle ${burstIdleMs}ms, ${totalBytes}/${initialBufferBytes} bytes, ${chunks.length} chunks, t=${Date.now() - t0}ms), returning stream, continuing download in background`,
+						);
+						resolveInitial(output);
+						flushToOutput();
+					}, burstIdleMs);
+					burstTimer.unref?.();
+				}
+			}
+
+			flushToOutput();
+		};
+
+		const onEnd = () => {
+			this.debug(`🔚 upstream end ${id}: total=${totalBytes} expected=${expectedLength ?? "?"} t=${Date.now() - t0}ms`);
+			if (expectedLength && expectedLength > 0 && totalBytes > 0 && totalBytes < expectedLength) {
+				tryResumeOrFail(new Error(`Stream ended prematurely (${totalBytes}/${expectedLength} bytes)`));
+				return;
+			}
+			upstreamEnded = true;
+			cleanup();
+			if (!initialSettled) {
+				initialSettled = true;
+				if (totalBytes === 0) {
+					outputDestroyed = true;
+					rejectInitial(new Error("Downloaded stream is empty"));
+					return;
+				}
+				resolveInitial(output);
+			}
+			this.debug(`✅ Background audio download complete for ${id} (${totalBytes} bytes)`);
+			flushToOutput();
+		};
+
+		const onError = (err: Error) => {
+			this.debug(
+				`❗ upstream error ${id} at ${totalBytes} bytes, t=${Date.now() - t0}ms, idle=${Date.now() - lastDataAt}ms: ${err?.message}`,
+			);
+			tryResumeOrFail(err);
+		};
+
+		const onClose = () => {
+			this.debug(
+				`🔒 upstream close ${id} at ${totalBytes} bytes, t=${Date.now() - t0}ms, ended=${upstreamEnded}, err=${upstreamError?.message ?? "none"}, resuming=${resuming}`,
+			);
+			if (!upstreamEnded && !upstreamError && !resuming) {
+				tryResumeOrFail(new Error("Stream closed prematurely before download completed"));
+			}
+		};
+
+		const onAbort = () => {
+			const reason = signal?.reason ?? new DOMException("The operation was aborted", "AbortError");
+			this.debug(
+				`🛑 signal abort ${id} at ${totalBytes} bytes, t=${Date.now() - t0}ms, initialSettled=${initialSettled}`,
+				reason,
+			);
+			finalizeFailure(reason);
+		};
+
+		const attachSource = (src: Readable) => {
+			currentSource = src;
+			src.on("data", onData);
+			src.once("end", onEnd);
+			src.once("error", onError);
+			src.once("close", onClose);
+			resetStallTimer();
+		};
+
+		attachSource(initialSource);
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		return await initialPromise;
 	}
 
 	private async downloadWithDirectUrl(track: Track, id: string, signal?: AbortSignal): Promise<StreamInfo> {
@@ -631,6 +986,31 @@ export class YouTubePlugin extends BasePlugin {
 
 				const nodeStream = await webStreamToNodeStream(response.body, 64 * 1024, 0, signal);
 				if (!Readable.isReadable(nodeStream)) continue;
+
+				const expectedLength =
+					Number(
+						(format as any).content_length ?? (format as any).contentLength ?? response.headers.get("content-length") ?? 0,
+					) || undefined;
+				this.streamResumeHints?.set(nodeStream, {
+					expectedLength,
+					resumeFrom: async (offsetBytes: number, resumeSignal?: AbortSignal) => {
+						const nextPoToken = await mintYouTubePoToken(id, resumeSignal);
+						const resumeUrl = `${directUrl}${separator}pot=${encodeURIComponent(nextPoToken)}`;
+						const resumeResponse = await fetch(resumeUrl, {
+							signal: resumeSignal,
+							headers: {
+								"User-Agent": "Mozilla/5.0",
+								Accept: "*/*",
+								Range: `bytes=${offsetBytes}-`,
+							},
+						});
+						if (!resumeResponse.ok || !resumeResponse.body) {
+							throw new Error(`Failed to resume direct audio stream (HTTP ${resumeResponse.status})`);
+						}
+						const bytesToSkip = resumeResponse.status === 206 ? 0 : offsetBytes;
+						return await webStreamToNodeStream(resumeResponse.body, 64 * 1024, bytesToSkip, resumeSignal);
+					},
+				});
 
 				this.debug(`✅ Direct format audio download successful with client ${clientType}`);
 				return {
@@ -1122,17 +1502,20 @@ export class YouTubePlugin extends BasePlugin {
 	private extractVideoId(input: string): string | null {
 		try {
 			const u = new URL(input);
-			const allowedShortHosts = ["youtu.be"];
+			const host = u.hostname.toLowerCase();
+			const allowedShortHosts = ["youtu.be", "www.youtu.be"];
 			const allowedLongHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"];
-			if (allowedShortHosts.includes(u.hostname)) {
+			if (allowedShortHosts.includes(host)) {
 				return u.pathname.split("/").filter(Boolean)[0] || null;
 			}
-			if (allowedLongHosts.includes(u.hostname)) {
-				// watch?v=, shorts/, embed/
-				if (u.searchParams.get("v")) return u.searchParams.get("v");
-				const path = u.pathname;
-				if (path.startsWith("/shorts/")) return path.replace("/shorts/", "");
-				if (path.startsWith("/embed/")) return path.replace("/embed/", "");
+			if (allowedLongHosts.includes(host)) {
+				// watch?v=, shorts/, embed/, live/
+				const v = u.searchParams.get("v");
+				if (v) return v;
+				const segments = u.pathname.split("/").filter(Boolean);
+				if (segments.length >= 2 && ["shorts", "embed", "live", "v"].includes(segments[0])) {
+					return segments[1] || null;
+				}
 			}
 			return null;
 		} catch {
