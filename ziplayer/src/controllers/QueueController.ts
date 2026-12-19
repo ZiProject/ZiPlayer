@@ -77,6 +77,31 @@ export class QueueController {
 		});
 	}
 
+	private pickAutoPlayCandidate(entry: QueueEntry, reference?: Track | null): Track | null {
+		if (entry.related.length === 0) return null;
+		const ref = reference ?? entry.currentTrack;
+		return (
+			entry.related.find((t) => t.url !== ref?.url && !entry.history.some((h) => h.url === t.url)) ??
+			entry.related[0] ??
+			null
+		);
+	}
+
+	public setAutoPlay(playerId: string, enabled: boolean): boolean {
+		const entry = this.ensure(playerId);
+		entry.autoPlay = Boolean(enabled);
+		if (entry.autoPlay && entry.tracks.length === 0 && !entry.willNext) {
+			const candidate = this.pickAutoPlayCandidate(entry);
+			if (candidate) {
+				entry.willNext = candidate;
+				this.b.emit(playerId, "willPlay", { track: candidate, relatedTracks: entry.related.slice() });
+			}
+		} else if (!entry.autoPlay) {
+			entry.willNext = null;
+		}
+		return entry.autoPlay;
+	}
+
 	private pushHistory(entry: QueueEntry, track: Track | null): void {
 		if (!track) return;
 		entry.history.push(track);
@@ -124,6 +149,7 @@ export class QueueController {
 			}
 
 			this.bump(playerId, entry);
+			if (state) state.queueVersion = entry.version;
 			if (toAdd.length === 1) {
 				this.b.emit(playerId, "queue.add", { track: toAdd[0] });
 			} else {
@@ -219,10 +245,7 @@ export class QueueController {
 				entry.willNext = null;
 				return null;
 			}
-			const candidate =
-				entry.related.find((t) => t.url !== entry.currentTrack?.url && !entry.history.some((h) => h.url === t.url)) ??
-				entry.related[0] ??
-				null;
+			const candidate = this.pickAutoPlayCandidate(entry);
 			entry.willNext = candidate;
 			if (candidate) {
 				this.b.emit(playerId, "willPlay", { track: candidate, relatedTracks: entry.related.slice() });
@@ -255,12 +278,14 @@ export class QueueController {
 				return next;
 			}
 
-			if (entry.autoPlay && entry.willNext) {
-				const next = entry.willNext;
+			if (entry.autoPlay) {
+				const next = entry.willNext ?? this.pickAutoPlayCandidate(entry, previous);
 				entry.willNext = null;
-				entry.currentTrack = next;
-				this.bump(playerId, entry);
-				return next;
+				if (next) {
+					entry.currentTrack = next;
+					this.bump(playerId, entry);
+					return next;
+				}
 			}
 
 			entry.currentTrack = null;

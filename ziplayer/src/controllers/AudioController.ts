@@ -22,7 +22,7 @@ if (ffmpegProto && ffmpegProto._write === Writable.prototype._write) {
 			cb();
 			return;
 		}
-		this._writer.write(chunk, encoding, cb);
+		this._writer._write(chunk, encoding, cb);
 	};
 }
 
@@ -49,10 +49,7 @@ export class AudioController {
 		this.register();
 	}
 
-	public ensure(
-		playerId: string,
-		opts: { volume?: number; loudness?: PlayerOptions["loudnessNormalization"] } = {},
-	): AudioSlot {
+	public ensure(playerId: string, opts: { volume?: number; loudness?: PlayerOptions["loudnessNormalization"] } = {}): AudioSlot {
 		let slot = this.slots.get(playerId);
 		if (!slot) {
 			const audioPlayer = createAudioPlayer({
@@ -190,6 +187,7 @@ export class AudioController {
 				inputType,
 				metadata: (track ?? null) as Track,
 				inlineVolume: true,
+				silencePaddingFrames: 150,
 			});
 			for (const edge of (resource as any).edges ?? []) {
 				const proto = Object.getPrototypeOf(edge);
@@ -199,7 +197,7 @@ export class AudioController {
 							cb();
 							return;
 						}
-						this._writer.write(chunk, encoding, cb);
+						this._writer._write(chunk, encoding, cb);
 					};
 				}
 			}

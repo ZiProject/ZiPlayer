@@ -183,7 +183,7 @@ export class Player extends EventEmitter {
 				return entry().autoPlay;
 			},
 			set autoPlay(v: boolean) {
-				entry().autoPlay = Boolean(v);
+				qCtrl.setAutoPlay(id, Boolean(v));
 			},
 			get size() {
 				return entry().tracks.length;

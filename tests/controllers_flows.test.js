@@ -133,3 +133,36 @@ test("M3: describe() renders all 6 default flows with registered handlers", () =
 	controllers.dispose();
 	bus.dispose();
 });
+
+test("M3: autoPlay works both when enabled before play.request and when toggled mid-track", async () => {
+	const bus = new Bus({ defaultTimeoutMs: 5000 });
+	const flows = new FlowRegistry(bus);
+	registerDefaultFlows(flows);
+	const controllers = createControllers(bus);
+	controllers.plugins.addPlugin(makeMockPlugin());
+
+	const pid = "g-autoplay";
+	controllers.audio.ensure(pid);
+	try {
+		// Case 1: enabled before play.request
+		controllers.queue.setAutoPlay(pid, true);
+		await flows.run("play.request", {
+			playerId: pid,
+			query: "mock song",
+			requestedBy: "u1",
+			player: { id: pid, options: { extractorTimeout: 5000 }, hasFilters: false },
+		});
+		assert.ok(controllers.queue.get(pid).willNext, "willNext should be populated after play.request");
+
+		// Case 2: disabled during play, then toggled ON mid-track
+		controllers.queue.setAutoPlay(pid, false);
+		assert.equal(controllers.queue.get(pid).willNext, null);
+		controllers.queue.setAutoPlay(pid, true);
+		const picked = await bus.value("next.pick", { playerId: pid });
+		assert.ok(picked, "next.pick should pick related track when autoPlay toggled mid-track");
+	} finally {
+		controllers.detachPlayer(pid);
+		controllers.dispose();
+		bus.dispose();
+	}
+});
