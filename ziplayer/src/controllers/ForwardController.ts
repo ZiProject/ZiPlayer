@@ -39,6 +39,10 @@ export class ForwardController {
 		return this.entries.get(playerId)?.leaderId ?? null;
 	}
 
+	public getFollowerIds(playerId: string): string[] {
+		return [...(this.entries.get(playerId)?.followers ?? [])];
+	}
+
 	public getStatus(playerId: string): ForwardHealthStatus {
 		const entry = this.entries.get(playerId);
 		const conn = this.connections.get(playerId);

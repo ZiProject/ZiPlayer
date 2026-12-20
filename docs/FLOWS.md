@@ -22,6 +22,24 @@ play.request
    │  └─ play.start  <- flow:play.start
 ```
 
+## `play.next`
+
+```text
+play.next
+├─ input.normalize  [require]  <- PlayController
+├─ if if#1
+│  ├─ then
+│  │  └─ search.resolve  [mode=first timeout=fn out=searchResult require]  <- ResolveController:after
+├─ queue.addNext  [require]  <- QueueController
+├─ emit queued
+├─ if if#4
+│  ├─ then
+│  │  └─ conn.connect  <- flow:conn.connect
+└─ if if#5
+   ├─ then
+   │  └─ play.start  <- flow:play.start
+```
+
 ## `play.start`
 
 ```text

@@ -17,7 +17,10 @@ export interface SourceExtension {
 	version: string;
 	connection?: VoiceConnection;
 	player: Player | null;
-	active(alas: any): boolean | Promise<boolean>;
+	active(busOrContext: any, manager?: PlayerManager): boolean | Promise<boolean>;
+	attach?(playerId: string, player: Player): void | Promise<void>;
+	detach?(playerId: string): void | Promise<void>;
+	dispose?(): void | Promise<void>;
 	onRegister?(context: ExtensionContext): void | Promise<void>;
 	onDestroy?(context: ExtensionContext): void | Promise<void>;
 	beforePlay?(

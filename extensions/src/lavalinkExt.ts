@@ -1,4 +1,4 @@
-import { BaseExtension, Player, PlayerManager, Track, SearchResult, TrackRequester } from "ziplayer";
+import { BaseExtension, Bus, BusOwner, Player, PlayerManager, Track, SearchResult, TrackRequester } from "ziplayer";
 import axios from "axios";
 
 import type {
@@ -924,9 +924,9 @@ export class TrackResolver {
 
 	resolveTrackFromLavalink(player: Player, raw: LavalinkRawTrack): Track | null {
 		if (!raw) return null;
-		const current = player.currentTrack;
+		const current = player.queue.currentTrack;
 		if (current && getEncoded(current) === raw.encoded) return current;
-		const upcoming = player.upcomingTracks;
+		const upcoming = player.queue.tracks;
 		for (const track of [current, ...upcoming]) {
 			if (track && getEncoded(track) === raw.encoded) return track;
 		}
@@ -1284,21 +1284,103 @@ export class lavalinkExt extends BaseExtension {
 		}
 	}
 
-	async active(alas: any): Promise<boolean> {
-		if (alas?.manager && !this.manager) {
-			this.manager = alas.manager as PlayerManager;
+	private bus?: Bus;
+	private busOwner?: BusOwner;
+
+	async active(busOrContext: any, manager?: PlayerManager): Promise<boolean> {
+		if (manager && !this.manager) {
+			this.manager = manager;
 		}
-		const providedClient = alas?.client as Client | undefined;
+		if (busOrContext && typeof busOrContext.on === "function") {
+			this.bus = busOrContext as Bus;
+			if (!this.busOwner) {
+				this.busOwner = this.bus.owner(this.name);
+				this.registerBusHandlers(this.busOwner);
+			}
+			if (this.client) this.bindClient(this.client);
+			if (this.player) this.attachToPlayer(this.player);
+			this.startUpdateLoop();
+			await this.initializeNodes();
+			return true;
+		}
+		if (busOrContext?.manager && !this.manager) {
+			this.manager = busOrContext.manager as PlayerManager;
+		}
+		const providedClient = busOrContext?.client as Client | undefined;
 		if (providedClient && !this.client) {
 			this.client = providedClient;
 		}
 		if (this.client) this.bindClient(this.client);
-		const player = (alas?.player as Player | undefined) || this.player;
+		const player = (busOrContext?.player as Player | undefined) || this.player;
 		if (player) {
 			this.attachToPlayer(player);
 		}
+		this.startUpdateLoop();
 		await this.initializeNodes();
 		return true;
+	}
+
+	async attach(playerId: string, player: Player): Promise<void> {
+		this.attachToPlayer(player);
+		await this.initializeNodes();
+	}
+
+	async detach(playerId: string): Promise<void> {
+		const player = this.playerStateManager.getAllPlayers().find((p) => p.playerId === playerId);
+		if (player) await this.detachFromPlayer(player);
+	}
+
+	async dispose(): Promise<void> {
+		this.busOwner?.dispose();
+		this.busOwner = undefined;
+		for (const player of this.playerStateManager.getAllPlayers()) {
+			await this.detachFromPlayer(player).catch(() => {});
+		}
+		this.stopUpdateLoop();
+		if (this.client && this.rawListener) this.client.off("raw", this.rawListener);
+		this.rawListener = undefined;
+		this.nodeManager.closeAllConnections();
+	}
+
+	private registerBusHandlers(owner: BusOwner): void {
+		const prio = (this.priority ?? 0) * 1000;
+		owner.reg(
+			"search.resolve",
+			async (ctx) => {
+				const query = typeof ctx.input?.query === "string" ? ctx.input.query : "";
+				if (!query) return undefined;
+				const requestedBy = ctx.input?.requestedBy ?? ctx.input?.options?.requestedBy ?? "Unknown";
+				const requesterId = typeof requestedBy === "string" ? requestedBy : (requestedBy?.id ?? "Unknown");
+				try {
+					const res = await this.trackResolver.searchLavalink(query, requesterId, this.nodeManager, this.options.searchPrefix);
+					if (!res || !Array.isArray(res.tracks) || res.tracks.length === 0) return undefined;
+					return res;
+				} catch (error) {
+					this.lavalinkDebug(`search.resolve error: ${(error as Error).message}`);
+					return undefined;
+				}
+			},
+			{ id: `${this.name}:search`, stage: "main", priority: prio, optional: true },
+		);
+
+		owner.reg(
+			"stream.get",
+			async (ctx) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				const track = ctx.input?.track as Track | undefined;
+				const player =
+					playerId ?
+						(this.manager?.get(playerId) ?? (this.player?.playerId === playerId ? this.player : undefined))
+					:	this.player;
+				if (!player || !track) return undefined;
+				const stream = await this.provideStream(
+					{ playerId: player.playerId, bus: this.bus!, player, manager: this.manager },
+					{ track },
+				);
+				return stream ?? undefined;
+			},
+			{ id: `${this.name}:stream`, stage: "main", priority: prio, optional: true },
+		);
 	}
 
 	onRegister(context: ExtensionContext): void {
@@ -1524,7 +1606,7 @@ export class lavalinkExt extends BaseExtension {
 			// Update volume if it changed
 			if (playerInfo.volume !== undefined && playerInfo.volume !== state.volume) {
 				state.volume = playerInfo.volume;
-				player.volume = playerInfo.volume;
+				player.setVolume(playerInfo.volume);
 			}
 		} catch (error) {
 			// Player might not exist on this node, try to find another node

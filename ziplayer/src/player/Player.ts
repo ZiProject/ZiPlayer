@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { AudioPlayer, VoiceConnection } from "@discordjs/voice";
+import type { AudioPlayer, AudioResource, VoiceConnection } from "@discordjs/voice";
 import type { Bus } from "../bus";
 import type { ControllerSet, PlayerHandle } from "../controllers";
 import type { FlowRegistry } from "../flows";
@@ -27,26 +27,52 @@ import {
 } from "../types";
 
 export interface PlayerWebAudioRegistration {
-	id: string;
-	connection: WebAudioConnection;
-	name?: string;
+	readonly id: string;
+	readonly name: string;
+	readonly connection?: WebAudioConnection;
+	disconnect(): Promise<boolean>;
 }
 
 export function assertVoiceChannel(channel: unknown): asserts channel is VoiceChannel {
-	if (!channel || typeof channel !== "object" || typeof (channel as any).id !== "string" || !(channel as any).guild) {
-		throw new TypeError("Invalid voice channel");
+	if (
+		!channel ||
+		typeof channel !== "object" ||
+		typeof (channel as any).id !== "string" ||
+		!(channel as any).guild ||
+		((channel as any).type !== undefined && (channel as any).type !== 2 && (channel as any).type !== "GuildVoice")
+	) {
+		throw new TypeError("Invalid voice channel: requires a Guild VoiceChannel");
 	}
 }
 
-function formatMs(ms: number, compact = false): string {
-	if (!Number.isFinite(ms) || ms < 0) return compact ? "0:00" : "00:00";
-	const totalSec = Math.floor(ms / 1000);
-	const hours = Math.floor(totalSec / 3600);
-	const mins = Math.floor((totalSec % 3600) / 60);
-	const secs = totalSec % 60;
-	const pad = (n: number) => String(n).padStart(2, "0");
-	if (hours > 0) return `${hours}:${pad(mins)}:${pad(secs)}`;
-	return `${compact ? mins : pad(mins)}:${pad(secs)}`;
+function isRequester(value: unknown): value is TrackRequester {
+	return (typeof value === "string" && Boolean(value.trim())) || (value !== null && typeof value === "object");
+}
+
+function normalizeTrackMetadata(resource: AudioResource, metadata: unknown, requestedBy?: TrackRequester): Track {
+	const raw = metadata && typeof metadata === "object" ? (metadata as Record<string, any>) : {};
+	const fallbackId = `resource-${Date.now()}`;
+	const id = typeof raw.id === "string" && raw.id.trim() ? raw.id : fallbackId;
+	const title = typeof raw.title === "string" && raw.title.trim() ? raw.title : "Direct Audio Resource";
+	const url = typeof raw.url === "string" ? raw.url : "";
+	const rawDuration = Number(raw.duration);
+	const duration = Number.isFinite(rawDuration) ? rawDuration : Number((resource as any)?.playbackDuration ?? 0);
+	const normalizedRequestedBy =
+		isRequester(raw.requestedBy) ? raw.requestedBy
+		: isRequester(requestedBy) ? requestedBy
+		: "resource";
+	const source = typeof raw.source === "string" && raw.source.trim() ? raw.source : "resource";
+
+	return {
+		...raw,
+		id,
+		title,
+		url,
+		duration: Number.isFinite(duration) ? duration : 0,
+		requestedBy: normalizedRequestedBy,
+		source,
+		metadata: { ...raw },
+	};
 }
 
 export interface PlayerHost {
@@ -57,16 +83,14 @@ export interface PlayerHost {
 	onPlayerDestroyed(playerId: string): void;
 }
 
-/**
- * Thin facade over `Bus`, `FlowRegistry`, and `ControllerSet`.
- */
 export class Player extends EventEmitter {
 	private _id: string;
 	public readonly options: PlayerOptions;
 	public readonly userdata: Record<string, any>;
-	private destroyed = false;
+	private _destroyed = false;
 	private readonly trackMiddlewares: TrackMiddleware[];
 	private readonly attachedExtensions = new Map<string, any>();
+	private readonly warnedDeprecations = new Set<string>();
 
 	public constructor(
 		guildId: string,
@@ -79,8 +103,9 @@ export class Player extends EventEmitter {
 			leaveOnEnd: true,
 			leaveOnEmpty: true,
 			pauseOnEmpty: false,
-			leaveTimeout: 30_000,
+			leaveTimeout: 100_000,
 			volume: 100,
+			quality: "high",
 			extractorTimeout: 50_000,
 			selfDeaf: true,
 			selfMute: false,
@@ -109,6 +134,12 @@ export class Player extends EventEmitter {
 		c.play.ensure(this._id);
 	}
 
+	private warnDeprecated(api: string, replacement: string): void {
+		if (this.warnedDeprecations.has(api)) return;
+		this.warnedDeprecations.add(api);
+		console.warn(`[ZiPlayer] Deprecated: ${api} is deprecated. ${replacement}`);
+	}
+
 	public get id(): string {
 		return this._id;
 	}
@@ -125,13 +156,84 @@ export class Player extends EventEmitter {
 		return this.queue.previousTracks;
 	}
 	public get isDestroyed(): boolean {
-		return this.destroyed;
+		return this._destroyed;
+	}
+	/** @deprecated Use `isDestroyed` instead. */
+	public get destroyed(): boolean {
+		this.warnDeprecated("Player.destroyed", "Use player.isDestroyed instead.");
+		return this._destroyed;
+	}
+	/** @deprecated Use `queue.currentTrack` instead. */
+	public get currentTrack(): Track | null {
+		this.warnDeprecated("Player.currentTrack", "Use player.queue.currentTrack instead.");
+		return this.queue.currentTrack;
+	}
+	/** @deprecated Use `host.controllers.audio` or `audioPlayer` instead. */
+	public get currentResource(): AudioResource | null {
+		this.warnDeprecated("Player.currentResource", "Use audioPlayer state or audio controller instead.");
+		return this.host.controllers.audio.get(this._id)?.activeResource ?? null;
+	}
+	/** @deprecated Use `connection` and `getWebAudioSubscribers()` instead. */
+	public get connections(): Array<VoiceConnection | WebAudioConnection> {
+		this.warnDeprecated("Player.connections", "Use player.connection and player.getWebAudioSubscribers() instead.");
+		const discord = this.connection;
+		return [...(discord ? [discord] : []), ...this.getWebAudioSubscribers()];
+	}
+	/** @deprecated Use `Boolean(player.connection || player.getWebAudioSubscribers().length)` instead. */
+	public get hasOutput(): boolean {
+		this.warnDeprecated("Player.hasOutput", "Use Boolean(player.connection || player.getWebAudioSubscribers().length) instead.");
+		return Boolean(this.connection || this.getWebAudioSubscribers().length > 0);
+	}
+	/** @deprecated Use `queue.size` instead. */
+	public get queueSize(): number {
+		this.warnDeprecated("Player.queueSize", "Use player.queue.size instead.");
+		return this.queue.size;
 	}
 	public get isPaused(): boolean {
 		return this.host.controllers.play.isPaused(this._id);
 	}
 	public get isPlaying(): boolean {
 		return Boolean(this.host.controllers.queue.get(this._id)?.currentTrack && !this.isPaused);
+	}
+	/** @deprecated Use `Boolean(player.queue.currentTrack?.isLive)` instead. */
+	public get isLive(): boolean {
+		this.warnDeprecated("Player.isLive", "Use Boolean(player.queue.currentTrack?.isLive) instead.");
+		return Boolean(this.queue.currentTrack?.isLive);
+	}
+	/** @deprecated Use `!player.isPlaying && !player.isPaused && !player.queue.currentTrack` instead. */
+	public get isIdle(): boolean {
+		this.warnDeprecated("Player.isIdle", "Use !player.isPlaying && !player.isPaused && !player.queue.currentTrack instead.");
+		return !this.isPlaying && !this.isPaused && !this.queue.currentTrack;
+	}
+	/** @deprecated Use `player.audioPlayer?.state.status === "buffering"` instead. */
+	public get isBuffering(): boolean {
+		this.warnDeprecated("Player.isBuffering", 'Use player.audioPlayer?.state.status === "buffering" instead.');
+		return this.audioPlayer?.state?.status === "buffering";
+	}
+	/** @deprecated Use `player.queue.previousTracks.at(-1) ?? null` instead. */
+	public get previousTrack(): Track | null {
+		this.warnDeprecated("Player.previousTrack", "Use player.queue.previousTracks.at(-1) ?? null instead.");
+		return this.queue.previousTracks.at(-1) ?? null;
+	}
+	/** @deprecated Use `player.queue.tracks` instead. */
+	public get upcomingTracks(): Track[] {
+		this.warnDeprecated("Player.upcomingTracks", "Use player.queue.tracks instead.");
+		return this.queue.tracks;
+	}
+	/** @deprecated Use `player.queue.relatedTracks` instead. */
+	public get relatedTracks(): Track[] {
+		this.warnDeprecated("Player.relatedTracks", "Use player.queue.relatedTracks instead.");
+		return this.queue.relatedTracks;
+	}
+	/** @deprecated Use `player.getForwardHealthStatus()` instead. */
+	public get forwardLeader(): string | null {
+		this.warnDeprecated("Player.forwardLeader", "Use player.getForwardHealthStatus().details?.leaderId instead.");
+		return this.host.controllers.forward.getLeaderId(this._id);
+	}
+	/** @deprecated Use `player.getForwardHealthStatus()` instead. */
+	public get forwardFollowers(): ReadonlySet<string> {
+		this.warnDeprecated("Player.forwardFollowers", "Use player.getForwardHealthStatus() instead.");
+		return new Set(this.host.controllers.forward.getFollowerIds(this._id));
 	}
 	public get hasFilters(): boolean {
 		return this.host.controllers.stream.hasFilters(this._id);
@@ -214,7 +316,22 @@ export class Player extends EventEmitter {
 		};
 	}
 
-	public async play(
+	private resolvePlayOptions(optionsOrRequestedBy?: PlayOptions | TrackRequester): PlayOptions {
+		if (
+			optionsOrRequestedBy &&
+			typeof optionsOrRequestedBy === "object" &&
+			("requestedBy" in optionsOrRequestedBy ||
+				"voiceChannel" in optionsOrRequestedBy ||
+				"plugin" in optionsOrRequestedBy ||
+				"signal" in optionsOrRequestedBy)
+		) {
+			return optionsOrRequestedBy as PlayOptions;
+		}
+		return optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester } : {};
+	}
+
+	private async runEnqueueFlow(
+		flowName: "play.request" | "play.next",
 		query: string | Track | Track[],
 		optionsOrRequestedBy?: PlayOptions | TrackRequester,
 	): Promise<{
@@ -224,22 +341,10 @@ export class Player extends EventEmitter {
 		requestedBy?: TrackRequester;
 		player: Player;
 	}> {
-		if (this.destroyed) throw new Error("Player has been destroyed");
-		const options: PlayOptions =
-			(
-				optionsOrRequestedBy &&
-				typeof optionsOrRequestedBy === "object" &&
-				("requestedBy" in optionsOrRequestedBy ||
-					"voiceChannel" in optionsOrRequestedBy ||
-					"plugin" in optionsOrRequestedBy ||
-					"signal" in optionsOrRequestedBy)
-			) ?
-				(optionsOrRequestedBy as PlayOptions)
-			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester }
-			: {};
-
+		if (this._destroyed) throw new Error("Player has been destroyed");
+		const options = this.resolvePlayOptions(optionsOrRequestedBy);
 		const state = await this.host.flows.run(
-			"play.request",
+			flowName,
 			{
 				playerId: this._id,
 				player: this.handle(),
@@ -262,11 +367,135 @@ export class Player extends EventEmitter {
 		};
 	}
 
-	public async playNext(): Promise<boolean> {
-		const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id });
-		if (!next) return false;
-		await this.host.flows.run("play.start", { playerId: this._id, player: this.handle(), track: next }, { playerId: this._id });
-		return true;
+	public async play(
+		query: string | Track | Track[] | SearchResult | AudioResource | null,
+		optionsOrRequestedBy?: PlayOptions | TrackRequester,
+	): Promise<{
+		track: Track | null;
+		tracks: Track[];
+		query: string | Track | Track[] | SearchResult | AudioResource | null;
+		requestedBy?: TrackRequester;
+		player: Player;
+	}> {
+		if (this._destroyed) throw new Error("Player has been destroyed");
+		const options = this.resolvePlayOptions(optionsOrRequestedBy);
+		if (options.signal?.aborted) {
+			return { track: null, tracks: [], query, requestedBy: options.requestedBy, player: this };
+		}
+
+		if (options.voiceChannel !== undefined) {
+			const conn = this.connection;
+			const isReady = conn && (conn.state?.status === "ready" || (conn.state as any)?.status === 0);
+			const currentChannelId = (conn as any)?.joinConfig?.channelId;
+			if (!isReady || (currentChannelId && currentChannelId !== options.voiceChannel.id)) {
+				assertVoiceChannel(options.voiceChannel);
+				await this.connect(options.voiceChannel);
+			}
+		}
+
+		if (query === null) {
+			if (this.isPaused) {
+				await this.resume();
+				const current = this.queue.currentTrack;
+				return {
+					track: current,
+					tracks: current ? [current] : [],
+					query: null,
+					requestedBy: options.requestedBy,
+					player: this,
+				};
+			}
+			if (!this.isPlaying) {
+				const target = this.queue.currentTrack ?? (await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }));
+				if (!target) {
+					return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
+				}
+				await this.host.flows.run(
+					"play.start",
+					{ playerId: this._id, player: this.handle(), track: target },
+					{ playerId: this._id, signal: options.signal },
+				);
+				return {
+					track: target,
+					tracks: [target],
+					query: null,
+					requestedBy: options.requestedBy,
+					player: this,
+				};
+			}
+			const current = this.queue.currentTrack;
+			return {
+				track: current,
+				tracks: current ? [current] : [],
+				query: null,
+				requestedBy: options.requestedBy,
+				player: this,
+			};
+		}
+
+		const isResource =
+			query && typeof query === "object" && ("playStream" in query || ("readable" in query && "playbackDuration" in query));
+		if (isResource) {
+			const resource = query as AudioResource;
+			const track = normalizeTrackMetadata(resource, resource.metadata, options.requestedBy);
+			resource.metadata = track;
+			this.host.controllers.queue.ensure(this._id).currentTrack = track;
+			await this.host.bus.exec(
+				"audio.play",
+				{ playerId: this._id, resource, track },
+				{ playerId: this._id, signal: options.signal },
+			);
+			return {
+				track,
+				tracks: [track],
+				query: "resource",
+				requestedBy: options.requestedBy,
+				player: this,
+			};
+		}
+
+		if (typeof query === "object" && "tracks" in query && Array.isArray(query.tracks)) {
+			if (query.tracks.length === 0) {
+				return { track: null, tracks: [], query, requestedBy: options.requestedBy, player: this };
+			}
+			const input = query.playlist ? query.tracks : query.tracks[0];
+			return this.runEnqueueFlow("play.request", input, options);
+		}
+
+		return this.runEnqueueFlow("play.request", query as string | Track | Track[], optionsOrRequestedBy);
+	}
+
+	public async playNext(): Promise<boolean>;
+	public async playNext(
+		query: string | Track | Track[],
+		optionsOrRequestedBy?: PlayOptions | TrackRequester,
+	): Promise<{
+		track: Track | null;
+		tracks: Track[];
+		query: string | Track | Track[];
+		requestedBy?: TrackRequester;
+		player: Player;
+	}>;
+	public async playNext(
+		query?: string | Track | Track[],
+		optionsOrRequestedBy?: PlayOptions | TrackRequester,
+	): Promise<
+		| boolean
+		| {
+				track: Track | null;
+				tracks: Track[];
+				query: string | Track | Track[];
+				requestedBy?: TrackRequester;
+				player: Player;
+		  }
+	> {
+		if (query === undefined) {
+			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id });
+			if (!next) return false;
+			await this.host.flows.run("play.start", { playerId: this._id, player: this.handle(), track: next }, { playerId: this._id });
+			return true;
+		}
+		return this.runEnqueueFlow("play.next", query, optionsOrRequestedBy);
 	}
 
 	public async pause(): Promise<boolean> {
@@ -282,8 +511,32 @@ export class Player extends EventEmitter {
 		return true;
 	}
 
-	public async skip(): Promise<Track | null> {
-		return (await this.host.bus.value<Track | null>("skip", { playerId: this._id, player: this.handle() })) ?? null;
+	public async skip(
+		indexOrOptions?: number | { index?: number; signal?: AbortSignal },
+		maybeOptions?: { signal?: AbortSignal },
+	): Promise<Track | null> {
+		let index: number | undefined;
+		let signal: AbortSignal | undefined;
+		if (typeof indexOrOptions === "number") {
+			index = indexOrOptions;
+			signal = maybeOptions?.signal;
+		} else if (indexOrOptions && typeof indexOrOptions === "object") {
+			index = indexOrOptions.index;
+			signal = indexOrOptions.signal;
+		} else if (maybeOptions && typeof maybeOptions === "object") {
+			signal = maybeOptions.signal;
+		}
+		if (signal?.aborted) return null;
+		if (typeof index === "number" && (index < 0 || index >= this.queue.size)) {
+			return null;
+		}
+		return (
+			(await this.host.bus.value<Track | null>(
+				"skip",
+				{ playerId: this._id, player: this.handle(), index },
+				{ playerId: this._id, signal },
+			)) ?? null
+		);
 	}
 
 	public async previous(): Promise<Track | null> {
@@ -306,15 +559,35 @@ export class Player extends EventEmitter {
 		return this.host.controllers.audio.setVolume(this._id, volume);
 	}
 
-	public async loop(mode: LoopMode): Promise<LoopMode> {
+	public async loop(mode?: LoopMode): Promise<LoopMode> {
+		if (mode === undefined) return this.queue.loopMode;
 		return (await this.host.bus.value<LoopMode>("queue.loop", { playerId: this._id, mode })) ?? mode;
+	}
+
+	public autoPlay(enabled?: boolean): boolean {
+		if (enabled !== undefined) {
+			this.queue.autoPlay = enabled;
+		}
+		return this.queue.autoPlay;
 	}
 
 	public async shuffle(): Promise<void> {
 		await this.host.bus.exec("queue.shuffle", { playerId: this._id });
 	}
 
-	public async insert(track: Track, index?: number): Promise<number> {
+	public async insert(query: string | Track | Track[], index = 0, requestedBy?: TrackRequester): Promise<number> {
+		if (typeof query === "string") {
+			const res = await this.search(query, { requestedBy });
+			const first = res.tracks[0];
+			if (!first) return this.queue.size;
+			return (await this.host.bus.value<number>("queue.insert", { playerId: this._id, track: first, index })) ?? this.queue.size;
+		}
+		if (Array.isArray(query)) {
+			const tracks = query.map((t) => (requestedBy !== undefined && !t.requestedBy ? { ...t, requestedBy } : t));
+			if (tracks.length === 0) return this.queue.size;
+			return (await this.host.bus.value<number>("queue.insert", { playerId: this._id, tracks, index })) ?? this.queue.size;
+		}
+		const track = requestedBy !== undefined && !query.requestedBy ? { ...query, requestedBy } : query;
 		return (await this.host.bus.value<number>("queue.insert", { playerId: this._id, track, index })) ?? this.queue.size;
 	}
 
@@ -333,6 +606,9 @@ export class Player extends EventEmitter {
 		options?: any,
 	): Promise<VoiceConnection | PlayerWebAudioRegistration> {
 		const isWeb = Boolean(channelOrWebAudio && typeof (channelOrWebAudio as any).attachSocket === "function");
+		if (!isWeb) {
+			assertVoiceChannel(channelOrWebAudio);
+		}
 		const state = await this.host.flows.run(
 			"conn.connect",
 			{
@@ -345,7 +621,14 @@ export class Player extends EventEmitter {
 			{ playerId: this._id },
 		);
 		if (isWeb) {
-			return { id: state.connectionId ?? "webaudio", connection: channelOrWebAudio as WebAudioConnection, name: options?.name };
+			const id = state.connectionId ?? options?.id ?? (channelOrWebAudio as WebAudioConnection).sessionId ?? "webaudio";
+			const name = options?.name ?? `WebAudio (${id})`;
+			return {
+				id,
+				name,
+				connection: channelOrWebAudio as WebAudioConnection,
+				disconnect: () => this.disconnectWebAudio(id),
+			};
 		}
 		return state.connection as VoiceConnection;
 	}
@@ -381,30 +664,103 @@ export class Player extends EventEmitter {
 		return res ?? { tracks: [], query };
 	}
 
-	public getTime(): { current: number; total: number; formattedCurrent: string; formattedTotal: string } {
+	public getTime(): {
+		current: number;
+		total: number;
+		format: string;
+		formattedCurrent: string;
+		formattedTotal: string;
+		formatted: { current: string; total: string };
+	} {
 		const audioSlot = this.host.controllers.audio.get(this._id);
-		const current = this.host.controllers.audio.getPlaybackDurationMs(this._id);
-		const total = audioSlot?.activeTrack?.duration ?? this.queue.currentTrack?.duration ?? 0;
+		const track = audioSlot?.activeTrack ?? this.queue.currentTrack;
+		const isLive = Boolean(track?.isLive);
+		if (isLive) {
+			return {
+				current: 0,
+				total: 0,
+				format: "LIVE",
+				formattedCurrent: "LIVE",
+				formattedTotal: "LIVE",
+				formatted: { current: "LIVE", total: "LIVE" },
+			};
+		}
+		if (!track) {
+			return {
+				current: 0,
+				total: 0,
+				format: "00:00",
+				formattedCurrent: "00:00",
+				formattedTotal: "00:00",
+				formatted: { current: "00:00", total: "00:00" },
+			};
+		}
+		const rawTotal = track.duration ?? 0;
+		const total = Math.floor(rawTotal > 1000 ? rawTotal : rawTotal * 1000) | 0;
+		const current = Math.max(0, Math.floor(this.host.controllers.audio.getPlaybackDurationMs(this._id))) | 0;
+		const formattedCurrent = this.formatTimeCompact(current);
+		const formattedTotal = this.formatTimeCompact(total);
 		return {
 			current,
 			total,
-			formattedCurrent: formatMs(current),
-			formattedTotal: formatMs(total),
+			format: this.formatTime(current),
+			formattedCurrent,
+			formattedTotal,
+			formatted: { current: formattedCurrent, total: formattedTotal },
 		};
 	}
 
-	public getProgressBar(opts: ProgressBarOptions = {}): string {
-		const { current, total } = this.getTime();
-		const size = opts.size ?? 15;
-		const barChar = opts.barChar ?? "▬";
-		const progressChar = opts.progressChar ?? "🔘";
-		const ratio = total > 0 ? Math.max(0, Math.min(1, current / total)) : 0;
-		const idx = Math.min(size - 1, Math.floor(ratio * size));
-		const bar = Array.from({ length: size }, (_, i) => (i === idx && !opts.hideProgressChar ? progressChar : barChar)).join("");
-		const compact = opts.timeFormat === "compact";
-		const timePart = opts.showTime !== false ? ` ${formatMs(current, compact)} / ${formatMs(total, compact)}` : "";
-		const pctPart = opts.showPercentage ? ` (${Math.round(ratio * 100)}%)` : "";
-		return `${bar}${timePart}${pctPart}`;
+	public getProgressBar(options: ProgressBarOptions = {}): string {
+		const {
+			size = 20,
+			barChar = "▬",
+			progressChar = "🔘",
+			timeFormat = "compact",
+			showPercentage = false,
+			showTime = true,
+		} = options;
+		const audioSlot = this.host.controllers.audio.get(this._id);
+		const track = audioSlot?.activeTrack ?? this.queue.currentTrack;
+		const isLive = Boolean(track?.isLive);
+		if (isLive || !track) return isLive ? "🔴 LIVE" : "";
+		const rawTotal = track.duration ?? 0;
+		const total = rawTotal > 1000 ? rawTotal : rawTotal * 1000;
+		const current = Math.max(0, Number(this.host.controllers.audio.getPlaybackDurationMs(this._id)));
+		if (!total) return this.formatTimeCompact(current);
+		const ratio = Math.min(Math.max(current / total, 0), 1);
+		const progress = Math.round(ratio * size);
+		const filled = barChar.repeat(progress);
+		const empty = barChar.repeat(Math.max(0, size - progress));
+		const bar = progressChar === "none" || options.hideProgressChar ? filled + empty : filled + progressChar + empty;
+		const formatTimeFn = timeFormat === "compact" ? this.formatTimeCompact.bind(this) : this.formatTime.bind(this);
+		let result = showTime ? `${formatTimeFn(current)} ${bar} ${formatTimeFn(total)}` : bar;
+		if (showPercentage) result += ` (${Math.round(ratio * 100)}%)`;
+		return result;
+	}
+
+	public formatTime(ms: number): string {
+		if (!Number.isFinite(ms) || ms < 0) return "0:00";
+		const totalSeconds = Math.floor(ms / 1000) | 0;
+		const hours = Math.floor(totalSeconds / 3600) | 0;
+		const minutes = Math.floor((totalSeconds % 3600) / 60) | 0;
+		const seconds = totalSeconds % 60;
+		const parts: string[] = [];
+		if (hours > 0) {
+			parts.push(String(hours));
+			parts.push(String(minutes).padStart(2, "0"));
+		} else parts.push(String(minutes));
+		parts.push(String(seconds).padStart(2, "0"));
+		return parts.join(":");
+	}
+
+	public formatTimeCompact(ms: number): string {
+		if (!Number.isFinite(ms) || ms < 0) return "0:00";
+		const totalSeconds = Math.floor(ms / 1000) | 0;
+		const hours = Math.floor(totalSeconds / 3600) | 0;
+		const minutes = Math.floor((totalSeconds % 3600) / 60) | 0;
+		const seconds = totalSeconds % 60;
+		if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+		return `${minutes}:${String(seconds).padStart(2, "0")}`;
 	}
 
 	public getSerializableState(): PlayerSession {
@@ -435,6 +791,13 @@ export class Player extends EventEmitter {
 
 	public saveSession(): PlayerSession {
 		return this.getSerializableState();
+	}
+
+	/** @deprecated Use `saveAudio(track, options)` instead. */
+	public async save(track: Track, options: SaveOptions | string = {}): Promise<any> {
+		this.warnDeprecated("Player.save()", "Use player.saveAudio(track, options) instead.");
+		const normalized: SaveOptions = typeof options === "string" ? { filename: options } : options;
+		return this.saveAudio(track, normalized);
 	}
 
 	public async saveAudio(track: Track, options: SaveOptions = {}): Promise<any> {
@@ -491,11 +854,14 @@ export class Player extends EventEmitter {
 		if (typeof ext.attach === "function") await ext.attach(this._id, this);
 	}
 
-	public async detachExtension(name: string): Promise<void> {
+	public async detachExtension(nameOrExt: string | { name?: string }): Promise<boolean> {
+		const name = typeof nameOrExt === "string" ? nameOrExt : nameOrExt?.name;
+		if (!name) return false;
 		const ext = this.attachedExtensions.get(name);
-		if (!ext) return;
+		if (!ext) return false;
 		this.attachedExtensions.delete(name);
 		if (typeof ext.detach === "function") await ext.detach(this._id);
+		return true;
 	}
 
 	public setWillNext(track: Track | null): void {
@@ -507,8 +873,8 @@ export class Player extends EventEmitter {
 	}
 
 	public async destroy(): Promise<void> {
-		if (this.destroyed) return;
-		this.destroyed = true;
+		if (this._destroyed) return;
+		this._destroyed = true;
 		for (const name of [...this.attachedExtensions.keys()]) {
 			await this.detachExtension(name).catch(() => {});
 		}

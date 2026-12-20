@@ -2,6 +2,7 @@ import type { FlowRegistry } from "../registry";
 import type { FlowDef } from "../types";
 import { connConnectFlow } from "./connConnect";
 import { playerDestroyFlow } from "./playerDestroy";
+import { playNextFlow } from "./playNext";
 import { playRequestFlow } from "./playRequest";
 import { playStartFlow } from "./playStart";
 import { streamRepositionFlow } from "./streamReposition";
@@ -9,6 +10,7 @@ import { trackEndFlow } from "./trackEnd";
 
 export const DEFAULT_FLOWS: FlowDef[] = [
 	playRequestFlow,
+	playNextFlow,
 	playStartFlow,
 	trackEndFlow,
 	streamRepositionFlow,
@@ -23,11 +25,4 @@ export function registerDefaultFlows(registry: FlowRegistry): string[] {
 	return DEFAULT_FLOWS.map((d) => d.name);
 }
 
-export {
-	connConnectFlow,
-	playerDestroyFlow,
-	playRequestFlow,
-	playStartFlow,
-	streamRepositionFlow,
-	trackEndFlow,
-};
+export { connConnectFlow, playerDestroyFlow, playNextFlow, playRequestFlow, playStartFlow, streamRepositionFlow, trackEndFlow };

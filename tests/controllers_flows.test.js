@@ -51,37 +51,37 @@ test("M3: controllers + default flows execute play.request -> play.start -> trac
 	controllers.audio.ensure(playerId, { volume: 80 });
 	try {
 		// Play a query via play.request
-	const state = await flows.run("play.request", {
-		playerId,
-		query: "mock song",
-		requestedBy: "u1",
-		player: { id: playerId, options: { extractorTimeout: 5000 }, hasFilters: false },
-	});
+		const state = await flows.run("play.request", {
+			playerId,
+			query: "mock song",
+			requestedBy: "u1",
+			player: { id: playerId, options: { extractorTimeout: 5000 }, hasFilters: false },
+		});
 
 		assert.equal(state.track.title, "Result: mock song");
 		assert.ok(controllers.audio.get(playerId)?.activeResource, "AudioResource should be created and active");
 		assert.ok(events.includes("queued"));
 		assert.ok(events.includes("track.started"));
 
-	// Queue another track and skip to it
-	await bus.exec("queue.add", { playerId, track: makeTrack("2", "Second Track"), alreadyPlaying: true });
-	const skippedTo = await bus.value("skip", {
-		playerId,
-		player: { id: playerId, options: { extractorTimeout: 5000 }, hasFilters: false },
-	});
-	assert.equal(skippedTo.id, "2");
-	assert.equal(controllers.queue.get(playerId).currentTrack.id, "2");
+		// Queue another track and skip to it
+		await bus.exec("queue.add", { playerId, track: makeTrack("2", "Second Track"), alreadyPlaying: true });
+		const skippedTo = await bus.value("skip", {
+			playerId,
+			player: { id: playerId, options: { extractorTimeout: 5000 }, hasFilters: false },
+		});
+		assert.equal(skippedTo.id, "2");
+		assert.equal(controllers.queue.get(playerId).currentTrack.id, "2");
 
-	// Previous goes back to track 1
-	const prev = await bus.value("previous", {
-		playerId,
-		player: { id: playerId, options: { extractorTimeout: 5000 }, hasFilters: false },
-	});
-	assert.equal(prev.id, "1");
+		// Previous goes back to track 1
+		const prev = await bus.value("previous", {
+			playerId,
+			player: { id: playerId, options: { extractorTimeout: 5000 }, hasFilters: false },
+		});
+		assert.equal(prev.id, "1");
 
-	// Destroy flow
-	await flows.run("player.destroy", { playerId });
-	assert.ok(events.includes("destroyed"));
+		// Destroy flow
+		await flows.run("player.destroy", { playerId });
+		assert.ok(events.includes("destroyed"));
 	} finally {
 		controllers.detachPlayer(playerId);
 		controllers.dispose();
@@ -115,13 +115,13 @@ test("M3: queue next.pick respects loopMode and autoPlay willNext", async () => 
 	bus.dispose();
 });
 
-test("M3: describe() renders all 6 default flows with registered handlers", () => {
+test("M3: describe() renders all 7 default flows with registered handlers", () => {
 	const bus = new Bus();
 	const flows = new FlowRegistry(bus);
 	const names = registerDefaultFlows(flows);
 	const controllers = createControllers(bus);
 
-	assert.equal(names.length, 6);
+	assert.equal(names.length, 7);
 	for (const name of names) {
 		const text = flows.describe(name);
 		assert.ok(text.includes(name));

@@ -7,13 +7,15 @@ import {
 	type PlayerManagerOptions,
 	type PlayerManagerStats,
 	type PlayerOptions,
+	type PlayOptions,
 	type SearchOptions,
 	type SearchResult,
 	type SourcePluginLike,
 	type TrackRequester,
+	type VoiceChannel,
 } from "../types";
 import { attachEventBridge } from "./EventBridge";
-import { Player, type PlayerHost } from "./Player";
+import { assertVoiceChannel, Player, type PlayerHost } from "./Player";
 
 let globalManager: PlayerManager | null = null;
 
@@ -196,6 +198,23 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		return this.players.has(resolveGuildId(guildOrId));
 	}
 
+	public async play(
+		channel: VoiceChannel,
+		query: Parameters<Player["play"]>[0],
+		options?: PlayOptions & { id?: string; playerOptions?: PlayerOptions },
+	): Promise<ReturnType<Player["play"]>> {
+		assertVoiceChannel(channel);
+		const playerId = options?.id ?? channel.id;
+		const player = await this.create(playerId, options?.playerOptions);
+		const conn = player.connection;
+		const isReady = conn && (conn.state?.status === "ready" || (conn.state as any)?.status === 0);
+		const currentChannelId = (conn as any)?.joinConfig?.channelId;
+		if (!isReady || (currentChannelId && currentChannelId !== channel.id)) {
+			await player.connect(channel);
+		}
+		return player.play(query, options);
+	}
+
 	public async search(query: string, optionsOrRequestedBy?: SearchOptions | TrackRequester): Promise<SearchResult> {
 		const options: SearchOptions =
 			(
@@ -285,6 +304,14 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		for (const player of [...this.players.values()]) {
 			await player.destroy().catch(() => {});
 		}
+		for (const ext of this.extensions.values()) {
+			if (typeof ext?.dispose === "function") {
+				await Promise.resolve(ext.dispose()).catch(() => {});
+			} else if (typeof ext?.onDestroy === "function") {
+				await Promise.resolve(ext.onDestroy({ playerId: "*", bus: this.bus, manager: this })).catch(() => {});
+			}
+		}
+		this.extensions.clear();
 		this.untrace();
 		this.unbridge();
 		this.controllers.dispose();

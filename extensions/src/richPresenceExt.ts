@@ -128,62 +128,103 @@ export class richPresenceExt extends BaseExtension {
 		this.options = { ...this.options, ...options };
 		if (options.clientId && options.clientId !== oldClientId) {
 			this.setClientId(options.clientId);
-		} else if (this.attachedPlayer && this.attachedPlayer.currentTrack) {
+		} else if (this.attachedPlayer && this.attachedPlayer.queue.currentTrack) {
 			this.syncPlayerState(this.attachedPlayer);
 		} else if (this.options.showIdle) {
 			this.setIdleActivity();
 		}
 	}
 
-	public active(context: ExtensionContext): boolean {
-		const player = context.player ?? this.player;
+	public active(busOrContext: any): boolean {
+		if (busOrContext && typeof busOrContext.on === "function") {
+			if (this.player) this.attach(this.player.playerId, this.player);
+			return true;
+		}
+		const player = busOrContext?.player ?? this.player;
 		if (!player) return false;
+		this.attach(player.playerId, player);
+		return true;
+	}
+
+	public attach(playerId: string, player: Player): void {
+		this.detach(playerId);
 		this.attachedPlayer = player;
 		this.player = player;
 
 		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "TRACK_STARTED", ({ track }) => {
-				this.onTrackStart(track, player);
-			}),
-		);
-		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "playerPause", () => {
-				this.onPlayerPause(player);
-			}),
-		);
-		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "playerResume", () => {
-				this.onPlayerResume(player);
-			}),
-		);
-		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "seek", ({ position }) => {
-				this.onSeek(position, player);
-			}),
-		);
-		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "TRACK_END", () => {
-				this.onTrackEnd(player);
-			}),
-		);
-		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "playerStop", () => {
-				this.setIdleActivity();
-			}),
-		);
-		this.busUnsubs.push(
-			player.bus.subscribe(player.playerId, "destroyed", () => {
-				this.onDestroy();
-			}),
+			player.bus.on(
+				"track.started",
+				(payload: any) => {
+					this.onTrackStart(payload?.track ?? null, player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"player.paused",
+				() => {
+					this.onPlayerPause(player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"player.resumed",
+				() => {
+					this.onPlayerResume(player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"stream.repositioned",
+				(payload: any) => {
+					if (typeof payload?.position === "number") this.onSeek(payload.position, player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"audio.idle",
+				() => {
+					this.onTrackEnd(player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"player.stopped",
+				() => {
+					this.setIdleActivity();
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"destroyed",
+				() => {
+					this.detach(playerId);
+				},
+				{ playerId },
+			),
 		);
 
-		if (player.currentTrack) {
+		if (player.queue.currentTrack) {
 			this.syncPlayerState(player);
 		} else {
 			this.setIdleActivity();
 		}
+	}
 
-		return true;
+	public detach(playerId?: string): void {
+		if (playerId && this.attachedPlayer && this.attachedPlayer.playerId !== playerId) return;
+		for (const unsub of this.busUnsubs.splice(0)) {
+			try {
+				unsub();
+			} catch {}
+		}
+		if (this.attachedPlayer) {
+			this.attachedPlayer = null;
+			if (this.options.showIdle && !this.isDestroyed) this.setIdleActivity();
+		}
+	}
+
+	public dispose(): void {
+		this.onDestroy();
 	}
 
 	public onDestroy(): void {
@@ -259,7 +300,7 @@ export class richPresenceExt extends BaseExtension {
 	}
 
 	public syncPlayerState(player: Player): void {
-		const track = player.currentTrack;
+		const track = player.queue.currentTrack;
 		if (!track) {
 			this.setIdleActivity();
 			return;
@@ -297,7 +338,7 @@ export class richPresenceExt extends BaseExtension {
 	}
 
 	private onPlayerPause(player: Player): void {
-		const track = player.currentTrack;
+		const track = player.queue.currentTrack;
 		if (!track) return;
 		const time = player.getTime();
 		this.formatAndSendActivity({
@@ -310,7 +351,7 @@ export class richPresenceExt extends BaseExtension {
 	}
 
 	private onPlayerResume(player: Player): void {
-		const track = player.currentTrack;
+		const track = player.queue.currentTrack;
 		if (!track) return;
 		const time = player.getTime();
 		this.formatAndSendActivity({
@@ -323,7 +364,7 @@ export class richPresenceExt extends BaseExtension {
 	}
 
 	private onSeek(positionMs: number, player: Player): void {
-		const track = player.currentTrack;
+		const track = player.queue.currentTrack;
 		if (!track) return;
 		const time = player.getTime();
 		this.formatAndSendActivity({
@@ -336,7 +377,7 @@ export class richPresenceExt extends BaseExtension {
 	}
 
 	private onTrackEnd(player: Player): void {
-		if (player.upcomingTracks.length === 0 && !player.isPlaying) {
+		if (player.queue.tracks.length === 0 && !player.isPlaying) {
 			this.setIdleActivity();
 		}
 	}
@@ -483,7 +524,7 @@ export class richPresenceExt extends BaseExtension {
 				this.emit("ready", this.currentUser);
 				if (this.currentActivity) {
 					this.setActivity(this.currentActivity);
-				} else if (this.attachedPlayer?.currentTrack) {
+				} else if (this.attachedPlayer?.queue.currentTrack) {
 					this.syncPlayerState(this.attachedPlayer);
 				} else {
 					this.setIdleActivity();

@@ -20,7 +20,10 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 	abstract version: string;
 	priority?: number; // Higher = run first
 	abstract player: Player | null;
-	abstract active(alas: any): boolean | Promise<boolean>;
+	abstract active(busOrContext: any, manager?: any): boolean | Promise<boolean>;
+	attach?(playerId: string, player: Player): void | Promise<void>;
+	detach?(playerId: string): void | Promise<void>;
+	dispose?(): void | Promise<void>;
 	private readonly busUnsubscribers = new Map<Player, Set<() => void>>();
 
 	/**

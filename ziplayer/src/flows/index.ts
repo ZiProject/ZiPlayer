@@ -6,6 +6,7 @@ export {
 	registerDefaultFlows,
 	connConnectFlow,
 	playerDestroyFlow,
+	playNextFlow,
 	playRequestFlow,
 	playStartFlow,
 	streamRepositionFlow,

@@ -108,55 +108,69 @@ export class QueueController {
 		}
 	}
 
+	private enqueueTracks(playerId: string, state: PlayFlowState | undefined, position: "end" | "front"): number | undefined {
+		const entry = this.ensure(playerId);
+		if (state?.searchResult && (!Array.isArray(state.tracks) || state.tracks.length === 0)) {
+			const sr = state.searchResult;
+			const reqBy = state.requestedBy ?? state.options?.requestedBy;
+			const srTracks: Track[] = (sr.tracks ?? []).map((t: Track) =>
+				reqBy !== undefined && !t.requestedBy ? { ...t, requestedBy: reqBy } : t,
+			);
+			state.playlist = sr.playlist ?? null;
+			if (sr.playlist) {
+				state.tracks = srTracks;
+				state.track = srTracks[0];
+			} else if (srTracks.length > 0) {
+				state.tracks = [srTracks[0]];
+				state.track = srTracks[0];
+			}
+		}
+		const toAdd: Track[] =
+			Array.isArray(state?.tracks) && state.tracks.length > 0 ? state.tracks
+			: state?.track ? [state.track]
+			: [];
+		if (toAdd.length === 0) return undefined;
+
+		if (entry.tracks.length + toAdd.length > MAX_QUEUE_SIZE) {
+			throw new Error(`Adding ${toAdd.length} tracks would exceed queue size limit (${MAX_QUEUE_SIZE})`);
+		}
+
+		// If nothing is currently playing and queue was empty, first track becomes currentTrack
+		if (!entry.currentTrack && !state?.alreadyPlaying) {
+			const [first, ...rest] = toAdd;
+			entry.currentTrack = first;
+			if (state) state.track = first;
+			if (rest.length > 0) {
+				if (position === "front") entry.tracks.unshift(...rest);
+				else entry.tracks.push(...rest);
+			}
+		} else if (position === "front") {
+			entry.tracks.unshift(...toAdd);
+		} else {
+			entry.tracks.push(...toAdd);
+		}
+
+		this.bump(playerId, entry);
+		if (state) state.queueVersion = entry.version;
+		if (toAdd.length === 1) {
+			this.b.emit(playerId, "queue.add", { track: toAdd[0] });
+		} else {
+			this.b.emit(playerId, "queue.addList", { tracks: toAdd });
+		}
+		return entry.tracks.length;
+	}
+
 	private register(): void {
 		this.b.reg("queue.add", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
-			const entry = this.ensure(playerId);
-			const state = ctx.input;
-			if (state?.searchResult && (!Array.isArray(state.tracks) || state.tracks.length === 0)) {
-				const sr = state.searchResult;
-				const reqBy = state.requestedBy ?? state.options?.requestedBy;
-				const srTracks: Track[] = (sr.tracks ?? []).map((t: Track) =>
-					reqBy !== undefined && !t.requestedBy ? { ...t, requestedBy: reqBy } : t,
-				);
-				state.playlist = sr.playlist ?? null;
-				if (sr.playlist) {
-					state.tracks = srTracks;
-					state.track = srTracks[0];
-				} else if (srTracks.length > 0) {
-					state.tracks = [srTracks[0]];
-					state.track = srTracks[0];
-				}
-			}
-			const toAdd: Track[] =
-				Array.isArray(state?.tracks) && state.tracks.length > 0 ? state.tracks
-				: state?.track ? [state.track]
-				: [];
-			if (toAdd.length === 0) return;
+			return this.enqueueTracks(playerId, ctx.input, "end");
+		});
 
-			if (entry.tracks.length + toAdd.length > MAX_QUEUE_SIZE) {
-				throw new Error(`Adding ${toAdd.length} tracks would exceed queue size limit (${MAX_QUEUE_SIZE})`);
-			}
-
-			// If nothing is currently playing and queue was empty, first track becomes currentTrack
-			if (!entry.currentTrack && !state?.alreadyPlaying) {
-				const [first, ...rest] = toAdd;
-				entry.currentTrack = first;
-				if (state) state.track = first;
-				if (rest.length > 0) entry.tracks.push(...rest);
-			} else {
-				entry.tracks.push(...toAdd);
-			}
-
-			this.bump(playerId, entry);
-			if (state) state.queueVersion = entry.version;
-			if (toAdd.length === 1) {
-				this.b.emit(playerId, "queue.add", { track: toAdd[0] });
-			} else {
-				this.b.emit(playerId, "queue.addList", { tracks: toAdd });
-			}
-			return entry.tracks.length;
+		this.b.reg("queue.addNext", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			return this.enqueueTracks(playerId, ctx.input, "front");
 		});
 
 		this.b.reg("queue.insert", (ctx: ExecContext<{ playerId?: string; track?: Track; tracks?: Track[]; index?: number }>) => {
@@ -268,11 +282,12 @@ export class QueueController {
 			return candidate;
 		});
 
-		this.b.reg("next.pick", (ctx: ExecContext<{ playerId?: string; ignoreLoop?: boolean }>) => {
+		this.b.reg("next.pick", (ctx: ExecContext<{ playerId?: string; ignoreLoop?: boolean; index?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return null;
 			const entry = this.ensure(playerId);
 			const ignoreLoop = Boolean(ctx.input?.ignoreLoop);
+			const skipIndex = ctx.input?.index;
 
 			if (!ignoreLoop && entry.loopMode === "track" && entry.currentTrack) {
 				this.b.debug(`next.pick -> "${entry.currentTrack.title}" (player=${playerId}, source=loop:track)`);
@@ -284,6 +299,13 @@ export class QueueController {
 				this.pushHistory(entry, previous);
 				if (entry.loopMode === "queue") {
 					entry.tracks.push(previous);
+				}
+			}
+
+			if (typeof skipIndex === "number" && Number.isFinite(skipIndex) && skipIndex > 0) {
+				const idx = Math.floor(skipIndex);
+				if (idx < entry.tracks.length) {
+					entry.tracks.splice(0, idx);
 				}
 			}
 

@@ -1,4 +1,4 @@
-import { BaseExtension, Player, PlayerManager, Track } from "ziplayer";
+import { BaseExtension, Bus, Player, PlayerManager, Track } from "ziplayer";
 import axios from "axios";
 
 /**
@@ -111,6 +111,8 @@ export class lyricsExt extends BaseExtension {
 
 	private options: LyricsOptions;
 	private schedules = new Map<string, LyricsSchedule>();
+	private bus: Bus | null = null;
+	private manager: PlayerManager | null = null;
 
 	/**
 	 * Creates a new lyrics extension instance.
@@ -162,44 +164,82 @@ export class lyricsExt extends BaseExtension {
 	 *   player: playerInstance
 	 * });
 	 */
-	active(alas: any): boolean {
-		const player = (alas?.player as Player | undefined) ?? this.player;
-		const manager = alas?.manager as PlayerManager | undefined;
-		if (!player) return false;
-		this.player = player;
-
-		if (this.options.autoFetchOnTrackStart && !this.bindings.has(player)) {
-			this.debug(`Wiring trackStart for guild=${player.guildId}`);
-			const binding: LyricsPlayerBinding = { manager, unsubscribers: [] };
-			this.bindings.set(player, binding);
-			binding.unsubscribers.push(
-				player.bus.subscribe(
-					player.playerId,
-					"TRACK_STARTED",
-					(event) => void this.handleTrackStart(player, binding, event.track),
-				),
-				player.bus.subscribe(player.playerId, "playerPause", () => {
-					this.debug("playerPause: pausing lyrics sync");
-					this.pauseLineSchedule(player);
-				}),
-				player.bus.subscribe(player.playerId, "playerResume", () => {
-					this.debug("playerResume: resuming lyrics sync");
-					this.resumeLineSchedule(player);
-				}),
-				player.bus.subscribe(player.playerId, "TRACK_END", () => {
-					this.debug("trackEnd: clearing line schedule");
-					this.clearLineSchedule(player);
-				}),
-				player.bus.subscribe(player.playerId, "destroyed", () => this.cleanupPlayer(player)),
-			);
+	active(busOrContext: any, manager?: PlayerManager): boolean {
+		if (busOrContext && typeof busOrContext.on === "function") {
+			this.bus = busOrContext as Bus;
+			if (manager) this.manager = manager;
+			if (this.player) {
+				this.attach(this.player.playerId, this.player);
+			}
+			return true;
 		}
-
+		const player = (busOrContext?.player as Player | undefined) ?? this.player;
+		const mgr = (busOrContext?.manager as PlayerManager | undefined) ?? manager;
+		if (mgr) this.manager = mgr;
+		if (!player) return false;
+		this.attach(player.playerId, player);
 		return true;
 	}
 
-	onDestroy(context: { player?: Player | null; playerId: string }): void {
+	attach(playerId: string, player: Player): void {
+		this.player = player;
+		if (!this.options.autoFetchOnTrackStart || this.bindings.has(player)) return;
+
+		this.debug(`Wiring track.started for guild=${player.guildId}`);
+		const binding: LyricsPlayerBinding = { manager: this.manager ?? undefined, unsubscribers: [] };
+		this.bindings.set(player, binding);
+		binding.unsubscribers.push(
+			player.bus.on(
+				"track.started",
+				(payload: any) => {
+					if (payload?.track) void this.handleTrackStart(player, binding, payload.track);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"player.paused",
+				() => {
+					this.debug("player.paused: pausing lyrics sync");
+					this.pauseLineSchedule(player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"player.resumed",
+				() => {
+					this.debug("player.resumed: resuming lyrics sync");
+					this.resumeLineSchedule(player);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"audio.idle",
+				() => {
+					this.debug("audio.idle: clearing line schedule");
+					this.clearLineSchedule(player);
+				},
+				{ playerId },
+			),
+			player.bus.on("destroyed", () => this.cleanupPlayer(player), { playerId }),
+		);
+	}
+
+	detach(playerId: string): void {
+		const player = [...this.bindings.keys()].find((candidate) => candidate.playerId === playerId);
+		if (player) this.cleanupPlayer(player);
+	}
+
+	onDestroy(context?: { player?: Player | null; playerId?: string }): void {
+		if (!context?.player && !context?.playerId) {
+			for (const player of [...this.bindings.keys()]) this.cleanupPlayer(player);
+			return;
+		}
 		const player = context.player ?? [...this.bindings.keys()].find((candidate) => candidate.playerId === context.playerId);
 		if (player) this.cleanupPlayer(player);
+	}
+
+	dispose(): void {
+		for (const player of [...this.bindings.keys()]) this.cleanupPlayer(player);
 	}
 
 	private async handleTrackStart(player: Player, binding: LyricsPlayerBinding, track: Track): Promise<void> {
@@ -207,7 +247,7 @@ export class lyricsExt extends BaseExtension {
 		this.debug(`trackStart: ${track?.title ?? "<unknown>"} @${startedAt}`);
 		try {
 			const res = await this.fetch(track).catch(() => undefined);
-			if (!res || this.bindings.get(player) !== binding || player.destroyed) return;
+			if (!res || this.bindings.get(player) !== binding || player.isDestroyed) return;
 
 			track.metadata = track.metadata || {};
 			(track.metadata as any).lyrics = {
@@ -271,7 +311,7 @@ export class lyricsExt extends BaseExtension {
 	 */
 	async fetch(track?: Track, override?: Partial<LyricsOptions>): Promise<LyricsResult | null> {
 		const use: LyricsOptions = { ...this.options, ...(override || {}) } as LyricsOptions;
-		if (!track) track = this.player?.currentTrack ?? (undefined as any);
+		if (!track) track = this.player?.queue.currentTrack ?? (undefined as any);
 		if (!track) return null;
 
 		// Extract best guess for artist/title
@@ -417,7 +457,7 @@ export class lyricsExt extends BaseExtension {
 	}
 
 	private scheduleNextLine(player: Player, sched: LyricsSchedule): void {
-		if (this.schedules.get(player.guildId) !== sched || player.destroyed || sched.pausedAt !== undefined) return;
+		if (this.schedules.get(player.guildId) !== sched || player.isDestroyed || sched.pausedAt !== undefined) return;
 		const line = sched.lines[sched.nextIndex];
 		if (!line) {
 			this.schedules.delete(player.guildId);
@@ -443,7 +483,7 @@ export class lyricsExt extends BaseExtension {
 		const next = idx + 1 < lines.length ? lines[idx + 1] : undefined;
 
 		// Get current track
-		const track = player.currentTrack;
+		const track = player.queue.currentTrack;
 		if (!track) return;
 
 		const payload: LyricsResult = {

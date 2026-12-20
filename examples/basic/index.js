@@ -4,6 +4,7 @@ require("dotenv").config({ path: path.join(__dirname, ".env") });
 const { Client, GatewayIntentBits } = require("discord.js");
 const { PlayerManager } = require("ziplayer");
 const { YouTubePlugin, SoundCloudPlugin } = require("@ziplayer/plugin");
+const { lyricsExt } = require("@ziplayer/extension");
 
 const VOICE_CHANNEL_ID = "1504721560156766307";
 const TEST_URL = "https://www.youtube.com/watch?v=G8_FXwaiWJw";
@@ -24,10 +25,20 @@ const client = new Client({
 	],
 });
 
+const lyrics = new lyricsExt(null, {
+	provider: "lrclib",
+	includeSynced: true,
+	autoFetchOnTrackStart: true,
+	sanitizeTitle: true,
+});
+
 const manager = new PlayerManager({
 	plugins: [new YouTubePlugin({ debug: (...args) => console.log("[YT-DEBUG]", ...args) }), new SoundCloudPlugin()],
+	extensions: [lyrics],
 	debugLevel: "time",
 });
+
+const liveLyricsMessages = new Map();
 
 let terminatedReason = null;
 
@@ -51,7 +62,8 @@ async function getOrCreateGuildPlayer(message) {
 	const channel = message.member?.voice?.channel;
 	if (!channel) throw new Error("You must be in a voice channel");
 	const player = await manager.create(message.guild.id, {
-		userdata: { channel: message.channel },
+		userdata: { channel: message.channel, liveLyrics: false },
+		extensions: ["lyricsExt"],
 		leaveOnEnd: false,
 		leaveOnEmpty: false,
 	});
@@ -69,7 +81,7 @@ const COMMANDS = [
 	"skip",
 	"previous",
 	"seek <ms>",
-	"volume [0-100]",
+	"volume [0-200]",
 	"loop <off|track|queue>",
 	"shuffle",
 	"insert [index]",
@@ -77,6 +89,8 @@ const COMMANDS = [
 	"clearqueue",
 	"disconnect",
 	"search <query>",
+	"lyrics [query]",
+	"lyrics-live [on|off]",
 	"status",
 	"time",
 	"progress",
@@ -86,7 +100,9 @@ const COMMANDS = [
 	"subscribe <guildId>",
 	"unsubscribe [reason]",
 	"forward-health",
+	"add-plugin <youtube|soundcloud>",
 	"remove-plugin <name>",
+	"attach-extension <lyricsExt>",
 	"detach-extension <name>",
 	"set-will-next",
 	"exit-remote",
@@ -103,7 +119,6 @@ const COMMANDS = [
 	"queue",
 	"current",
 	"playback-mode",
-	"add-plugin <youtube|soundcloud>",
 	"manager-search <query>",
 	"manager-stats",
 	"manager-has <guildId>",
@@ -235,7 +250,7 @@ async function handleCommand(message) {
 			case "vol": {
 				if (!args.length) return message.channel.send(`Volume: **${player.volume}%**`);
 				const volume = parseNumber(args[0], "volume");
-				if (volume < 0 || volume > 100) throw new Error("Volume must be between 0 and 100");
+				if (volume < 0 || volume > 200) throw new Error("Volume must be between 0 and 200");
 				return message.channel.send(player.setVolume(volume) ? `Volume set to **${volume}%**.` : "Could not set volume.");
 			}
 			case "loop": {
@@ -273,6 +288,29 @@ async function handleCommand(message) {
 				if (!result.tracks.length) return message.channel.send(`No results for **${query}**.`);
 				const lines = result.tracks.slice(0, 10).map((track, index) => `${index + 1}. ${track.title}`);
 				return message.channel.send(lines.join("\n"));
+			}
+			case "lyrics":
+			case "ly": {
+				const query = args.join(" ").trim();
+				const track = query ? { title: query } : player.queue.currentTrack;
+				if (!track) throw new Error("No current track and no query provided");
+				const cached = !query ? track.metadata?.lyrics : null;
+				const res = cached?.text ? cached : await lyrics.fetch(track);
+				if (!res || !res.text) {
+					return message.channel.send(`No lyrics found for **${track.title}**.`);
+				}
+				const header = `**Lyrics: ${res.trackName || track.title}**${res.artistName ? ` - ${res.artistName}` : ""} (${res.source || res.provider})\n`;
+				const body = res.text.slice(0, 1900 - header.length);
+				return message.channel.send(`${header}\`\`\`\n${body}\n\`\`\``);
+			}
+			case "lyrics-live": {
+				if (!args.length) {
+					return message.channel.send(`Live lyrics: **${Boolean(player.userdata.liveLyrics)}**`);
+				}
+				const enabled = ["on", "true", "enabled", "1"].includes(args[0].toLowerCase());
+				player.userdata.liveLyrics = enabled;
+				if (!enabled) liveLyricsMessages.delete(player.id);
+				return message.channel.send(`Live synced lyrics: **${enabled ? "on" : "off"}**`);
 			}
 			case "status":
 			case "state":
@@ -321,10 +359,16 @@ async function handleCommand(message) {
 				if (!args[0]) throw new Error("Missing plugin name");
 				return message.channel.send(player.removePlugin(args[0]) ? `Removed plugin **${args[0]}**.` : "Plugin not found.");
 			}
+			case "attach-extension": {
+				const extName = args[0] || "lyricsExt";
+				if (extName !== "lyricsExt") throw new Error("Only lyricsExt is configured in this example");
+				await player.attachExtension(lyrics);
+				return message.channel.send(`Attached extension **${extName}**.`);
+			}
 			case "detach-extension": {
 				if (!args[0]) throw new Error("Missing extension name");
-				await player.detachExtension(args[0]);
-				return message.channel.send(`Detached extension **${args[0]}**.`);
+				const detached = await player.detachExtension(args[0]);
+				return message.channel.send(detached ? `Detached extension **${args[0]}**.` : `Extension **${args[0]}** not attached.`);
 			}
 			case "set-will-next":
 				player.setWillNext(player.queue.currentTrack);
@@ -376,30 +420,76 @@ async function handleCommand(message) {
 
 client.on("messageCreate", handleCommand);
 
-manager.on("trackStart", (_plr, track) => {
+manager.on("trackStart", (plr, track) => {
 	console.log(
 		`[${new Date().toISOString()}] [trackStart] ${track.title} | duration=${track.duration}ms | isLive=${track.isLive}`,
 	);
+	liveLyricsMessages.delete(plr.id);
+	void plr.userdata?.channel?.send?.(`Now playing: ${formatTrack(track)}`).catch(() => {});
 });
 
-manager.on("trackEnd", (_plr, track, reason) => {
-	console.log(`[${new Date().toISOString()}] [trackEnd] ${track?.title} | reason=${reason}`);
-	terminatedReason = `trackEnd (${reason})`;
+manager.on("trackEnd", (_plr, track) => {
+	console.log(`[${new Date().toISOString()}] [trackEnd] ${track?.title}`);
+	terminatedReason = "trackEnd";
 });
 
-manager.on("queueEnd", () => {
+manager.on("queueEnd", (plr) => {
 	console.log(`[${new Date().toISOString()}] [queueEnd]`);
+	liveLyricsMessages.delete(plr?.id);
 	if (!terminatedReason) terminatedReason = "queueEnd";
+	void plr?.userdata?.channel?.send?.("Queue ended.").catch(() => {});
 });
 
-manager.on("playerError", (_plr, error) => {
+manager.on("playerError", (plr, error, track) => {
 	console.error(`[${new Date().toISOString()}] [playerError]`, error);
 	terminatedReason = `playerError: ${error?.message || error}`;
+	void plr?.userdata?.channel
+		?.send?.(`[playerError] ${track ? `${track.title}: ` : ""}${error?.message || error}`)
+		.catch(() => {});
 });
 
-manager.on("playerDestroy", (_plr, reason) => {
-	console.log(`[${new Date().toISOString()}] [playerDestroy] reason=${reason}`);
-	if (!terminatedReason) terminatedReason = `playerDestroy (${reason})`;
+manager.on("playerDestroy", (plr) => {
+	console.log(`[${new Date().toISOString()}] [playerDestroy]`);
+	liveLyricsMessages.delete(plr?.id);
+	if (!terminatedReason) terminatedReason = "playerDestroy";
+});
+
+manager.on("lyricsCreate", (plr, track, res) => {
+	console.log(
+		`[${new Date().toISOString()}] [lyricsCreate] ${track.title} | provider=${res.provider} | synced=${Boolean(res.synced)}`,
+	);
+	if (plr?.userdata?.channel?.send) {
+		void plr.userdata.channel
+			.send(
+				`Lyrics ready for **${track.title}** (${res.source || res.provider}${res.synced ? ", synced" : ""}) — use \`!lyrics\` or \`!lyrics-live on\`.`,
+			)
+			.catch(() => {});
+	}
+});
+
+manager.on("lyricsChange", async (plr, track, res) => {
+	if (!res?.current) return;
+	console.log(`[${new Date().toISOString()}] [lyricsChange] ${track.title}: ${res.current}`);
+	if (!plr?.userdata?.liveLyrics || !plr?.userdata?.channel?.send) return;
+	const lines = [
+		`🎤 **${track.title}**`,
+		res.previous ? `> ${res.previous}` : null,
+		`**▶ ${res.current}**`,
+		res.next ? `> ${res.next}` : null,
+	]
+		.filter(Boolean)
+		.join("\n");
+	const existingMsg = liveLyricsMessages.get(plr.id);
+	try {
+		if (existingMsg && typeof existingMsg.edit === "function") {
+			await existingMsg.edit(lines);
+		} else {
+			const sent = await plr.userdata.channel.send(lines);
+			liveLyricsMessages.set(plr.id, sent);
+		}
+	} catch {
+		liveLyricsMessages.delete(plr.id);
+	}
 });
 
 manager.on("debug", console.log);
@@ -419,41 +509,34 @@ const managerEvents = [
 	"filterApplied",
 	"filterRemoved",
 	"filtersCleared",
-	"lyricsCreate",
-	"lyricsChange",
-	"voiceCreate",
-	"stats",
-	"streamError",
 	"forwardModeStart",
 	"forwardModeEnd",
-	"seek",
 	"trackStuck",
 	"playerIdChange",
 ];
+
+function formatEventArg(value) {
+	if (value instanceof Error) return value.message;
+	if (value && typeof value === "object") {
+		if (typeof value.title === "string") return value.title;
+		try {
+			return JSON.stringify(value);
+		} catch {
+			return "[unserializable]";
+		}
+	}
+	return String(value);
+}
 
 for (const eventName of managerEvents) {
 	manager.on(eventName, (...args) => {
 		const first = args[0];
 		const player = first && typeof first === "object" && "userdata" in first ? first : null;
-		//chỉ lấy args thứ 1 vì args 0 là player, args 1 là dữ liệu liên quan đến event
-		const payload = args
-			.slice(1)
-			.map((value) => {
-				if (value instanceof Error) return value.message;
-				if (typeof value === "object") {
-					try {
-						return JSON.stringify(value);
-					} catch {
-						return "[unserializable]";
-					}
-				}
-				return String(value);
-			})
-			.join(" | ");
+		const payload = args.slice(1).map(formatEventArg).join(" | ");
 
 		console.log(`[${new Date().toISOString()}] [${eventName}] ${payload}`);
 
-		if (player?.userdata?.channel?.send && eventName !== "stats") {
+		if (player?.userdata?.channel?.send) {
 			const text = payload ? payload.slice(0, 1500) : eventName;
 			void player.userdata.channel.send(`[${eventName}] ${text}`).catch((error) => {
 				console.error(`[${eventName}] Could not send event notification:`, error);

@@ -40,12 +40,12 @@ export class FlowController {
 			return true;
 		});
 
-		this.b.reg("skip", async (ctx: ExecContext<PlayFlowState>) => {
+		this.b.reg("skip", async (ctx: ExecContext<PlayFlowState & { index?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return null;
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
-			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true });
+			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
 			if (next) {
 				await ctx.exec("play.start", { ...ctx.input, playerId, track: next });
 				return next;

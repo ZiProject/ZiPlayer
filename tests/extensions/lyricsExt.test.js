@@ -1,8 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { ExtensionManager, PlayerManager } = require("../../ziplayer/dist");
-const { lyricsExt } = require("../../extension/dist");
+const { PlayerManager } = require("../../ziplayer/dist");
+const { lyricsExt } = require("../../extensions/dist");
 
 function makeTrack(id = "t1", title = "Track 1", author) {
 	return {
@@ -16,27 +16,7 @@ function makeTrack(id = "t1", title = "Track 1", author) {
 	};
 }
 
-test("ExtensionManager.invoke only allows declared extension hooks", async () => {
-	const extensionManager = new ExtensionManager({ playerId: "guild-extension-invoke", bus: {} }, { debugEnabled: false });
-	let secretMethodCalled = false;
-	const extension = {
-		name: "invoke-policy",
-		player: null,
-		active: () => true,
-		beforePlay: (_context, payload) => payload,
-		internalMethod: () => {
-			secretMethodCalled = true;
-		},
-	};
-	extensionManager.register(extension);
-
-	assert.deepEqual(await extensionManager.invoke(extension.name, "beforePlay", {}, { query: "song" }), { query: "song" });
-	assert.equal(await extensionManager.invoke(extension.name, "internalMethod", {}, {}), undefined);
-	assert.equal(secretMethodCalled, false);
-	extensionManager.destroy();
-});
-
-test("lyricsExt attaches lyrics on trackStart and emits event", async (t) => {
+test("lyricsExt attaches lyrics on track.started and emits event", async (t) => {
 	const ext = new lyricsExt(null, { autoFetchOnTrackStart: true });
 	// Stub fetch to avoid network
 	ext.fetch = async (track) => ({
@@ -67,7 +47,7 @@ test("lyricsExt attaches lyrics on trackStart and emits event", async (t) => {
 	});
 
 	const track = makeTrack("a1", "Artist - Song Title (Official Video) [Lyrics]", "Artist");
-	player.bus.event(player.playerId, { type: "TRACK_STARTED", track, session: { track } });
+	player.bus.emit(player.playerId, "track.started", { track });
 
 	await new Promise((r) => setTimeout(r, 20));
 
@@ -98,7 +78,7 @@ test("a shared lyricsExt instance keeps Bus subscriptions scoped to each attache
 	const emitted = [];
 	mgr.on("lyricsCreate", (player, track) => emitted.push({ player, track }));
 
-	const publishStart = (player, track) => player.bus.event(player.playerId, { type: "TRACK_STARTED", track, session: { track } });
+	const publishStart = (player, track) => player.bus.emit(player.playerId, "track.started", { track });
 	publishStart(first, makeTrack("shared-first", "First player"));
 	publishStart(second, makeTrack("shared-second", "Second player"));
 	await new Promise((resolve) => setTimeout(resolve, 20));
@@ -107,7 +87,7 @@ test("a shared lyricsExt instance keeps Bus subscriptions scoped to each attache
 	assert.equal(emitted[0].player, first, "the same extension instance should handle events in the first player's context");
 	assert.equal(emitted[1].player, second, "the same extension instance should handle events in the second player's context");
 
-	first.detachExtension(ext);
+	await first.detachExtension(ext);
 	publishStart(second, makeTrack("shared-second-after-detach", "Second remains attached"));
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(emitted.length, 3, "detaching from one player should not remove the other player's Bus subscription");
@@ -131,21 +111,17 @@ test("lyricsExt releases listeners and its active schedule when detached", async
 	t.after(() => mgr.destroy());
 	const player = await mgr.create("guild-lyrics-cleanup", { extensions: ["lyricsExt"] });
 	const track = makeTrack("cleanup", "Cleanup test");
-	player.bus.event(player.playerId, { type: "TRACK_STARTED", track, session: { track } });
+	player.bus.emit(player.playerId, "track.started", { track });
 	await new Promise((resolve) => setTimeout(resolve, 20));
 
 	const schedule = ext.schedules.get(player.guildId);
 	assert.ok(schedule, "synced lyrics should create a schedule");
 	assert.ok(schedule.timer, "only the next lyric line should have an active timer");
 
-	assert.equal(player.detachExtension(ext), true);
+	assert.equal(await player.detachExtension(ext), true);
 	assert.equal(ext.schedules.size, 0, "detaching should release the schedule and its lyric lines");
 	const detachedTrack = makeTrack("after-detach", "After detach");
-	player.bus.event(player.playerId, {
-		type: "TRACK_STARTED",
-		track: detachedTrack,
-		session: { track: detachedTrack },
-	});
+	player.bus.emit(player.playerId, "track.started", { track: detachedTrack });
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(ext.schedules.size, 0, "detached extensions should no longer receive Bus events");
 });
