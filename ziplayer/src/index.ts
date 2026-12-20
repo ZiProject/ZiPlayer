@@ -110,6 +110,15 @@ export {
 } from "./audio/OpusSourceAdapter";
 export type { CreateOpusAudioResourceOptions } from "./audio/OpusSourceAdapter";
 export { StreamManager } from "./structures/StreamManager";
+export { PcmCrossfadeMixer } from "./audio/PcmCrossfadeMixer";
+export type {
+	CrossfadeCurve,
+	CrossfadeOptions,
+	PcmMixerOptions,
+	PlaySlotOptions,
+	SlotEndReason,
+	SlotEvent,
+} from "./audio/PcmCrossfadeMixer";
 export { resolveFfmpegExecutable } from "./audio/ffmpegLimits";
 export {
 	isBlockedIpAddress,

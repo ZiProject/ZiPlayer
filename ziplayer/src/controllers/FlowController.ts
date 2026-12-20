@@ -25,11 +25,18 @@ export class FlowController {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const slot = this.audio.get(playerId);
-			if (!slot) return false;
+			if (!slot) {
+				this.b.debug(`session.validate -> false (player=${playerId}, no audio slot)`);
+				return false;
+			}
 			if (typeof ctx.input?.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) {
+				this.b.debug(
+					`session.validate -> false, stopping flow (player=${playerId}, stale session=${ctx.input.sessionId} != current=${slot.sessionId})`,
+				);
 				ctx.stop();
 				return false;
 			}
+			this.b.debug(`session.validate -> true (player=${playerId}, session=${slot.sessionId})`);
 			return true;
 		});
 

@@ -63,7 +63,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		this.bus = new Bus({
 			defaultTimeoutMs: this.options.extractorTimeout ?? 50_000,
 			log: (level, message, meta) => {
-				if (!this.debugEnabled) return;
+				if (!this.shouldLog(level)) return;
 				this.emit("debug", `[${level}] ${message}`, meta);
 			},
 		});
@@ -78,6 +78,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		}
 
 		this.controllers = createControllers(this.bus);
+		this.controllers.audio.playerResolver = (id) => this.players.get(id)?.handle();
 		if (this.options.trackMiddleware) {
 			this.controllers.resolve.setManagerMiddlewares(normalizeTrackMiddleware(this.options.trackMiddleware));
 		}
@@ -97,13 +98,16 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		});
 
 		this.untrace = this.bus.onTrace((rec) => {
-			if (!this.debugEnabled) return;
+			if (!this.shouldLog("debug")) return;
 			const who = rec.playerId ? ` player=${rec.playerId}` : "";
+			const parent = rec.parent !== undefined ? ` parent=${rec.parent}` : "";
+			const stage = rec.stage ? ` stage=${rec.stage}` : "";
 			const handler = rec.handlerId ? ` handler=${rec.handlerId}` : "";
 			const err = rec.error ? ` error=${rec.error}` : "";
+			const ms = Math.round(rec.durationMs * 100) / 100;
 			this.emit(
 				"debug",
-				`[bus:${rec.kind}] ${rec.name} status=${rec.status} ${rec.durationMs}ms${who}${handler} source=${rec.source}${err}`,
+				`[bus:${rec.kind}] ${rec.name} seq=${rec.seq}${parent} status=${rec.status} ${ms}ms${who}${stage}${handler} source=${rec.source}${err}`,
 			);
 		});
 
@@ -125,7 +129,17 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 	}
 
 	public get debugEnabled(): boolean {
-		return Boolean(this.options.debugLevel) && String(this.options.debugLevel) !== "none" && String(this.options.debugLevel) !== "off";
+		return (
+			Boolean(this.options.debugLevel) && String(this.options.debugLevel) !== "none" && String(this.options.debugLevel) !== "off"
+		);
+	}
+
+	private shouldLog(level: "debug" | "warn" | "error"): boolean {
+		if (!this.debugEnabled) return false;
+		const configured = String(this.options.debugLevel);
+		if (configured === "error") return level === "error";
+		if (configured === "warn") return level === "error" || level === "warn";
+		return true;
 	}
 
 	private registerExtension(ext: any): void {
@@ -133,7 +147,9 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		const name = ext.name ?? `ext-${this.extensions.size + 1}`;
 		this.extensions.set(name, ext);
 		if (typeof ext.active === "function") {
-			void ext.active(this.bus, this);
+			Promise.resolve(ext.active(this.bus, this)).catch((err) => {
+				this.emit("debug", `[extension:${name}] active() failed: ${err instanceof Error ? err.message : String(err)}`);
+			});
 		}
 	}
 
@@ -182,7 +198,11 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 
 	public async search(query: string, optionsOrRequestedBy?: SearchOptions | TrackRequester): Promise<SearchResult> {
 		const options: SearchOptions =
-			optionsOrRequestedBy && typeof optionsOrRequestedBy === "object" && ("plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy || "requestedBy" in optionsOrRequestedBy) ?
+			(
+				optionsOrRequestedBy &&
+				typeof optionsOrRequestedBy === "object" &&
+				("plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy || "requestedBy" in optionsOrRequestedBy)
+			) ?
 				(optionsOrRequestedBy as SearchOptions)
 			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester }
 			: {};

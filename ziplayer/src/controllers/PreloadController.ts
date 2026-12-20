@@ -52,17 +52,30 @@ export class PreloadController {
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return;
-				if (ctx.input?.player?.options?.preload?.enabled === false) return;
+				if (ctx.input?.player?.options?.preload?.enabled === false) {
+					this.b.debug(`preload.run skipped (player=${playerId}, preload disabled)`);
+					return;
+				}
 				const qEntry = this.queue.get(playerId);
 				const target = qEntry?.tracks[0] ?? qEntry?.willNext ?? null;
-				if (!target) return;
+				if (!target) {
+					this.b.debug(`preload.run skipped (player=${playerId}, no next track)`);
+					return;
+				}
 				const existing = this.cache.get(playerId);
-				if (existing && (existing.track.url === target.url || existing.track.id === target.id)) return;
+				if (existing && (existing.track.url === target.url || existing.track.id === target.id)) {
+					this.b.debug(`preload.run skipped (player=${playerId}, already cached "${target.title}")`);
+					return;
+				}
 				this.detach(playerId);
+				this.b.debug(`preload.run fetching "${target.title}" (player=${playerId})`);
 				const res = await ctx.try<StreamInfo>("stream.get", { playerId, track: target }, { mode: "first" });
 				if (res.ok && res.value) {
 					this.cache.set(playerId, { track: target, stream: res.value });
+					this.b.debug(`preload.run ready "${target.title}" (player=${playerId})`);
 					this.b.emit(playerId, "preload.ready", { track: target });
+				} else {
+					this.b.debug(`preload.run miss "${target.title}" (player=${playerId}, ok=${res.ok})`);
 				}
 			},
 			{ optional: true },
@@ -72,7 +85,11 @@ export class PreloadController {
 			"preload.cancel",
 			(ctx: ExecContext<{ playerId?: string }>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
-				if (playerId) this.detach(playerId);
+				if (playerId) {
+					const had = this.cache.has(playerId);
+					this.detach(playerId);
+					if (had) this.b.debug(`preload.cancel cleared cache (player=${playerId})`);
+				}
 			},
 			{ optional: true },
 		);

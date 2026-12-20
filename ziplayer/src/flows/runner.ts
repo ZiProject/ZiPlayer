@@ -17,8 +17,16 @@ export const flowStates = new WeakSet<object>();
 export async function runFlow(bus: Bus, def: FlowDef, input: unknown, bctx: ExecContext): Promise<FlowState> {
 	const state: FlowState = input && typeof input === "object" ? { ...(input as FlowState) } : {};
 	flowStates.add(state);
-	await runNodes(def.nodes, { bus, flow: def.name, state, bctx, signal: bctx.signal });
-	return state;
+	const playerTag = bctx.playerId ? ` player=${bctx.playerId}` : "";
+	bus.logLine("debug", `[flow] START ${def.name}${playerTag} steps=${def.nodes.length}`);
+	try {
+		await runNodes(def.nodes, { bus, flow: def.name, state, bctx, signal: bctx.signal });
+		bus.logLine("debug", `[flow] END ${def.name}${playerTag} status=ok`);
+		return state;
+	} catch (error) {
+		bus.logLine("debug", `[flow] END ${def.name}${playerTag} status=error: ${message(error)}`);
+		throw error;
+	}
 }
 
 async function runNodes(nodes: readonly Node[], run: Run): Promise<void> {
@@ -43,13 +51,19 @@ function runNode(node: Node, run: Run): Promise<void> {
 	}
 }
 
-function resolveTimeout(timeoutMs: number | ((s: FlowState) => number | undefined) | undefined, state: FlowState): number | undefined {
+function resolveTimeout(
+	timeoutMs: number | ((s: FlowState) => number | undefined) | undefined,
+	state: FlowState,
+): number | undefined {
 	return typeof timeoutMs === "function" ? timeoutMs(state) : timeoutMs;
 }
 
 async function runExec(node: ExecNode, run: Run): Promise<void> {
 	const { opts } = node;
-	if (opts.when && !opts.when(run.state)) return;
+	if (opts.when && !opts.when(run.state)) {
+		run.bus.logLine("debug", `[flow] SKIP ${run.flow} step=${node.id} exec=${node.name} (when=false)`);
+		return;
+	}
 	const input = opts.in ? opts.in(run.state) : run.state;
 	const timeoutMs = resolveTimeout(opts.timeoutMs, run.state);
 	const attempts = 1 + Math.max(0, opts.retry?.times ?? 0);
@@ -57,10 +71,14 @@ async function runExec(node: ExecNode, run: Run): Promise<void> {
 		try {
 			const values = await run.bctx.exec(node.name, input, { signal: run.signal, mode: opts.mode, timeoutMs });
 			if (opts.require && values.length === 0) {
-				throw new BusExecError("NO_HANDLER", `flow ${run.flow}: step "${node.id}" requires a handler for "${node.name}" but none is registered`, {
-					execName: node.name,
-					playerId: run.bctx.playerId,
-				});
+				throw new BusExecError(
+					"NO_HANDLER",
+					`flow ${run.flow}: step "${node.id}" requires a handler for "${node.name}" but none is registered`,
+					{
+						execName: node.name,
+						playerId: run.bctx.playerId,
+					},
+				);
 			}
 			if (opts.out) run.state[opts.out] = opts.outAll ? values : lastDefined(values);
 			return;
@@ -82,11 +100,18 @@ async function runExec(node: ExecNode, run: Run): Promise<void> {
 
 async function runCode(node: CodeNode, run: Run): Promise<void> {
 	const { opts } = node;
-	if (opts.when && !opts.when(run.state)) return;
+	if (opts.when && !opts.when(run.state)) {
+		run.bus.logLine("debug", `[flow] SKIP ${run.flow} step=${node.id} (code, when=false)`);
+		return;
+	}
+	run.bus.logLine("debug", `[flow] CODE ${run.flow} step=${node.id}`);
 	const calls = opts.calls ? new Set(opts.calls) : undefined;
 	const check = (name: string) => {
 		if (calls && !calls.has(name)) {
-			run.bus.logLine("warn", `[flow] ${run.flow} step=${node.id} called "${name}" which is not declared in calls: ${[...calls].join(", ") || "(none)"}`);
+			run.bus.logLine(
+				"warn",
+				`[flow] ${run.flow} step=${node.id} called "${name}" which is not declared in calls: ${[...calls].join(", ") || "(none)"}`,
+			);
 		}
 	};
 	const ctx: FlowContext = {
@@ -115,17 +140,33 @@ async function runCode(node: CodeNode, run: Run): Promise<void> {
 }
 
 async function runEmit(node: EmitNode, run: Run): Promise<void> {
-	if (node.when && !node.when(run.state)) return;
+	if (node.when && !node.when(run.state)) {
+		run.bus.logLine("debug", `[flow] SKIP ${run.flow} emit=${node.event} (when=false)`);
+		return;
+	}
 	run.bus.emit(run.bctx.playerId ?? "", node.event, node.payload ? node.payload(run.state) : undefined, `flow:${run.flow}`);
 }
 
 async function runIf(node: IfNode, run: Run): Promise<void> {
-	await runNodes(node.pred(run.state) ? node.then : node.else, run);
+	const matched = node.pred(run.state);
+	const branch =
+		matched ? "then"
+		: node.else.length > 0 ? "else"
+		: "none";
+	run.bus.logLine("debug", `[flow] IF ${run.flow} step=${node.id} branch=${branch}`);
+	await runNodes(matched ? node.then : node.else, run);
 }
 
 async function runPar(node: ParNode, run: Run): Promise<void> {
 	const { opts } = node;
-	if (opts.when && !opts.when(run.state)) return;
+	if (opts.when && !opts.when(run.state)) {
+		run.bus.logLine("debug", `[flow] SKIP ${run.flow} group=${node.id} (par, when=false)`);
+		return;
+	}
+	run.bus.logLine(
+		"debug",
+		`[flow] PAR ${run.flow} group=${node.id} branches=[${node.branches.map((b) => b.id).join(",")}] join=${opts.join ?? "all"}`,
+	);
 	const required = new Set(opts.required ?? []);
 	const group = new AbortController();
 	const onParentAbort = () => group.abort(run.signal.reason);
@@ -160,11 +201,16 @@ async function runPar(node: ParNode, run: Run): Promise<void> {
 
 	const branchRun: Run = { ...run, signal: group.signal };
 	const branches = node.branches.map(async (branch): Promise<boolean> => {
+		run.bus.logLine("debug", `[flow] PAR:BRANCH ${run.flow} group=${node.id} branch=${branch.id} start`);
 		try {
 			await runNodes(branch.nodes, branchRun);
+			run.bus.logLine("debug", `[flow] PAR:BRANCH ${run.flow} group=${node.id} branch=${branch.id} done`);
 			return true;
 		} catch (error) {
-			if (group.signal.aborted) return false;
+			if (group.signal.aborted) {
+				run.bus.logLine("debug", `[flow] PAR:BRANCH ${run.flow} group=${node.id} branch=${branch.id} aborted`);
+				return false;
+			}
 			if (required.has(branch.id)) {
 				fail(error);
 				return false;
@@ -183,7 +229,11 @@ async function runPar(node: ParNode, run: Run): Promise<void> {
 					p.then((ok) => {
 						if (ok) resolve();
 						else if (--left === 0) {
-							reject(new BusExecError("HANDLER_ERROR", `flow ${run.flow}: every branch of group "${node.id}" failed`, { execName: `${run.flow}:${node.id}` }));
+							reject(
+								new BusExecError("HANDLER_ERROR", `flow ${run.flow}: every branch of group "${node.id}" failed`, {
+									execName: `${run.flow}:${node.id}`,
+								}),
+							);
 						}
 					});
 				}
@@ -202,7 +252,8 @@ async function runPar(node: ParNode, run: Run): Promise<void> {
 	} finally {
 		if (timer) clearTimeout(timer);
 		run.signal.removeEventListener("abort", onParentAbort);
-		if (!group.signal.aborted) group.abort(new BusExecError("ABORTED", `group "${node.id}" finished`, { execName: `${run.flow}:${node.id}` }));
+		if (!group.signal.aborted)
+			group.abort(new BusExecError("ABORTED", `group "${node.id}" finished`, { execName: `${run.flow}:${node.id}` }));
 	}
 }
 
@@ -230,7 +281,10 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string, run: Run): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(
-			() => reject(new BusExecError("TIMEOUT", `${what} timed out after ${ms}ms`, { execName: run.flow, playerId: run.bctx.playerId })),
+			() =>
+				reject(
+					new BusExecError("TIMEOUT", `${what} timed out after ${ms}ms`, { execName: run.flow, playerId: run.bctx.playerId }),
+				),
 			ms,
 		);
 		promise.then(

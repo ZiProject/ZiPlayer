@@ -435,7 +435,9 @@ for (const eventName of managerEvents) {
 	manager.on(eventName, (...args) => {
 		const first = args[0];
 		const player = first && typeof first === "object" && "userdata" in first ? first : null;
+		//chỉ lấy args thứ 1 vì args 0 là player, args 1 là dữ liệu liên quan đến event
 		const payload = args
+			.slice(1)
 			.map((value) => {
 				if (value instanceof Error) return value.message;
 				if (typeof value === "object") {
@@ -470,59 +472,6 @@ process.on("unhandledRejection", (err) => {
 
 client.once("clientReady", async () => {
 	console.log(`Logged in as ${client.user.tag}`);
-
-	// try {
-	// 	const channel = await client.channels.fetch(VOICE_CHANNEL_ID);
-	// 	if (!channel || !channel.isVoiceBased()) {
-	// 		throw new Error(`Channel ${VOICE_CHANNEL_ID} not found or is not a voice channel`);
-	// 	}
-
-	// 	const player = await manager.create(channel.guildId, {
-	// 		leaveOnEnd: false,
-	// 		leaveOnEmpty: false,
-	// 	});
-
-	// 	await player.connect(channel);
-	// 	console.log(`Connected to voice channel ${channel.name} (${channel.id})`);
-
-	// 	const startTime = Date.now();
-	// 	const ok = await player.play(TEST_URL, client.user.id);
-	// 	console.log("player.play returned:", Boolean(ok));
-	// 	if (!ok) throw new Error("player.play returned false");
-
-	// 	const interval = setInterval(() => {
-	// 		const elapsedSec = Math.floor((Date.now() - startTime) / 1000);
-	// 		const rssMb = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
-	// 		const connStatus = player.connection?.state?.status ?? "unknown";
-	// 		const current = player.queue?.currentTrack?.title ?? player.queue?.current?.title ?? "none";
-	// 		console.log(
-	// 			`[${new Date().toISOString()}] [heartbeat +${elapsedSec}s] conn=${connStatus} | rss=${rssMb}MB | current=${current} | terminated=${terminatedReason}`,
-	// 		);
-	// 		// if (terminatedReason) {
-	// 		// 	clearInterval(interval);
-	// 		// 	player.destroy();
-	// 		// 	client.destroy();
-	// 		// 	process.exit(1);
-	// 		// }
-	// 	}, 15_000);
-
-	// 	// const stopMonitoring = () => {
-	// 	// 	clearInterval(interval);
-	// 	// 	const elapsedSec = Math.floor((Date.now() - startTime) / 1000);
-	// 	// 	console.log(
-	// 	// 		`\n[${new Date().toISOString()}] Monitoring finished after ${elapsedSec}s. terminatedReason=${terminatedReason}`,
-	// 	// 	);
-	// 	// 	player.destroy();
-	// 	// 	client.destroy();
-	// 	// 	process.exit(terminatedReason ? 1 : 0);
-	// 	// };
-
-	// 	// manager.on("trackEnd", stopMonitoring);
-	// } catch (err) {
-	// 	console.error("Test failed:", err);
-	// 	client.destroy();
-	// 	process.exit(1);
-	// }
 });
 
 client.login(process.env.DISCORD_TOKEN);

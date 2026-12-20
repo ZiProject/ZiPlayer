@@ -69,11 +69,8 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 	}
 
 	/**
-	 * Priority-aware debug logger for extensions. Routes through the owning
-	 * player's central {@link PlayerEventDebug} tracer (so it obeys the same
-	 * `debugLevel` PRIORITY threshold as everything else), tagged with the
-	 * extension's name, and - only once the level clears the threshold -
-	 * forwards a `debug` event on the player for backward-compatible listeners.
+	 * Priority-aware debug logger for extensions. Tagged with the extension's name
+	 * and forwarded as a `debug` event on the player.
 	 */
 	protected debugLog(level: PlayerDebugLevel, message?: any, ...args: any[]): void {
 		this.forwardToPlayer("debug", `[${this.name}] ${message ?? ""}`.trimEnd(), ...args);

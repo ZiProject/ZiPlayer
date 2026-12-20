@@ -139,37 +139,110 @@ export class YouTubePlugin extends BasePlugin {
 
 		throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
 	}
-	// LockupView feed items (YouTube Mix/"RD" watch_next_feed) only carry lightweight, UI-shaped
-	// data — duration in particular is buried in a thumbnail overlay badge and unreliable to scrape.
-	// This re-fetches full VideoInfo per id via getInfo() and builds the Track from its accurate
-	// `basic_info` (same shape used for the anchor track), matching what getRelatedTracks already does.
-	// Falls back to building from the lightweight feed item if the extra fetch fails for that id.
-	private async resolveFeedTrackViaFullInfo(
-		feedItem: any,
+	private isMusicBasicInfo(basicInfo: any): boolean {
+		const category = typeof basicInfo?.category === "string" ? basicInfo.category.trim().toLowerCase() : "";
+		return category === "music";
+	}
+
+	private async resolveFeedTracksWithMusicPriority(
+		feed: any[],
 		requestedBy: string,
-		options?: { listId?: string; fallbackToLightweight?: boolean },
-	): Promise<Track | null> {
-		const fallbackToLightweight = options?.fallbackToLightweight ?? true;
-		const id = [
-			feedItem?.id,
-			feedItem?.video_id,
-			feedItem?.videoId,
-			feedItem?.content_id,
-			feedItem?.identifier,
-			feedItem?.basic_info?.id,
-			feedItem?.basic_info?.video_id,
-			feedItem?.basic_info?.videoId,
-			feedItem?.basic_info?.content_id,
-		].find((v) => v !== undefined && v !== null && v !== "");
-		if (id) {
-			try {
-				const info: any = await this.client.getInfo(id, { client: this.options.searchClientType || "WEB" });
-				if (info?.basic_info) return this.buildTrack(info.basic_info, requestedBy, { playlist: options?.listId });
-			} catch (error) {
-				this.debug(`Falling back for ${id}:`, error);
-			}
+		options?: { listId?: string; fallbackToLightweight?: boolean; excludedIds?: Set<string> },
+	): Promise<Track[]> {
+		const resolved = await Promise.all(
+			feed.map(async (item: any) => {
+				const id = [
+					item?.id,
+					item?.video_id,
+					item?.videoId,
+					item?.content_id,
+					item?.identifier,
+					item?.basic_info?.id,
+					item?.basic_info?.video_id,
+					item?.basic_info?.videoId,
+					item?.basic_info?.content_id,
+				].find((v) => v !== undefined && v !== null && v !== "");
+				if (id && options?.excludedIds?.has(String(id))) return null;
+
+				if (id) {
+					try {
+						const info: any = await this.client.getInfo(id, { client: this.options.searchClientType || "WEB" });
+						if (info?.basic_info) {
+							return {
+								track: this.buildTrack(info.basic_info, requestedBy, { playlist: options?.listId }),
+								isMusic: this.isMusicBasicInfo(info.basic_info),
+							};
+						}
+					} catch (error) {
+						this.debug(`Falling back for ${id}:`, error);
+					}
+				}
+
+				if (options?.fallbackToLightweight ?? true) {
+					return {
+						track: this.buildTrack(item, requestedBy, { playlist: options?.listId }),
+						isMusic: false,
+					};
+				}
+				return null;
+			}),
+		);
+
+		const musicTracks: Track[] = [];
+		const otherTracks: Track[] = [];
+		for (const entry of resolved) {
+			if (!entry) continue;
+			if (entry.isMusic) musicTracks.push(entry.track);
+			else otherTracks.push(entry.track);
 		}
-		return fallbackToLightweight ? this.buildTrack(feedItem, requestedBy, { playlist: options?.listId }) : null;
+		return [...musicTracks, ...otherTracks];
+	}
+
+	private async getMusicUpNextTracks(
+		videoId: string,
+		requestedBy: string,
+		options?: {
+			listId?: string;
+			includeAnchor?: boolean;
+			excludedIds?: Set<string>;
+			excludedUrls?: Set<string>;
+			offset?: number;
+			limit?: number;
+		},
+	): Promise<Track[]> {
+		if (typeof (this.client as any)?.music?.getUpNext !== "function") {
+			return [];
+		}
+
+		try {
+			const upNext: any = await (this.client as any).music.getUpNext(videoId, true);
+			const contents: any[] = Array.isArray(upNext?.contents) ? upNext.contents : [];
+			const seenIds = new Set<string>();
+			const tracks: Track[] = [];
+
+			for (const item of contents) {
+				const rawId = item?.video_id ?? item?.id ?? item?.endpoint?.payload?.videoId;
+				const id = rawId ? String(rawId) : "";
+				if (!id || seenIds.has(id)) continue;
+				if (!options?.includeAnchor && id === videoId) continue;
+				if (options?.excludedIds?.has(id)) continue;
+
+				const track = this.buildTrack(item, requestedBy, { playlist: options?.listId });
+				if (options?.excludedUrls?.has(track.url)) continue;
+
+				seenIds.add(id);
+				tracks.push(track);
+			}
+
+			const offset = options?.offset ?? 0;
+			if (typeof options?.limit === "number") {
+				return tracks.slice(offset, offset + options.limit);
+			}
+			return offset > 0 ? tracks.slice(offset) : tracks;
+		} catch (error) {
+			this.debug(`YTMUSIC getUpNext failed for ${videoId}:`, error);
+			return [];
+		}
 	}
 
 	// Parses "mm:ss" / "h:mm:ss" duration strings (e.g. YouTube's PlaylistVideo.duration.text) into seconds.
@@ -246,7 +319,19 @@ export class YouTubePlugin extends BasePlugin {
 			raw?.thumbnails?.[raw?.thumbnails?.length - 1]?.url,
 		);
 
-		const author = pickFirst(raw?.author?.name, raw?.author, raw?.channel?.name, raw?.owner?.name, raw?.basic_info?.author);
+		const author = pickFirst(
+			raw?.author?.name,
+			raw?.author,
+			raw?.channel?.name,
+			raw?.owner?.name,
+			raw?.basic_info?.author,
+			Array.isArray(raw?.artists) ?
+				raw.artists
+					.map((a: any) => a?.name)
+					.filter(Boolean)
+					.join(", ")
+			:	undefined,
+		);
 
 		const views = pickFirst(
 			raw?.view_count,
@@ -371,18 +456,39 @@ export class YouTubePlugin extends BasePlugin {
 					const anchorVideoId = this.extractVideoId(query);
 					if (anchorVideoId) {
 						try {
+							const musicMixTracks = await this.getMusicUpNextTracks(anchorVideoId, requestedBy, {
+								listId,
+								includeAnchor: true,
+							});
+							if (musicMixTracks.length > 0) {
+								const anchorIndex = musicMixTracks.findIndex((t) => t.id === anchorVideoId);
+								if (anchorIndex > 0) {
+									const [anchorTrack] = musicMixTracks.splice(anchorIndex, 1);
+									musicMixTracks.unshift(anchorTrack);
+								} else if (anchorIndex === -1) {
+									const anchorInfo: any = await this.client
+										.getBasicInfo(anchorVideoId, { client: this.options.searchClientType || "WEB" })
+										.catch(() => null);
+									if (anchorInfo?.basic_info) {
+										musicMixTracks.unshift(this.buildTrack(anchorInfo.basic_info, requestedBy));
+									}
+								}
+								return {
+									tracks: musicMixTracks,
+									playlist: { name: "YouTube Mix", url: query, thumbnail: musicMixTracks[0]?.thumbnail },
+								};
+							}
+
 							this.debug("Getting info for anchor video ID:", anchorVideoId);
 							const info: any = await this.client.getInfo(anchorVideoId, { client: this.options.searchClientType || "WEB" });
 							this.debug("Info:", info);
 							const feed: any[] = info?.watch_next_feed || [];
 							this.debug("Feed:", feed);
-							const tracks: Track[] = (
-								await Promise.all(
-									feed
-										.filter((tr: any) => tr?.content_type === "VIDEO")
-										.map((v: any) => this.resolveFeedTrackViaFullInfo(v, requestedBy, { listId })),
-								)
-							).filter((t: Track | null): t is Track => t !== null);
+							const tracks: Track[] = await this.resolveFeedTracksWithMusicPriority(
+								feed.filter((tr: any) => tr?.content_type === "VIDEO"),
+								requestedBy,
+								{ listId, excludedIds: new Set([anchorVideoId]) },
+							);
 							this.debug("Tracks:", tracks);
 							const { basic_info } = info;
 
@@ -488,20 +594,26 @@ export class YouTubePlugin extends BasePlugin {
 		if (!listId) return [];
 
 		try {
-			// Attempt to handle dynamic Mix playlists via watch_next feed
+			// Attempt to handle dynamic Mix playlists via YTMUSIC upNext, falling back to watch_next feed
 			if (this.isMixListId(listId)) {
 				const anchorVideoId = this.extractVideoId(url);
 				if (anchorVideoId) {
 					try {
+						const musicMixTracks = await this.getMusicUpNextTracks(anchorVideoId, requestedBy, {
+							listId,
+							includeAnchor: true,
+						});
+						if (musicMixTracks.length > 0) {
+							return musicMixTracks;
+						}
+
 						const info: any = await this.client.getInfo(anchorVideoId, { client: this.options.searchClientType || "WEB" });
 						const feed: any[] = info?.watch_next_feed || [];
-						return (
-							await Promise.all(
-								feed
-									.filter((tr: any) => tr?.content_type === "VIDEO")
-									.map((v: any) => this.resolveFeedTrackViaFullInfo(v, requestedBy, { listId })),
-							)
-						).filter((t: Track | null): t is Track => t !== null);
+						return await this.resolveFeedTracksWithMusicPriority(
+							feed.filter((tr: any) => tr?.content_type === "VIDEO"),
+							requestedBy,
+							{ listId },
+						);
 					} catch {}
 				}
 			}
@@ -1183,23 +1295,40 @@ export class YouTubePlugin extends BasePlugin {
 			// we cannot fetch related videos reliably.
 			return [];
 		}
-		this.debug("Getting info for video ID:", videoId);
-		const info: any = await this.client.getInfo(videoId, { client: this.options.searchClientType || "WEB" });
-		const related: any[] = info?.watch_next_feed || [];
-		this.debug("Found related videos:", related.length);
 		const offset = opts?.offset ?? 0;
 		const limit = opts?.limit ?? this.options.searchLimit ?? 10;
 
 		const historyUrls = new Set((opts.history ?? []).map((t) => t.url));
-		const relatedfilter = related.filter((tr: any) => tr?.content_type === "VIDEO" && !historyUrls.has(tr?.url));
+		const excludedIds = new Set<string>([videoId]);
+		for (const h of opts.history ?? []) {
+			if (h?.id) excludedIds.add(String(h.id));
+			const hId = h?.url ? this.extractVideoId(h.url) : null;
+			if (hId) excludedIds.add(hId);
+		}
 
-		return (
-			await Promise.all(
-				relatedfilter
-					.slice(offset, offset + limit)
-					.map((v: any) => this.resolveFeedTrackViaFullInfo(v, "auto", { fallbackToLightweight: false })),
-			)
-		).filter((t: Track | null): t is Track => t !== null);
+		const musicRelated = await this.getMusicUpNextTracks(videoId, "auto", {
+			includeAnchor: false,
+			excludedIds,
+			excludedUrls: historyUrls,
+			offset,
+			limit,
+		});
+		if (musicRelated.length > 0) {
+			return musicRelated;
+		}
+
+		this.debug("Getting info for video ID:", videoId);
+		const info: any = await this.client.getInfo(videoId, { client: this.options.searchClientType || "WEB" });
+		const related: any[] = info?.watch_next_feed || [];
+		this.debug("Found related videos:", related.length);
+
+		const relatedfilter = related.filter((tr: any) => tr?.content_type === "VIDEO" && !historyUrls.has(tr?.url));
+		const prioritized = await this.resolveFeedTracksWithMusicPriority(relatedfilter, "auto", {
+			fallbackToLightweight: false,
+			excludedIds,
+		});
+
+		return prioritized.slice(offset, offset + limit);
 	}
 
 	/**

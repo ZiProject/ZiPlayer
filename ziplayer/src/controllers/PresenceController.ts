@@ -115,10 +115,13 @@ export class PresenceController {
 							void this.b.try("play.pause", { playerId });
 						}
 						if (slot.leaveOnEmpty && !slot.emptyTimer) {
-							slot.emptyTimer = setTimeout(() => {
-								slot.emptyTimer = null;
-								void this.b.try("conn.destroy", { playerId, kind: "discord" });
-							}, Math.max(0, slot.leaveTimeout));
+							slot.emptyTimer = setTimeout(
+								() => {
+									slot.emptyTimer = null;
+									void this.b.try("conn.destroy", { playerId, kind: "discord" });
+								},
+								Math.max(0, slot.leaveTimeout),
+							);
 							slot.emptyTimer.unref?.();
 						}
 					} else {
@@ -149,12 +152,17 @@ export class PresenceController {
 				clearTimeout(slot.endTimer);
 				slot.endTimer = null;
 			}
-			if (!slot.leaveOnEnd) return;
+			if (!slot.leaveOnEnd) {
+				this.b.debug(`idle.begin skipped (player=${playerId}, leaveOnEnd=false)`);
+				return;
+			}
 			const delay = Math.max(0, slot.leaveTimeout);
 			if (delay === 0) {
+				this.b.debug(`idle.begin destroying immediately (player=${playerId}, leaveTimeout=0)`);
 				void this.b.try("conn.destroy", { playerId, kind: "discord" });
 				return;
 			}
+			this.b.debug(`idle.begin armed leave timer (player=${playerId}, delayMs=${delay})`);
 			slot.endTimer = setTimeout(() => {
 				slot.endTimer = null;
 				void this.b.try("conn.destroy", { playerId, kind: "discord" });
@@ -166,7 +174,11 @@ export class PresenceController {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
-			if (slot) this.clearTimers(slot);
+			if (slot) {
+				const had = Boolean(slot.endTimer || slot.emptyTimer);
+				this.clearTimers(slot);
+				if (had) this.b.debug(`idle.cancel cleared timers (player=${playerId})`);
+			}
 		});
 	}
 }

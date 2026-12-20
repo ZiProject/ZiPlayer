@@ -61,7 +61,10 @@ export class PluginController {
 					const requesterId = typeof requestedBy === "string" ? requestedBy : ((requestedBy as any)?.id ?? "unknown");
 					const cacheKey = `${plugin.name}:${query}`;
 					let res = this.searchCache.get(cacheKey);
-					if (!res) {
+					if (res) {
+						pluginBus.debug(`search.resolve cache hit for "${query}" (${res.tracks.length} tracks)`);
+					} else {
+						pluginBus.debug(`search.resolve calling plugin.search("${query}")`);
 						res = await plugin.search(query, requesterId, ctx.signal);
 						if (res && Array.isArray(res.tracks) && res.tracks.length > 0) {
 							this.searchCache.set(cacheKey, res);
@@ -95,9 +98,13 @@ export class PluginController {
 					if (!track) return undefined;
 					let raw: StreamInfo | undefined;
 					try {
+						pluginBus.debug(`stream.get calling plugin.getStream("${track.title}")`);
 						raw = await plugin.getStream(track, ctx.signal);
 					} catch (err) {
 						if (typeof plugin.getFallback === "function") {
+							pluginBus.debug(
+								`stream.get failed (${err instanceof Error ? err.message : String(err)}), trying getFallback("${track.title}")`,
+							);
 							raw = await plugin.getFallback(track, ctx.signal);
 						} else {
 							throw err;
@@ -157,7 +164,10 @@ export class PluginController {
 					async (ctx: ExecContext<PlayFlowState>) => {
 						const track = ctx.input?.track;
 						if (!track) return [];
+						pluginBus.debug(`related.get calling plugin.getRelatedTracks("${track.title}")`);
 						const related = await plugin.getRelatedTracks!(track, { limit: 10 });
+						const count = Array.isArray(related) ? related.length : 0;
+						pluginBus.debug(`related.get returned ${count} tracks for "${track.title}"`);
 						return Array.isArray(related) ? related : [];
 					},
 					{

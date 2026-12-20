@@ -3,20 +3,27 @@ import type { FlowDef } from "../types";
 
 export const streamRepositionFlow: FlowDef = flow("stream.reposition")
 	.lane({ key: "stream", policy: "replace" })
-	.exec("stream.destroy", { optional: true })
+	// Try to recreate the stream at `position` first: it needs the current StreamInfo, which `stream.destroy` would drop.
 	.exec("stream.recreate", { out: "stream", optional: true })
 	.if(
 		(s) => !s.stream,
 		(b) =>
-			b.exec("stream.get", {
-				mode: "first",
-				require: true,
-				out: "stream",
-				timeoutMs: (s) => s.player?.options?.extractorTimeout,
-			}),
+			b
+				.exec("stream.destroy", { optional: true })
+				.exec("stream.get", {
+					mode: "first",
+					require: true,
+					out: "stream",
+					timeoutMs: (s) => s.player?.options?.extractorTimeout,
+				})
+				.exec("stream.commit"),
 	)
 	.exec("stream.filter", {
-		when: (s) => Boolean(s.player?.hasFilters) || (typeof s.position === "number" && s.position > 0),
+		// a recreated stream is already at `position`: seeking again in ffmpeg would skip twice
+		when: (s) =>
+			Boolean(s.player?.hasFilters) ||
+			Boolean(s.player?.options?.crossfade?.enabled) ||
+			(typeof s.position === "number" && s.position > 0 && !s.recreated),
 		out: "stream",
 	})
 	.exec("resource.create", { require: true, out: "resource" })

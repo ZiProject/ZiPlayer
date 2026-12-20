@@ -79,6 +79,14 @@ export function attachEventBridge(bus: Bus, host: EventBridgeHost): () => void {
 			case "track.stuck":
 				emit("trackStuck", payload?.track ?? null);
 				break;
+			case "track.endedEarly":
+				if (payload?.track) {
+					emit(
+						"debug",
+						`[audio] track ended early: "${payload.track.title}" (${Math.round(payload.playedMs ?? 0)}ms / ${Math.round(payload.durationMs ?? 0)}ms)`,
+					);
+				}
+				break;
 			case "forward.started": {
 				const leader = payload?.leaderId ? host.getPlayer(payload.leaderId) : undefined;
 				emit("forwardModeStart", leader);

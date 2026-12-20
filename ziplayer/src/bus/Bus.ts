@@ -220,9 +220,14 @@ export class Bus {
 	}
 
 	public inspect(name: string): InspectResult {
-		const handlers = (this.handlers.get(name) ?? []).map(
-			({ id, owner, stage, priority, optional, order }): HandlerInfo => ({ id, owner, stage, priority, optional, order }),
-		);
+		const handlers = (this.handlers.get(name) ?? []).map(({ id, owner, stage, priority, optional, order }): HandlerInfo => ({
+			id,
+			owner,
+			stage,
+			priority,
+			optional,
+			order,
+		}));
 		return { name, defaults: { ...(this.defaults.get(name) ?? {}) }, handlers, meta: this.metas.get(name) };
 	}
 
@@ -254,11 +259,16 @@ export class Bus {
 		if (!state) this.lanes.set(key, (state = { active: null, pending: 0, tail: Promise.resolve() }));
 		const laneState = state;
 		if (laneState.active && lane.policy === "reject") {
+			this.log("warn", `[bus:lane] ${name} rejected (lane="${lane.key}" busy)${fmtPlayer(options.playerId)}`);
 			return Promise.reject(
-				new BusExecError("LANE_BUSY", `Lane "${lane.key}" is busy (exec ${name})`, { execName: name, playerId: options.playerId }),
+				new BusExecError("LANE_BUSY", `Lane "${lane.key}" is busy (exec ${name})`, {
+					execName: name,
+					playerId: options.playerId,
+				}),
 			);
 		}
 		if (laneState.active && lane.policy === "replace") {
+			this.log("debug", `[bus:lane] ${name} replacing active run in lane="${lane.key}"${fmtPlayer(options.playerId)}`);
 			laneState.active.abort(
 				new BusExecError("LANE_REPLACED", `Lane "${lane.key}" replaced by a newer exec ${name}`, {
 					execName: name,
@@ -276,6 +286,12 @@ export class Bus {
 		};
 		laneState.pending++;
 		if (lane.policy === "queue") {
+			if (laneState.pending > 1) {
+				this.log(
+					"debug",
+					`[bus:lane] ${name} queued in lane="${lane.key}" pending=${laneState.pending}${fmtPlayer(options.playerId)}`,
+				);
+			}
 			const run = laneState.tail.then(start, start);
 			laneState.tail = run.catch(() => undefined);
 			return run;
@@ -292,6 +308,12 @@ export class Bus {
 		const startedAt = Date.now();
 		const t0 = now();
 		this.activeRuns.add(controller);
+		const parentTag = options.parent !== undefined ? ` parent=${options.parent}` : "";
+		const handlerCount = (this.handlers.get(name) ?? []).length;
+		this.log(
+			"debug",
+			`[bus:exec:start] ${name} seq=${seq}${parentTag} mode=${mode} handlers=${handlerCount}${fmtPlayer(options.playerId)} source=${source}`,
+		);
 
 		// Timers are deliberately NOT unref'd: a run that is still waiting is in-flight work, and its timeout is what
 		// ends it. `dispose()` aborts every run and the `finally` below clears the timer.
@@ -300,7 +322,10 @@ export class Bus {
 			timer = setTimeout(
 				() =>
 					controller.abort(
-						new BusExecError("TIMEOUT", `exec ${name} timed out after ${timeoutMs}ms`, { execName: name, playerId: options.playerId }),
+						new BusExecError("TIMEOUT", `exec ${name} timed out after ${timeoutMs}ms`, {
+							execName: name,
+							playerId: options.playerId,
+						}),
 					),
 				timeoutMs,
 			);
@@ -308,9 +333,13 @@ export class Bus {
 		const external = options.signal;
 		const onExternalAbort = () =>
 			controller.abort(
-				isBusExecError(external?.reason)
-					? external?.reason
-					: new BusExecError("ABORTED", `exec ${name} aborted`, { execName: name, playerId: options.playerId, cause: external?.reason }),
+				isBusExecError(external?.reason) ?
+					external?.reason
+				:	new BusExecError("ABORTED", `exec ${name} aborted`, {
+						execName: name,
+						playerId: options.playerId,
+						cause: external?.reason,
+					}),
 			);
 		if (external) {
 			if (external.aborted) onExternalAbort();
@@ -318,6 +347,7 @@ export class Bus {
 		}
 
 		const state: RunState = { input, stopped: false, results: [], data: {} };
+		let found = false; // mode "first": a handler already produced a value
 		let status: TraceStatus = "ok";
 		let errorText: string | undefined;
 		try {
@@ -336,10 +366,16 @@ export class Bus {
 				} else {
 					for (const handler of stageHandlers) {
 						if (state.stopped) break;
-						const outcome = await raceAbort(this.callHandler(handler, name, state, controller, options, source, seq), controller.signal);
+						// `first`: once a value exists, the remaining fallbacks of `before`/`main` are skipped, but `after` handlers
+						// (post-processing / commit steps) still run.
+						if (mode === "first" && found && stage !== "after") break;
+						const outcome = await raceAbort(
+							this.callHandler(handler, name, state, controller, options, source, seq),
+							controller.signal,
+						);
 						if (!outcome.ran) continue;
 						state.results.push(outcome.value);
-						if (mode === "first" && outcome.value !== undefined) state.stopped = true;
+						if (mode === "first" && stage !== "after" && outcome.value !== undefined) found = true;
 					}
 				}
 			}
@@ -414,6 +450,10 @@ export class Bus {
 				done("skipped");
 				return { ran: false, value: undefined, stopped: false };
 			}
+			this.log(
+				"debug",
+				`[bus:handler:start] ${name} seq=${seq} parent=${execSeq} stage=${handler.stage} handler=${handler.id}${fmtPlayer(options.playerId)} source=${source}`,
+			);
 			let pending: Promise<unknown> = Promise.resolve().then(() => handler.fn(ctx));
 			let handlerTimer: ReturnType<typeof setTimeout> | undefined;
 			if (handler.timeoutMs && handler.timeoutMs > 0) {
@@ -582,11 +622,15 @@ export class Bus {
 	private warnIfSlow(handler: HandlerEntry, name: string, playerId: string | undefined, durationMs: number): void {
 		const limit = this.defaults.get(name)?.slowMs ?? this.slowMs;
 		if (limit > 0 && durationMs > limit) {
-			this.log("warn", `[bus] SLOW exec ${name} handler=${handler.id} owner=${handler.owner}${fmtPlayer(playerId)} ${Math.round(durationMs)}ms (>${limit}ms)`, {
-				name,
-				handlerId: handler.id,
-				durationMs,
-			});
+			this.log(
+				"warn",
+				`[bus] SLOW exec ${name} handler=${handler.id} owner=${handler.owner}${fmtPlayer(playerId)} ${Math.round(durationMs)}ms (>${limit}ms)`,
+				{
+					name,
+					handlerId: handler.id,
+					durationMs,
+				},
+			);
 		}
 	}
 
@@ -602,15 +646,22 @@ export class Bus {
 		if (error.logged) return;
 		error.logged = true;
 		const tail = optional ? " (optional, continuing)" : "";
-		this.log(level, `[bus] ${kind} exec ${name} handler=${handler.id} owner=${handler.owner}${fmtPlayer(playerId)}: ${error.message}${tail}`, {
-			name,
-			handlerId: handler.id,
-			error,
-		});
+		this.log(
+			level,
+			`[bus] ${kind} exec ${name} handler=${handler.id} owner=${handler.owner}${fmtPlayer(playerId)}: ${error.message}${tail}`,
+			{
+				name,
+				handlerId: handler.id,
+				error,
+			},
+		);
 	}
 
 	private logListenerError(type: string, error: unknown): void {
-		this.log("error", `[bus] ERROR event listener for "${type}": ${error instanceof Error ? error.message : String(error)}`, { type, error });
+		this.log("error", `[bus] ERROR event listener for "${type}": ${error instanceof Error ? error.message : String(error)}`, {
+			type,
+			error,
+		});
 	}
 }
 
@@ -648,6 +699,16 @@ export class BusOwner {
 	/** Remove everything this owner registered (extension `detach`, controller dispose). */
 	public dispose(): number {
 		return this.bus.unregOwner(this.name);
+	}
+
+	/** Write a debug line tagged with this owner's name through the bus logger. */
+	public debug(message: string, meta?: Record<string, unknown>): void {
+		this.bus.logLine("debug", `[${this.name}] ${message}`, meta);
+	}
+
+	/** Write a warning line tagged with this owner's name through the bus logger. */
+	public warn(message: string, meta?: Record<string, unknown>): void {
+		this.bus.logLine("warn", `[${this.name}] ${message}`, meta);
 	}
 }
 

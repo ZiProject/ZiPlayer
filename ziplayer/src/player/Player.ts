@@ -200,7 +200,8 @@ export class Player extends EventEmitter {
 		};
 	}
 
-	private handle(): PlayerHandle {
+	/** @internal state handed to flows (`state.player`). */
+	public handle(): PlayerHandle {
 		return {
 			id: this._id,
 			options: this.options,
@@ -216,10 +217,23 @@ export class Player extends EventEmitter {
 	public async play(
 		query: string | Track | Track[],
 		optionsOrRequestedBy?: PlayOptions | TrackRequester,
-	): Promise<{ track: Track | null; tracks: Track[]; query: string | Track | Track[]; requestedBy?: TrackRequester; player: Player }> {
+	): Promise<{
+		track: Track | null;
+		tracks: Track[];
+		query: string | Track | Track[];
+		requestedBy?: TrackRequester;
+		player: Player;
+	}> {
 		if (this.destroyed) throw new Error("Player has been destroyed");
 		const options: PlayOptions =
-			optionsOrRequestedBy && typeof optionsOrRequestedBy === "object" && ("requestedBy" in optionsOrRequestedBy || "voiceChannel" in optionsOrRequestedBy || "plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy) ?
+			(
+				optionsOrRequestedBy &&
+				typeof optionsOrRequestedBy === "object" &&
+				("requestedBy" in optionsOrRequestedBy ||
+					"voiceChannel" in optionsOrRequestedBy ||
+					"plugin" in optionsOrRequestedBy ||
+					"signal" in optionsOrRequestedBy)
+			) ?
 				(optionsOrRequestedBy as PlayOptions)
 			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester }
 			: {};
@@ -351,7 +365,11 @@ export class Player extends EventEmitter {
 
 	public async search(query: string, optionsOrRequestedBy?: SearchOptions | TrackRequester): Promise<SearchResult> {
 		const options: SearchOptions =
-			optionsOrRequestedBy && typeof optionsOrRequestedBy === "object" && ("plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy || "requestedBy" in optionsOrRequestedBy) ?
+			(
+				optionsOrRequestedBy &&
+				typeof optionsOrRequestedBy === "object" &&
+				("plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy || "requestedBy" in optionsOrRequestedBy)
+			) ?
 				(optionsOrRequestedBy as SearchOptions)
 			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester }
 			: {};
@@ -365,7 +383,7 @@ export class Player extends EventEmitter {
 
 	public getTime(): { current: number; total: number; formattedCurrent: string; formattedTotal: string } {
 		const audioSlot = this.host.controllers.audio.get(this._id);
-		const current = audioSlot?.activeResource?.playbackDuration ?? 0;
+		const current = this.host.controllers.audio.getPlaybackDurationMs(this._id);
 		const total = audioSlot?.activeTrack?.duration ?? this.queue.currentTrack?.duration ?? 0;
 		return {
 			current,
@@ -420,11 +438,19 @@ export class Player extends EventEmitter {
 	}
 
 	public async saveAudio(track: Track, options: SaveOptions = {}): Promise<any> {
-		return this.host.bus.value("save.audio", { playerId: this._id, track, options }, { playerId: this._id, signal: options.signal });
+		return this.host.bus.value(
+			"save.audio",
+			{ playerId: this._id, track, options },
+			{ playerId: this._id, signal: options.signal },
+		);
 	}
 
 	public async saveVideo(track: Track, options: SaveVideoOptions = {}): Promise<any> {
-		return this.host.bus.value("save.video", { playerId: this._id, track, options }, { playerId: this._id, signal: options.signal });
+		return this.host.bus.value(
+			"save.video",
+			{ playerId: this._id, track, options },
+			{ playerId: this._id, signal: options.signal },
+		);
 	}
 
 	public changePlayerId(newPlayerId: string | { id: string }): this {

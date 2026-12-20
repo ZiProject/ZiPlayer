@@ -16,8 +16,9 @@ export const playStartFlow: FlowDef = flow("play.start")
 						out: "stream",
 						timeoutMs: (s) => s.player?.options?.extractorTimeout,
 					})
+					.exec("stream.commit")
 					.exec("stream.filter", {
-						when: (s) => Boolean(s.player?.hasFilters),
+						when: (s) => Boolean(s.player?.hasFilters) || Boolean(s.player?.options?.crossfade?.enabled),
 						out: "stream",
 					})
 					.exec("resource.create", { require: true, out: "resource" })

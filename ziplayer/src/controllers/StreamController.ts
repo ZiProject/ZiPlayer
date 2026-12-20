@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "child_process";
 import ffmpegStaticPath from "ffmpeg-static";
 import type { Readable } from "stream";
 import { resolveFfmpegExecutable } from "../audio/ffmpegLimits";
+import { allocateLocalPort, FfmpegVolumeControl, probeAzmqSupport } from "../audio/ffmpegVolume";
 import { openSafeHttpStream } from "../audio/urlSafety";
 import type { Bus, ExecContext, BusOwner } from "../bus";
 import { PREDEFINED_FILTERS, normalizeStreamInfo } from "../types";
@@ -70,7 +71,10 @@ export class StreamController {
 		this.register();
 	}
 
-	public ensure(playerId: string, opts: { ffmpegPath?: string | null; initialFilters?: (string | AudioFilter)[] } = {}): PlayerStreamSlot {
+	public ensure(
+		playerId: string,
+		opts: { ffmpegPath?: string | null; initialFilters?: (string | AudioFilter)[] } = {},
+	): PlayerStreamSlot {
 		let slot = this.slots.get(playerId);
 		if (!slot) {
 			slot = {
@@ -108,7 +112,10 @@ export class StreamController {
 
 	public getFilterString(playerId: string): string {
 		const filters = this.slots.get(playerId)?.filters ?? [];
-		return filters.map((f) => f.ffmpegFilter).filter(Boolean).join(",");
+		return filters
+			.map((f) => f.ffmpegFilter)
+			.filter(Boolean)
+			.join(",");
 	}
 
 	public detach(playerId: string): void {
@@ -144,20 +151,38 @@ export class StreamController {
 		}
 	}
 
-	private runFfmpeg(
+	private async runFfmpeg(
 		slot: PlayerStreamSlot,
 		streamInfo: StreamInfo,
 		filterString: string,
 		positionMs: number,
 		signal?: AbortSignal,
-	): StreamInfo {
+		options: { pcm?: boolean; initialGain?: number } = {},
+	): Promise<StreamInfo> {
 		this.killFfmpeg(slot);
 		const executable = resolveFfmpegExecutable(slot.ffmpegPath, ffmpegStaticPath);
 		const hasSeek = Number.isFinite(positionMs) && positionMs > 0;
 		const seekSec = hasSeek ? (positionMs / 1000).toFixed(3) : null;
-		const source: Readable | string | null = hasSeek ? streamInfo.url || streamInfo.stream || null : streamInfo.stream || streamInfo.url || null;
+		const source: Readable | string | null =
+			hasSeek ? streamInfo.url || streamInfo.stream || null : streamInfo.stream || streamInfo.url || null;
 		if (!source) {
 			throw new Error("No source stream or URL available for FFmpeg");
+		}
+
+		const pcmMode = Boolean(options.pcm);
+		const initialGain = Number.isFinite(options.initialGain) ? Math.max(0, Number(options.initialGain)) : 1;
+		const azmqSupported = !pcmMode && probeAzmqSupport(executable);
+		let volCtrl: FfmpegVolumeControl | null = null;
+		let effectiveFilter = filterString;
+
+		if (!pcmMode && azmqSupported) {
+			const port = await allocateLocalPort();
+			volCtrl = new FfmpegVolumeControl(port);
+			const azmqChain = `azmq=b=tcp\\://127.0.0.1\\:${port},volume@zi_vol=volume=${initialGain.toFixed(4)}`;
+			effectiveFilter = effectiveFilter ? `${effectiveFilter},${azmqChain}` : azmqChain;
+		} else if (!pcmMode && initialGain !== 1) {
+			const staticVol = `volume=volume=${initialGain.toFixed(4)}`;
+			effectiveFilter = effectiveFilter ? `${effectiveFilter},${staticVol}` : staticVol;
 		}
 
 		const args = ["-hide_banner", "-loglevel", "error"];
@@ -168,13 +193,20 @@ export class StreamController {
 			args.push("-i", "pipe:0");
 			if (seekSec !== null) args.push("-ss", seekSec);
 		}
-		if (filterString) args.push("-af", filterString);
-		args.push("-c:a", "libopus", "-f", "opus", "-ar", "48000", "-ac", "2", "pipe:1");
+		if (effectiveFilter) args.push("-af", effectiveFilter);
+		if (pcmMode) {
+			args.push("-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1");
+		} else {
+			args.push("-c:a", "libopus", "-f", "opus", "-ar", "48000", "-ac", "2", "pipe:1");
+		}
 
 		const proc = spawn(executable, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
 		slot.ffmpegProcess = proc;
 		const output = proc.stdout;
-		if (!output) throw new Error("FFmpeg stdout unavailable");
+		if (!output) {
+			volCtrl?.close();
+			throw new Error("FFmpeg stdout unavailable");
+		}
 
 		if (typeof source !== "string") {
 			source.pipe(proc.stdin!).on("error", () => {});
@@ -184,6 +216,7 @@ export class StreamController {
 		}
 
 		const onAbort = () => {
+			volCtrl?.close();
 			if (slot.ffmpegProcess === proc) this.killFfmpeg(slot);
 			if (!output.destroyed) output.destroy();
 		};
@@ -191,18 +224,28 @@ export class StreamController {
 		else signal?.addEventListener("abort", onAbort, { once: true });
 
 		proc.once("exit", () => {
+			volCtrl?.close();
 			if (slot.ffmpegProcess === proc) slot.ffmpegProcess = null;
 			signal?.removeEventListener("abort", onAbort);
 		});
 
 		const prevDestroy = streamInfo.destroy;
+		const outType = pcmMode ? StreamType.Raw : StreamType.OggOpus;
 		return normalizeStreamInfo(streamInfo.track!, {
 			...streamInfo,
 			stream: output,
 			url: undefined,
-			streamType: StreamType.OggOpus,
-			inputType: StreamType.OggOpus,
+			streamType: outType,
+			inputType: outType,
+			ffmpegManaged: true,
+			setVolume:
+				pcmMode ? undefined
+				: volCtrl ? (gain: number) => volCtrl!.setVolume(gain)
+				: () => {
+						throw new Error(`FFmpeg binary "${executable}" does not support runtime volume control (azmq filter unavailable)`);
+					},
 			destroy: () => {
+				volCtrl?.close();
 				if (slot.ffmpegProcess === proc) this.killFfmpeg(slot);
 				if (!output.destroyed) output.destroy();
 				void prevDestroy?.();
@@ -227,22 +270,19 @@ export class StreamController {
 			{ id: "stream.get:http-fallback", stage: "main", priority: -1000, optional: true },
 		);
 
-		// Save resolved stream on slot
-		this.b.reg(
-			"stream.get",
-			(ctx: ExecContext<PlayFlowState>) => {
-				const playerId = ctx.playerId ?? ctx.input?.playerId;
-				const last = [...ctx.results]
-					.reverse()
-					.find((r): r is StreamInfo => Boolean(r && typeof r === "object" && ((r as StreamInfo).stream || (r as StreamInfo).url || (r as StreamInfo).handle)));
-				if (!last || !playerId) return undefined;
-				const slot = this.ensure(playerId);
-				slot.current = last;
-				if (ctx.input && typeof ctx.input === "object") ctx.input.stream = last;
-				return last;
-			},
-			{ id: "stream.get:commit", stage: "after", priority: -100 },
-		);
+		// Make the resolved stream the player's current one. This is an explicit flow step (play.start /
+		// stream.reposition), NOT an after-handler of `stream.get`: preload, TTS and save also call `stream.get`
+		// and must not replace the stream that is playing.
+		this.b.reg("stream.commit", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const stream = ctx.input?.stream as StreamInfo | undefined;
+			if (!playerId || !stream) return undefined;
+			this.ensure(playerId).current = stream;
+			this.b.debug(
+				`stream committed (player=${playerId}, type=${stream.streamType ?? stream.inputType ?? "arbitrary"}, track="${stream.track?.title ?? ctx.input?.track?.title ?? "unknown"}")`,
+			);
+			return stream;
+		});
 
 		this.b.reg("stream.recreate", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -264,20 +304,37 @@ export class StreamController {
 				inputType: StreamType.Arbitrary,
 			});
 			slot.current = updated;
-			if (ctx.input) ctx.input.stream = updated;
+			if (ctx.input) {
+				ctx.input.stream = updated;
+				ctx.input.recreated = true;
+			}
 			return updated;
 		});
 
-		this.b.reg("stream.filter", (ctx: ExecContext<PlayFlowState>) => {
+		this.b.reg("stream.filter", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return undefined;
 			const slot = this.ensure(playerId);
 			const streamInfo = ctx.input?.stream ?? slot.current;
 			if (!streamInfo || streamInfo.remote || streamInfo.handle) return streamInfo;
+			const wantPcm = Boolean(ctx.input?.player?.options?.crossfade?.enabled);
 			const filterString = this.getFilterString(playerId);
-			const position = typeof ctx.input?.position === "number" ? ctx.input.position : -1;
-			if (!filterString && position <= 0) return streamInfo;
-			const filtered = this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal);
+			const position =
+				ctx.input?.recreated ? -1
+				: typeof ctx.input?.position === "number" ? ctx.input.position
+				: -1;
+			if (!filterString && position <= 0 && (!wantPcm || streamInfo.streamType === StreamType.Raw)) {
+				this.b.debug(`stream.filter skipped (player=${playerId}, no filters/seek/pcm needed)`);
+				return streamInfo;
+			}
+			const initialGain = typeof ctx.input?.player?.volume === "number" ? ctx.input.player.volume / 100 : 1;
+			this.b.debug(
+				`stream.filter spawning ffmpeg (player=${playerId}, filters="${filterString || "none"}", seekMs=${position}, pcm=${wantPcm})`,
+			);
+			const filtered = await this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal, {
+				pcm: wantPcm,
+				initialGain,
+			});
 			slot.current = filtered;
 			if (ctx.input) ctx.input.stream = filtered;
 			return filtered;
@@ -286,7 +343,9 @@ export class StreamController {
 		this.b.reg("stream.destroy", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
+			const had = Boolean(this.slots.get(playerId)?.current);
 			this.destroySlotStream(playerId);
+			this.b.debug(`stream.destroy (player=${playerId}, hadStream=${had})`);
 		});
 
 		this.b.reg("filter.set", (ctx: ExecContext<{ playerId?: string; filters: (string | AudioFilter)[]; position?: number }>) => {

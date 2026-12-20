@@ -242,3 +242,130 @@ test("YouTube downloadFullStream is enabled by default and downloads full non-li
 	assert.deepEqual(await readAll(resumedInfo.stream), Buffer.from("part1-part2"));
 	assert.deepEqual(resumeOffsets, [6]);
 });
+
+test("YouTube getRelatedTracks uses YTMUSIC getUpNext and excludes seed/history", async () => {
+	const plugin = Object.create(YouTubePlugin.prototype);
+	plugin.options = {};
+	plugin.ready = Promise.resolve();
+	plugin.debug = () => {};
+	plugin.client = {
+		music: {
+			getUpNext: async () => ({
+				contents: [
+					{
+						video_id: "seed1234567",
+						title: { text: "Seed Song" },
+						duration: { seconds: 180 },
+						author: "Artist A",
+						thumbnail: [{ url: "https://i.ytimg.com/vi/seed1234567/hqdefault.jpg" }],
+					},
+					{
+						video_id: "hist1234567",
+						title: { text: "History Song" },
+						duration: { seconds: 200 },
+						author: "Artist B",
+						thumbnail: [{ url: "https://i.ytimg.com/vi/hist1234567/hqdefault.jpg" }],
+					},
+					{
+						video_id: "next1234567",
+						title: { text: "Related Music 1" },
+						duration: { seconds: 210 },
+						artists: [{ name: "Artist C" }],
+						thumbnail: [{ url: "https://i.ytimg.com/vi/next1234567/hqdefault.jpg" }],
+					},
+				],
+			}),
+		},
+		getInfo: async () => {
+			throw new Error("Should not call WEB getInfo when YTMUSIC getUpNext succeeds");
+		},
+	};
+
+	const related = await plugin.getRelatedTracks("https://www.youtube.com/watch?v=seed1234567", {
+		limit: 5,
+		history: [{ id: "hist1234567", url: "https://youtu.be/hist1234567" }],
+	});
+
+	assert.equal(related.length, 1);
+	assert.equal(related[0].id, "next1234567");
+	assert.equal(related[0].title, "Related Music 1");
+	assert.equal(related[0].metadata.author, "Artist C");
+	assert.equal(related[0].duration, 210000);
+});
+
+test("YouTube getRelatedTracks and Mix fallback prioritize Music category over talking videos", async () => {
+	const plugin = Object.create(YouTubePlugin.prototype);
+	plugin.options = {};
+	plugin.ready = Promise.resolve();
+	plugin.debug = () => {};
+
+	const infoById = {
+		anchor12345: {
+			basic_info: { id: "anchor12345", title: "Anchor Song", category: "Music", duration: 180, author: "Singer" },
+			watch_next_feed: [
+				{ content_type: "VIDEO", id: "talk1234567", url: "https://www.youtube.com/watch?v=talk1234567" },
+				{ content_type: "VIDEO", id: "song1234567", url: "https://www.youtube.com/watch?v=song1234567" },
+			],
+		},
+		talk1234567: {
+			basic_info: { id: "talk1234567", title: "Minecraft Talk", category: "Gaming", duration: 1500, author: "Gamer" },
+		},
+		song1234567: {
+			basic_info: { id: "song1234567", title: "Another Song", category: "Music", duration: 200, author: "Artist" },
+		},
+	};
+
+	plugin.client = {
+		music: {
+			getUpNext: async () => ({ contents: [] }),
+		},
+		getInfo: async (id) => infoById[id],
+	};
+
+	const related = await plugin.getRelatedTracks("https://www.youtube.com/watch?v=anchor12345", { limit: 2 });
+	assert.deepEqual(
+		related.map((t) => t.id),
+		["song1234567", "talk1234567"],
+	);
+
+	const mix = await plugin.search("https://www.youtube.com/watch?v=anchor12345&list=RDanchor12345", "user1");
+	assert.equal(mix.playlist?.name, "YouTube Mix");
+	assert.deepEqual(
+		mix.tracks.map((t) => t.id),
+		["anchor12345", "song1234567", "talk1234567"],
+	);
+});
+
+test("YouTube Mix search uses YTMUSIC getUpNext and keeps anchor first without duplication", async () => {
+	const plugin = Object.create(YouTubePlugin.prototype);
+	plugin.options = {};
+	plugin.ready = Promise.resolve();
+	plugin.debug = () => {};
+	plugin.client = {
+		music: {
+			getUpNext: async () => ({
+				contents: [
+					{
+						video_id: "mixitem0001",
+						title: { text: "Mix Track 1" },
+						duration: { seconds: 150 },
+						author: "Artist 1",
+					},
+					{
+						video_id: "AnS-r3ay9a8",
+						title: { text: "Eva" },
+						duration: { seconds: 201 },
+						author: "杨柳",
+					},
+				],
+			}),
+		},
+	};
+
+	const mix = await plugin.search("https://www.youtube.com/watch?v=AnS-r3ay9a8&list=RDAnS-r3ay9a8&start_radio=1", "user1");
+	assert.equal(mix.playlist?.name, "YouTube Mix");
+	assert.deepEqual(
+		mix.tracks.map((t) => t.id),
+		["AnS-r3ay9a8", "mixitem0001"],
+	);
+});

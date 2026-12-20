@@ -51,23 +51,33 @@ export class RecoveryController {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return;
 				const antiStuck = ctx.input?.player?.options?.antiStuck;
-				if (antiStuck?.enabled === false) return;
+				if (antiStuck?.enabled === false) {
+					this.b.debug(`recovery.watch skipped (player=${playerId}, antiStuck disabled)`);
+					return;
+				}
 				const slot = this.ensure(playerId);
 				if (slot.watchTimer) {
 					clearTimeout(slot.watchTimer);
 					slot.watchTimer = null;
 				}
 				const timeoutMs = antiStuck?.stuckTimeoutMs ?? 15_000;
-				if (timeoutMs <= 0) return;
+				if (timeoutMs <= 0) {
+					this.b.debug(`recovery.watch skipped (player=${playerId}, timeoutMs=${timeoutMs})`);
+					return;
+				}
 
 				const audioSlot = this.audio.get(playerId);
 				if (!audioSlot) return;
 
+				this.b.debug(`recovery.watch armed (player=${playerId}, timeoutMs=${timeoutMs})`);
 				slot.watchTimer = setTimeout(() => {
 					slot.watchTimer = null;
 					const cur = this.audio.get(playerId);
 					if (!cur || cur.disposed) return;
 					if (cur.audioPlayer.state.status === AudioPlayerStatus.Buffering) {
+						this.b.warn(
+							`track stuck in Buffering after ${timeoutMs}ms (player=${playerId}, track="${cur.activeTrack?.title ?? "unknown"}")`,
+						);
 						this.b.emit(playerId, "track.stuck", { track: cur.activeTrack });
 						void this.b.try("recovery.run", {
 							playerId,

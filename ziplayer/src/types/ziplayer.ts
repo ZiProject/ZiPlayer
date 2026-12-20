@@ -74,6 +74,10 @@ export interface RawStreamInfo {
 	 */
 	cacheable?: boolean;
 	remote?: boolean;
+	/** True when this stream was produced by StreamController's FFmpeg pipeline. */
+	ffmpegManaged?: boolean;
+	/** Runtime volume setter for FFmpeg-managed streams when `inlineVolume: false`. */
+	setVolume?: (gain: number) => Promise<void> | void;
 	handle?: {
 		play(): Promise<void>;
 		stop(): Promise<void>;
@@ -113,7 +117,7 @@ export function inferStreamType(info: Partial<RawStreamInfo>): StreamType {
 
 export function normalizeStreamInfo(requestedTrack: Track, info: RawStreamInfo): StreamInfo {
 	const streamType = info.streamType ?? info.inputType ?? (info.type as StreamType) ?? inferStreamType(info);
-	if (String(streamType).toLowerCase() === "raw") {
+	if (String(streamType).toLowerCase() === "raw" && !info.ffmpegManaged) {
 		throw new TypeError("Raw audio input is unsupported; provide encoded audio");
 	}
 	const defaultDestroy = () => {

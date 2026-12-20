@@ -30,7 +30,8 @@ play.start lane=play(replace)
 ├─ track.load  [timeout=10000ms]  <- ResolveController
 ├─ par playback  [join=all required=main timeout=120000ms]
 │  ├─ branch main (required)
-│  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- StreamController?, StreamController:after
+│  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- StreamController?
+│  │  ├─ stream.commit  <- StreamController
 │  │  ├─ stream.filter  [out=stream when]  <- StreamController
 │  │  ├─ resource.create  [out=resource require]  <- AudioController
 │  │  ├─ audio.play  [require]  <- AudioController
@@ -49,26 +50,29 @@ play.start lane=play(replace)
 
 ```text
 track.end
-├─ session.validate  [require]  <- FlowController
-├─ stream.destroy  [optional]  <- StreamController
-├─ next.pick  [out=track]  <- QueueController
-└─ if if#3
+├─ session.validate  [out=valid require]  <- FlowController
+└─ if if#1
    ├─ then
-   │  └─ play.start  <- flow:play.start
-   └─ else
-      ├─ idle.begin  <- PresenceController
-      └─ emit queue.ended
+   │  ├─ stream.destroy  [optional]  <- StreamController
+   │  ├─ next.pick  [out=track]  <- QueueController
+   │  └─ if if#2
+   │     ├─ then
+   │     │  └─ play.start  <- flow:play.start
+   │     └─ else
+   │        ├─ idle.begin  <- PresenceController
+   │        └─ emit queue.ended
 ```
 
 ## `stream.reposition`
 
 ```text
 stream.reposition lane=stream(replace)
-├─ stream.destroy  [optional]  <- StreamController
 ├─ stream.recreate  [out=stream optional]  <- StreamController
-├─ if if#2
+├─ if if#1
 │  ├─ then
-│  │  └─ stream.get  [mode=first timeout=fn out=stream require]  <- StreamController?, StreamController:after
+│  │  ├─ stream.destroy  [optional]  <- StreamController
+│  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- StreamController?
+│  │  └─ stream.commit  <- StreamController
 ├─ stream.filter  [out=stream when]  <- StreamController
 ├─ resource.create  [out=resource require]  <- AudioController
 ├─ audio.play  [require]  <- AudioController

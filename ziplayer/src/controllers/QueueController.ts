@@ -81,9 +81,7 @@ export class QueueController {
 		if (entry.related.length === 0) return null;
 		const ref = reference ?? entry.currentTrack;
 		return (
-			entry.related.find((t) => t.url !== ref?.url && !entry.history.some((h) => h.url === t.url)) ??
-			entry.related[0] ??
-			null
+			entry.related.find((t) => t.url !== ref?.url && !entry.history.some((h) => h.url === t.url)) ?? entry.related[0] ?? null
 		);
 	}
 
@@ -131,7 +129,10 @@ export class QueueController {
 					state.track = srTracks[0];
 				}
 			}
-			const toAdd: Track[] = Array.isArray(state?.tracks) && state.tracks.length > 0 ? state.tracks : state?.track ? [state.track] : [];
+			const toAdd: Track[] =
+				Array.isArray(state?.tracks) && state.tracks.length > 0 ? state.tracks
+				: state?.track ? [state.track]
+				: [];
 			if (toAdd.length === 0) return;
 
 			if (entry.tracks.length + toAdd.length > MAX_QUEUE_SIZE) {
@@ -222,16 +223,24 @@ export class QueueController {
 			if (!playerId) return;
 			const entry = this.ensure(playerId);
 			const incoming = Array.isArray(ctx.input?.related) ? ctx.input.related : [];
-			if (incoming.length === 0) return entry.related;
+			if (incoming.length === 0) {
+				this.b.debug(`queue.addRelated skipped (player=${playerId}, incoming=0)`);
+				return entry.related;
+			}
 			const seen = new Set(entry.related.map((t) => t.url || t.id));
+			let added = 0;
 			for (const t of incoming) {
 				const key = t.url || t.id;
 				if (!seen.has(key)) {
 					seen.add(key);
 					entry.related.push(t);
+					added++;
 				}
 			}
 			if (entry.related.length > 50) entry.related.splice(0, entry.related.length - 50);
+			this.b.debug(
+				`queue.addRelated (player=${playerId}, incoming=${incoming.length}, added=${added}, total=${entry.related.length})`,
+			);
 			return entry.related;
 		});
 
@@ -243,10 +252,16 @@ export class QueueController {
 			// Re-check queue version to avoid race with concurrent queue modifications
 			if (entry.version !== startVersion || entry.tracks.length > 0 || !entry.autoPlay) {
 				entry.willNext = null;
+				const reason =
+					entry.version !== startVersion ? "queue-changed"
+					: entry.tracks.length > 0 ? `queue-nonempty(${entry.tracks.length})`
+					: "autoPlay=false";
+				this.b.debug(`next.compute -> null (player=${playerId}, reason=${reason})`);
 				return null;
 			}
 			const candidate = this.pickAutoPlayCandidate(entry);
 			entry.willNext = candidate;
+			this.b.debug(`next.compute -> "${candidate?.title ?? "null"}" (player=${playerId})`);
 			if (candidate) {
 				this.b.emit(playerId, "willPlay", { track: candidate, relatedTracks: entry.related.slice() });
 			}
@@ -260,6 +275,7 @@ export class QueueController {
 			const ignoreLoop = Boolean(ctx.input?.ignoreLoop);
 
 			if (!ignoreLoop && entry.loopMode === "track" && entry.currentTrack) {
+				this.b.debug(`next.pick -> "${entry.currentTrack.title}" (player=${playerId}, source=loop:track)`);
 				return entry.currentTrack;
 			}
 
@@ -275,6 +291,7 @@ export class QueueController {
 				const next = entry.tracks.shift()!;
 				entry.currentTrack = next;
 				this.bump(playerId, entry);
+				this.b.debug(`next.pick -> "${next.title}" (player=${playerId}, source=queue, remaining=${entry.tracks.length})`);
 				return next;
 			}
 
@@ -284,12 +301,14 @@ export class QueueController {
 				if (next) {
 					entry.currentTrack = next;
 					this.bump(playerId, entry);
+					this.b.debug(`next.pick -> "${next.title}" (player=${playerId}, source=autoPlay)`);
 					return next;
 				}
 			}
 
 			entry.currentTrack = null;
 			this.bump(playerId, entry);
+			this.b.debug(`next.pick -> null (player=${playerId}, queue empty, autoPlay=${entry.autoPlay})`);
 			return null;
 		});
 
