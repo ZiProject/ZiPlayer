@@ -123,7 +123,8 @@ class PcmStream extends Transform {
 export class voiceExt extends BaseExtension {
 	name = "voiceExt";
 	version = "1.0.0";
-	player: Player | null = null;
+	/** Player given to the constructor (legacy form); attached once on `active()`. Not kept afterwards. */
+	private pendingPlayer: Player | null = null;
 	private manager?: PlayerManager;
 
 	private client?: any;
@@ -160,7 +161,7 @@ export class voiceExt extends BaseExtension {
 	 */
 	constructor(player: Player | null = null, opts?: Partial<SpeechOptions> & { client?: any }) {
 		super();
-		this.player = player;
+		this.pendingPlayer = player;
 		this.client = opts?.client;
 		this.speechOptions = {
 			ignoreBots: true,
@@ -196,13 +197,15 @@ export class voiceExt extends BaseExtension {
 		if (manager) this.manager = manager;
 		if (busOrContext && typeof busOrContext.on === "function") {
 			this.bus = busOrContext as Bus;
-			if (this.player) this.attach(this.player.playerId, this.player);
+			const pending = this.pendingPlayer;
+			this.pendingPlayer = null;
+			if (pending) this.attach(pending.playerId, pending);
 			return true;
 		}
-		const player = (busOrContext?.player as Player | undefined) ?? this.player;
+		const player = (busOrContext?.player as Player | undefined) ?? this.pendingPlayer;
+		this.pendingPlayer = null;
 		const mgr = (busOrContext?.manager as PlayerManager | undefined) ?? manager;
 		if (mgr) this.manager = mgr;
-		if (player && !this.player) this.player = player;
 		const client = busOrContext?.client ?? this.client;
 		if (client && !this.client) this.client = client;
 
@@ -241,7 +244,6 @@ export class voiceExt extends BaseExtension {
 		if (typeof playerIdOrClient === "string" && playerOrOpts && typeof (playerOrOpts as Player).bus?.on === "function") {
 			const playerId = playerIdOrClient;
 			const player = playerOrOpts as Player;
-			this.player = player;
 			let binding = this.playerBindings.get(player);
 			if (!binding) {
 				binding = { manager: this.manager, unsubscribers: [] };
@@ -277,14 +279,10 @@ export class voiceExt extends BaseExtension {
 		if (playerOrOpts && !("bus" in playerOrOpts)) {
 			this.speechOptions = { ...this.speechOptions, ...playerOrOpts } as SpeechOptions;
 		}
-		const player = this.player;
-		const connection = player?.connection as any;
-		const binding = player ? this.playerBindings.get(player) : undefined;
-		if (!player || !connection || !binding) {
-			throw new Error("voiceExt.attach requires a connected player");
-		}
-
-		this.handleSpeakingEvent(player, binding);
+		// Legacy form attach(client, options): (re)start listening on every attached player that has a connection.
+		const targets = [...this.playerBindings.entries()].filter(([player]) => Boolean(player.connection));
+		if (!targets.length) throw new Error("voiceExt.attach requires a connected player");
+		for (const [player, binding] of targets) this.handleSpeakingEvent(player, binding);
 	}
 
 	private attachToPlayer(player: Player, binding: VoicePlayerBinding): void {
@@ -297,7 +295,6 @@ export class voiceExt extends BaseExtension {
 		for (const unsubscribe of binding.unsubscribers.splice(0)) unsubscribe();
 		this.detachSpeakingListener(binding);
 		this.playerBindings.delete(player);
-		if (this.player === player) this.player = this.playerBindings.keys().next().value ?? null;
 	}
 
 	private detachSpeakingListener(binding: VoicePlayerBinding): void {

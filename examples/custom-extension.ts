@@ -10,24 +10,25 @@ import { BaseExtension, Player, PlayerManager, Track } from "ziplayer";
  *     extensions: [new AutoAnnounceExt()],
  *   });
  *
- * When a player is created (manager.create) this extension will be activated
- * and it will hook into events on that player.
+ * When a player is created (manager.create) the manager calls `attach(playerId, player)`
+ * and the extension hooks into events on that player.
  */
 export class AutoAnnounceExt extends BaseExtension {
 	name = "autoAnnounceExt";
 	version = "1.0.0";
-	player: Player | null = null;
 
-	active(alas: any): boolean {
-		// Wire the player the first time we see it
-		if (alas?.player && !this.player) this.player = alas.player as Player;
-		const player = this.player;
-		if (!player) return false;
+	// One instance serves every player, so it keeps no "current player": per-player state lives in the player itself
+	// (or in a Map keyed by playerId) and `attach` receives the player it has to serve.
+	private readonly wired = new WeakSet<Player>();
 
+	active(): boolean {
+		return true;
+	}
+
+	attach(_playerId: string, player: Player): void {
 		// Avoid double-wiring
-		const anyP = player as any;
-		if (anyP.__autoAnnounceWired) return true;
-		anyP.__autoAnnounceWired = true;
+		if (this.wired.has(player)) return;
+		this.wired.add(player);
 
 		const send = (msg: string) => {
 			try {
@@ -55,9 +56,7 @@ export class AutoAnnounceExt extends BaseExtension {
 			send(`Error${track ? ` on ${track.title}` : ""}: ${err.message}`);
 		});
 
-		// Let the manager know we are active
-		player.emit("debug", `[AutoAnnounceExt] active on guild=${player.guildId}`);
-		return true;
+		this.debug(`active on guild=${player.guildId}`);
 	}
 }
 

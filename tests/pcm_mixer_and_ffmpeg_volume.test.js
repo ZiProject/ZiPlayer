@@ -98,7 +98,7 @@ test("PcmCrossfadeMixer: crossfadeTo with ms=0 removes all active slots safely",
 	mixer.destroy();
 });
 
-test("FFmpeg filter path uses inlineVolume=false and adjusts volume via azmq", async () => {
+test("FFmpeg filter path outputs Opus and the resource uses inlineVolume, so volume changes are immediate", async () => {
 	const bus = new Bus({ defaultTimeoutMs: 5000 });
 	const flows = new FlowRegistry(bus);
 	registerDefaultFlows(flows);
@@ -107,7 +107,7 @@ test("FFmpeg filter path uses inlineVolume=false and adjusts volume via azmq", a
 	c.audio.ensure(id, { volume: 80 });
 	await bus.exec("filter.set", { playerId: id, filters: ["bassboost"] }, { playerId: id });
 
-	// Feed valid WAV PCM into FFmpeg so it stays alive briefly and accepts azmq commands
+	// Feed valid WAV PCM into FFmpeg so it stays alive briefly
 	const wavHdr = Buffer.alloc(44);
 	wavHdr.write("RIFF", 0);
 	wavHdr.writeUInt32LE(36 + 1920000, 4);
@@ -144,18 +144,17 @@ test("FFmpeg filter path uses inlineVolume=false and adjusts volume via azmq", a
 		await bus.exec("stream.commit", state, { playerId: id });
 		const filtered = await bus.value("stream.filter", state, { playerId: id });
 		assert.equal(filtered.ffmpegManaged, true);
-		assert.equal(typeof filtered.setVolume, "function");
+		assert.equal(filtered.streamType, "ogg/opus");
+		assert.equal(filtered.setVolume, undefined, "no gain inside our ffmpeg: it would only be heard after the encoded buffer drained");
 
 		const resource = await bus.value("resource.create", state, { playerId: id });
-		assert.equal(resource.volume, undefined, "FFmpeg-managed resource must use inlineVolume: false");
+		assert.ok(resource.volume, "FFmpeg-managed Opus goes through inlineVolume (second ffmpeg) like every other stream");
 
 		await bus.exec("audio.play", state, { playerId: id });
 		await new Promise((r) => setTimeout(r, 250));
 
-		// Should adjust volume through azmq without error
-		const ok = c.audio.setVolume(id, 45);
-		assert.equal(ok, true);
-		await filtered.setVolume(0.45);
+		assert.equal(c.audio.setVolume(id, 45), true);
+		assert.ok(Math.abs(resource.volume.volume - 0.45) < 1e-6, `inline volume is ${resource.volume.volume}`);
 		await filtered.destroy?.();
 	} finally {
 		clearInterval(feed);

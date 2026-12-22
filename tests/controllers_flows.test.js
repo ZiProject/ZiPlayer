@@ -115,13 +115,13 @@ test("M3: queue next.pick respects loopMode and autoPlay willNext", async () => 
 	bus.dispose();
 });
 
-test("M3: describe() renders all 7 default flows with registered handlers", () => {
+test("M3: describe() renders all 9 default flows with registered handlers", () => {
 	const bus = new Bus();
 	const flows = new FlowRegistry(bus);
 	const names = registerDefaultFlows(flows);
 	const controllers = createControllers(bus);
 
-	assert.equal(names.length, 7);
+	assert.equal(names.length, 9);
 	for (const name of names) {
 		const text = flows.describe(name);
 		assert.ok(text.includes(name));

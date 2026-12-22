@@ -4,6 +4,7 @@ import type { Bus } from "../bus";
 import type { ControllerSet, PlayerHandle } from "../controllers";
 import type { FlowRegistry } from "../flows";
 import type { WebAudioConnection } from "../output/WebAudioConnection";
+import { PREDEFINED_FILTERS } from "../types/filter";
 import {
 	normalizeTrackMiddleware,
 	PlaybackMode,
@@ -137,7 +138,7 @@ export class Player extends EventEmitter {
 	private warnDeprecated(api: string, replacement: string): void {
 		if (this.warnedDeprecations.has(api)) return;
 		this.warnedDeprecations.add(api);
-		console.warn(`[ZiPlayer] Deprecated: ${api} is deprecated. ${replacement}`);
+		this.host.bus.logLine("warn", `[ZiPlayer] Deprecated: ${api} is deprecated. ${replacement}`);
 	}
 
 	public get id(): string {
@@ -238,8 +239,10 @@ export class Player extends EventEmitter {
 	public get hasFilters(): boolean {
 		return this.host.controllers.stream.hasFilters(this._id);
 	}
+	/** @deprecated Use `player.filter.active` instead. */
 	public get filters(): AudioFilter[] {
-		return this.host.controllers.stream.getFilters(this._id);
+		this.warnDeprecated("Player.filters", "Use player.filter.active instead.");
+		return this.filter.active;
 	}
 	public get volume(): number {
 		return this.host.controllers.audio.get(this._id)?.volume ?? this.options.volume ?? 100;
@@ -302,17 +305,87 @@ export class Player extends EventEmitter {
 		};
 	}
 
+	/**
+	 * Audio filters of this player (same shape as `queue`). Every change runs the `filter.apply` flow: the set is updated
+	 * and, if audio is playing and the set changed, the stream is rebuilt at the current position.
+	 */
+	public get filter() {
+		const stream = this.host.controllers.stream;
+		const id = this._id;
+		const run = async (
+			action: "add" | "remove" | "set" | "clear",
+			extra: Record<string, unknown> = {},
+			apply = true,
+		): Promise<AudioFilter[]> => {
+			if (this._destroyed) throw new Error("Player has been destroyed");
+			const state = await this.host.flows.run(
+				"filter.apply",
+				{ playerId: id, player: this.handle(), action, reposition: apply, ...extra },
+				{ playerId: id },
+			);
+			return (state?.filters as AudioFilter[] | undefined) ?? stream.getFilters(id);
+		};
+		return {
+			get active(): AudioFilter[] {
+				return stream.getFilters(id);
+			},
+			get size(): number {
+				return stream.getFilters(id).length;
+			},
+			get isEmpty(): boolean {
+				return stream.getFilters(id).length === 0;
+			},
+			/** The ffmpeg `-af` string built from the active filters. */
+			get string(): string {
+				return stream.getFilterString(id);
+			},
+			has: (name: string): boolean => stream.getFilters(id).some((f) => f.name === name),
+			get: (name: string): AudioFilter | undefined => stream.getFilters(id).find((f) => f.name === name),
+			/** Names of the predefined filters. */
+			available: (): string[] => Object.keys(PREDEFINED_FILTERS),
+			/** `apply: false` only changes the set (heard from the next track / seek). */
+			add: (filter: string | AudioFilter, options: { apply?: boolean } = {}) => run("add", { filter }, options.apply !== false),
+			remove: (name: string, options: { apply?: boolean } = {}) => run("remove", { name }, options.apply !== false),
+			set: (filters: Array<string | AudioFilter>, options: { apply?: boolean } = {}) =>
+				run("set", { filters }, options.apply !== false),
+			clear: (options: { apply?: boolean } = {}) => run("clear", {}, options.apply !== false),
+			toggle: (filter: string | AudioFilter, options: { apply?: boolean } = {}) => {
+				const name = typeof filter === "string" ? filter : filter.name;
+				return stream.getFilters(id).some((f) => f.name === name) ?
+						run("remove", { name }, options.apply !== false)
+					:	run("add", { filter }, options.apply !== false);
+			},
+		};
+	}
+
 	/** @internal state handed to flows (`state.player`). */
 	public handle(): PlayerHandle {
+		const self = this;
 		return {
-			id: this._id,
-			options: this.options,
-			hasFilters: this.hasFilters,
-			volume: this.volume,
-			isPaused: this.isPaused,
-			isPlaying: this.isPlaying,
-			audioPlayer: this.audioPlayer,
-			trackMiddleware: this.trackMiddlewares,
+			get id() {
+				return self._id;
+			},
+			get options() {
+				return self.options;
+			},
+			get hasFilters() {
+				return self.hasFilters;
+			},
+			get volume() {
+				return self.volume;
+			},
+			get isPaused() {
+				return self.isPaused;
+			},
+			get isPlaying() {
+				return self.isPlaying;
+			},
+			get audioPlayer() {
+				return self.audioPlayer;
+			},
+			get trackMiddleware() {
+				return self.trackMiddlewares;
+			},
 		};
 	}
 
@@ -544,15 +617,12 @@ export class Player extends EventEmitter {
 	}
 
 	public async seek(position: number): Promise<boolean> {
-		const track = this.queue.currentTrack;
-		if (!track || track.isLive) return false;
-		const pos = Math.max(0, Math.floor(position));
-		await this.host.flows.run(
-			"stream.reposition",
-			{ playerId: this._id, player: this.handle(), track, position: pos, reason: "seek" },
+		const state = await this.host.flows.run(
+			"seek",
+			{ playerId: this._id, player: this.handle(), position },
 			{ playerId: this._id },
 		);
-		return true;
+		return Boolean(state?.ok);
 	}
 
 	public setVolume(volume: number): boolean {

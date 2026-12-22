@@ -148,6 +148,8 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		if (!ext || typeof ext !== "object") return;
 		const name = ext.name ?? `ext-${this.extensions.size + 1}`;
 		this.extensions.set(name, ext);
+		// lets BaseExtension.debug() write to the manager's debug channel without keeping a player
+		if (typeof ext.bindBus === "function") ext.bindBus(this.bus);
 		if (typeof ext.active === "function") {
 			Promise.resolve(ext.active(this.bus, this)).catch((err) => {
 				this.emit("debug", `[extension:${name}] active() failed: ${err instanceof Error ? err.message : String(err)}`);

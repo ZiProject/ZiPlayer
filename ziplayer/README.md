@@ -475,9 +475,10 @@ Listen to events on `PlayerManager` (`manager.on(event, ...)`):
 | `playerError`                         | `(player, error, track?)`            | Fired when a player-level error occurs             |
 | `connectionError`                     | `(player, error)`                    | Fired when a Discord voice connection errors       |
 | `streamError`                         | `(player, error, track)`             | Fired when stream resolution/reading errors        |
-| `filterApplied`                       | `(player, filter)`                   | Fired when an audio filter is applied              |
+| `filterApplied`                       | `(player, filter)`                   | Fired when an audio filter is added                |
 | `filterRemoved`                       | `(player, filter)`                   | Fired when an audio filter is removed              |
 | `filtersCleared`                      | `(player)`                           | Fired when all audio filters are cleared           |
+| `filtersApplied`                      | `(player, { filters, position })`    | Fired when active filters are applied to playback  |
 | `ttsStart` / `ttsEnd`                 | `(player, payload?)` / `(player)`    | Fired when TTS playback starts or ends             |
 | `forwardModeStart` / `forwardModeEnd` | `(player, leader, reason?)`          | Fired when forward mode starts or ends             |
 | `lyricsCreate` / `lyricsChange`       | `(player, track, lyrics)`            | Fired by lyrics extensions                         |

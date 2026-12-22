@@ -115,6 +115,7 @@ const COMMANDS = [
 	"outputs",
 	"player-id",
 	"filters",
+	"filter [available|add|remove|toggle|set|clear] [names...]",
 	"previous-tracks",
 	"queue",
 	"current",
@@ -189,10 +190,58 @@ async function handleCommand(message) {
 				return message.channel.send(`Player ID: **${player.id}**`);
 			case "filters":
 				return message.channel.send(
-					player.hasFilters ? player.filters.map((filter) => filter.name).join(", ") : "No filters active.",
+					player.filter.isEmpty ?
+						"No filters active."
+					:	`Active filters (${player.filter.size}): ${player.filter.active.map((filter) => filter.name).join(", ")}`,
 				);
 			case "has-filters":
-				return message.channel.send(`Has filters: **${player.hasFilters}**`);
+				return message.channel.send(`Has filters: **${!player.filter.isEmpty}**`);
+			case "filter": {
+				const sub = args[0]?.toLowerCase();
+				const available = player.filter.available();
+				if (!sub || sub === "list") {
+					const active = player.filter.active.map((f) => f.name);
+					return message.channel.send(
+						`Active: ${active.length ? active.join(", ") : "none"}\nAvailable: ${available.join(", ")}`,
+					);
+				}
+				if (sub === "available") {
+					return message.channel.send(`Available filters: ${available.join(", ")}`);
+				}
+				if (sub === "clear") {
+					await player.filter.clear();
+					return message.channel.send("Cleared all filters.");
+				}
+				if (sub === "add") {
+					const name = args[1];
+					if (!name) throw new Error("Usage: !filter add <name>");
+					await player.filter.add(name);
+					return message.channel.send(`Filters: ${player.filter.active.map((f) => f.name).join(", ") || "none"}`);
+				}
+				if (sub === "remove") {
+					const name = args[1];
+					if (!name) throw new Error("Usage: !filter remove <name>");
+					await player.filter.remove(name);
+					return message.channel.send(`Filters: ${player.filter.active.map((f) => f.name).join(", ") || "none"}`);
+				}
+				if (sub === "toggle") {
+					const name = args[1];
+					if (!name) throw new Error("Usage: !filter toggle <name>");
+					await player.filter.toggle(name);
+					return message.channel.send(`Filters: ${player.filter.active.map((f) => f.name).join(", ") || "none"}`);
+				}
+				if (sub === "set") {
+					const names = args
+						.slice(1)
+						.flatMap((v) => v.split(","))
+						.map((v) => v.trim())
+						.filter(Boolean);
+					await player.filter.set(names);
+					return message.channel.send(`Filters: ${player.filter.active.map((f) => f.name).join(", ") || "none"}`);
+				}
+				await player.filter.toggle(sub);
+				return message.channel.send(`Filters: ${player.filter.active.map((f) => f.name).join(", ") || "none"}`);
+			}
 			case "previous-tracks":
 				return message.channel.send(
 					player.previousTracks.length ?
@@ -509,6 +558,8 @@ const managerEvents = [
 	"filterApplied",
 	"filterRemoved",
 	"filtersCleared",
+	"filtersApplied",
+	"seek",
 	"forwardModeStart",
 	"forwardModeEnd",
 	"trackStuck",

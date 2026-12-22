@@ -73,6 +73,12 @@ export function attachEventBridge(bus: Bus, host: EventBridgeHost): () => void {
 				else if (payload?.action === "remove" && payload.filter) emit("filterRemoved", payload.filter);
 				else if (payload?.action === "clear") emit("filtersCleared");
 				break;
+			case "filter.applied":
+				emit("filtersApplied", { filters: payload?.filters ?? [], position: payload?.position ?? 0 });
+				break;
+			case "track.seeked":
+				if (payload?.track) emit("seek", { track: payload.track, position: payload.position ?? 0 });
+				break;
 			case "willPlay":
 				if (payload?.track) emit("willPlay", payload.track, payload.relatedTracks ?? []);
 				break;

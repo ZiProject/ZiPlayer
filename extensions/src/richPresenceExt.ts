@@ -73,7 +73,8 @@ export class richPresenceExt extends BaseExtension {
 	public name = "richPresenceExt";
 	public version = "1.0.0";
 	public priority = 80;
-	public player: Player | null = null;
+	/** Player given to the constructor (legacy form); attached once on `active()`. Not kept afterwards. */
+	private pendingPlayer: Player | null = null;
 
 	private options: Required<RichPresenceOptions>;
 	private socket: net.Socket | null = null;
@@ -91,7 +92,7 @@ export class richPresenceExt extends BaseExtension {
 		super();
 		const opts: RichPresenceOptions = playerOrOptions && !(playerOrOptions instanceof Player) ? playerOrOptions : (options ?? {});
 		if (playerOrOptions instanceof Player) {
-			this.player = playerOrOptions;
+			this.pendingPlayer = playerOrOptions;
 		}
 
 		this.options = {
@@ -137,10 +138,13 @@ export class richPresenceExt extends BaseExtension {
 
 	public active(busOrContext: any): boolean {
 		if (busOrContext && typeof busOrContext.on === "function") {
-			if (this.player) this.attach(this.player.playerId, this.player);
+			const pending = this.pendingPlayer;
+			this.pendingPlayer = null;
+			if (pending) this.attach(pending.playerId, pending);
 			return true;
 		}
-		const player = busOrContext?.player ?? this.player;
+		const player = busOrContext?.player ?? this.pendingPlayer;
+		this.pendingPlayer = null;
 		if (!player) return false;
 		this.attach(player.playerId, player);
 		return true;
@@ -149,7 +153,6 @@ export class richPresenceExt extends BaseExtension {
 	public attach(playerId: string, player: Player): void {
 		this.detach(playerId);
 		this.attachedPlayer = player;
-		this.player = player;
 
 		this.busUnsubs.push(
 			player.bus.on(

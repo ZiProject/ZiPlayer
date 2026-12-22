@@ -10,7 +10,6 @@ export class AiAutoplayExtension extends BaseExtension {
 	public name = "AiAutoplayExtension";
 	public version = "1.1.0";
 	public priority = 100;
-	public player: Player | null = null;
 
 	private readonly playerStates = new Map<Player, { history: Track[]; isAnalyzing: boolean; unsubscribe: () => void }>();
 	private genAI: GoogleGenerativeAI | null = null;
@@ -56,7 +55,6 @@ export class AiAutoplayExtension extends BaseExtension {
 					},
 				);
 			}
-			if (this.player) this.attach(this.player.playerId, this.player);
 			return true;
 		}
 
@@ -68,7 +66,6 @@ export class AiAutoplayExtension extends BaseExtension {
 	}
 
 	public attach(playerId: string, player: Player): void {
-		this.player = player;
 		if (this.playerStates.has(player)) return;
 		const state = { history: [] as Track[], isAnalyzing: false, unsubscribe: () => {} };
 		this.playerStates.set(player, state);
@@ -99,7 +96,6 @@ export class AiAutoplayExtension extends BaseExtension {
 		if (!player) return;
 		this.playerStates.get(player)?.unsubscribe();
 		this.playerStates.delete(player);
-		if (this.player === player) this.player = this.playerStates.keys().next().value ?? null;
 	}
 
 	public onDestroy(context?: ExtensionContext): void {
@@ -115,7 +111,6 @@ export class AiAutoplayExtension extends BaseExtension {
 			state.unsubscribe();
 		}
 		this.playerStates.clear();
-		this.player = null;
 		this.unregSearch?.();
 		this.unregSearch = null;
 	}

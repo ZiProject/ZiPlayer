@@ -83,7 +83,7 @@ export class RecoveryController {
 							playerId,
 							player: ctx.input?.player,
 							track: cur.activeTrack,
-							position: cur.activeResource?.playbackDuration ?? 0,
+							position: this.audio.getPlaybackDurationMs(playerId),
 							reason: "stuck",
 						});
 					}

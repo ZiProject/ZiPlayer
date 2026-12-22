@@ -38,6 +38,8 @@ interface AudioSlot {
 	volume: number;
 	loudness?: PlayerOptions["loudnessNormalization"];
 	sessionId: number;
+	/** Where in the track the current resource starts (seek / filter / recovery reposition); `playbackDuration` restarts at 0. */
+	startOffsetMs: number;
 	suppressEnd: boolean;
 	disposed: boolean;
 }
@@ -73,6 +75,7 @@ export class AudioController {
 				volume: this.clampVolume(opts.volume ?? 100),
 				loudness: opts.loudness,
 				sessionId: 0,
+				startOffsetMs: 0,
 				suppressEnd: false,
 				disposed: false,
 			};
@@ -119,11 +122,12 @@ export class AudioController {
 	public getPlaybackDurationMs(playerId: string): number {
 		const slot = this.slots.get(playerId);
 		if (!slot) return 0;
+		let played = slot.activeResource?.playbackDuration ?? 0;
 		if (slot.mixer && slot.mixerSlotId) {
 			const pos = slot.mixer.positionMs(slot.mixerSlotId);
-			if (pos !== null) return pos;
+			if (pos !== null) played = pos;
 		}
-		return slot.activeResource?.playbackDuration ?? 0;
+		return slot.startOffsetMs + played;
 	}
 
 	public setVolume(playerId: string, volume: number): boolean {
@@ -135,18 +139,6 @@ export class AudioController {
 			slot.mixer.setMasterGain(slot.volume / 100);
 		} else if (slot.activeResource?.volume) {
 			slot.activeResource.volume.setVolume(this.computeTargetVolume(playerId, slot.activeTrack));
-		} else if (slot.activeStream?.setVolume) {
-			try {
-				const res = slot.activeStream.setVolume(this.computeTargetVolume(playerId, slot.activeTrack));
-				if (res && typeof (res as Promise<void>).catch === "function") {
-					(res as Promise<void>).catch((err) => {
-						this.b.emit(playerId, "track.error", { error: err, track: slot.activeTrack });
-					});
-				}
-			} catch (err) {
-				this.b.emit(playerId, "track.error", { error: err, track: slot.activeTrack });
-				return false;
-			}
 		}
 		if (slot.volume !== oldVolume) {
 			this.b.emit(playerId, "volume.changed", { oldVolume, newVolume: slot.volume });
@@ -245,7 +237,7 @@ export class AudioController {
 
 			if (oldState.status !== AudioPlayerStatus.Idle && newState.status === AudioPlayerStatus.Idle) {
 				const finishedTrack = slot.activeTrack;
-				const playedMs = slot.activeResource?.playbackDuration ?? 0;
+				const playedMs = this.getPlaybackDurationMs(playerId);
 				const sessionId = slot.sessionId;
 				slot.activeResource = null;
 				if (slot.mixer) {
@@ -309,11 +301,10 @@ export class AudioController {
 				}
 				return slot.mixerResource;
 			}
-			const isFfmpegManaged = Boolean(streamInfo.ffmpegManaged);
 			const resource = createAudioResource(streamInfo.stream, {
 				inputType,
 				metadata: (track ?? null) as Track,
-				inlineVolume: !isFfmpegManaged,
+				inlineVolume: true,
 				silencePaddingFrames: 150,
 			});
 			for (const edge of (resource as any).edges ?? []) {
@@ -331,27 +322,21 @@ export class AudioController {
 			// Start at 0 if fade.in will ramp volume, otherwise set target volume immediately
 			if (resource.volume) {
 				resource.volume.setVolume(crossfadeEnabled ? 0 : this.computeTargetVolume(playerId, track));
-			} else if (isFfmpegManaged && streamInfo.setVolume) {
-				const target = this.computeTargetVolume(playerId, track);
-				const base = slot.volume / 100;
-				if (Math.abs(target - base) > 0.0001) {
-					try {
-						const res = streamInfo.setVolume(target);
-						if (res && typeof (res as Promise<void>).catch === "function") {
-							(res as Promise<void>).catch((err) => {
-								this.b.emit(playerId, "track.error", { error: err, track });
-							});
-						}
-					} catch (err) {
-						this.b.emit(playerId, "track.error", { error: err, track });
-					}
-				}
 			}
 			if (ctx.input) ctx.input.resource = resource;
 			this.b.debug(
-				`resource created (player=${playerId}, type=${inputType}, inlineVolume=${!isFfmpegManaged}, track="${track?.title ?? "unknown"}")`,
+				`resource created (player=${playerId}, type=${inputType}, inlineVolume=${Boolean(resource.volume)}, track="${track?.title ?? "unknown"}")`,
 			);
 			return resource;
+		});
+
+		// Where playback currently is: the flows for filter / seek rebuild the stream from here.
+		this.b.reg("playback.position", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!playerId || !slot) return { track: null, position: 0, active: false };
+			const active = Boolean(slot.mixer && slot.mixerSlotId) || Boolean(slot.activeResource && !slot.activeResource.ended);
+			return { track: slot.activeTrack, position: this.getPlaybackDurationMs(playerId), active };
 		});
 
 		this.b.reg("audio.play", (ctx: ExecContext<PlayFlowState>) => {
@@ -373,6 +358,7 @@ export class AudioController {
 			}
 			slot.sessionId++;
 			if (ctx.input) ctx.input.sessionId = slot.sessionId;
+			slot.startOffsetMs = Math.max(0, Number(ctx.input?.position) || 0);
 			slot.activeTrack = track;
 			slot.activeStream = ctx.input?.stream ?? null;
 			slot.suppressEnd = false;

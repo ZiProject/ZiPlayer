@@ -97,6 +97,37 @@ stream.reposition lane=stream(replace)
 └─ fade.in  [timeout=0ms optional]  <- FadeController?
 ```
 
+## `seek`
+
+```text
+seek lane=seek(replace)
+├─ playback.position  [out=at]  <- AudioController
+├─ code seek.validate
+└─ if if#2
+   ├─ then
+   │  ├─ stream.reposition  <- flow:stream.reposition
+   │  └─ emit track.seeked
+```
+
+## `filter.apply`
+
+```text
+filter.apply lane=filter(queue)
+├─ filter.get  [out=before]  <- StreamController
+├─ filter.set  [out=filters when]  <- StreamController
+├─ filter.add  [out=filters when]  <- StreamController
+├─ filter.remove  [out=filters when]  <- StreamController
+├─ filter.clear  [out=filters when]  <- StreamController
+├─ code filter.diff
+└─ if if#6
+   ├─ then
+   │  ├─ playback.position  [out=at]  <- AudioController
+   │  └─ if if#1
+   │     ├─ then
+   │     │  ├─ stream.reposition  [out=repositioned]  <- flow:stream.reposition
+   │     │  └─ emit filter.applied
+```
+
 ## `conn.connect`
 
 ```text

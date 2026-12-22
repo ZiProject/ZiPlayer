@@ -1215,7 +1215,8 @@ export const createDebugLogger = (debug: boolean, prefix: string) => {
 export class lavalinkExt extends BaseExtension {
 	name = "lavalinkExt";
 	version = "1.0.0";
-	player: Player | null = null;
+	/** Player given to the constructor (legacy form); attached once on `active()`. Not kept afterwards. */
+	private pendingPlayer: Player | null = null;
 
 	// Core managers
 	private nodeManager: NodeManager;
@@ -1251,7 +1252,7 @@ export class lavalinkExt extends BaseExtension {
 			throw new Error("lavalinkExt requires at least one Lavalink node configuration");
 		}
 
-		this.player = player;
+		this.pendingPlayer = player;
 		this.options = {
 			searchPrefix: "scsearch",
 			nodeSort: "players",
@@ -1298,7 +1299,9 @@ export class lavalinkExt extends BaseExtension {
 				this.registerBusHandlers(this.busOwner);
 			}
 			if (this.client) this.bindClient(this.client);
-			if (this.player) this.attachToPlayer(this.player);
+			const pending = this.pendingPlayer;
+			this.pendingPlayer = null;
+			if (pending) this.attachToPlayer(pending);
 			this.startUpdateLoop();
 			await this.initializeNodes();
 			return true;
@@ -1311,7 +1314,8 @@ export class lavalinkExt extends BaseExtension {
 			this.client = providedClient;
 		}
 		if (this.client) this.bindClient(this.client);
-		const player = (busOrContext?.player as Player | undefined) || this.player;
+		const player = (busOrContext?.player as Player | undefined) || this.pendingPlayer;
+		this.pendingPlayer = null;
 		if (player) {
 			this.attachToPlayer(player);
 		}
@@ -1370,8 +1374,8 @@ export class lavalinkExt extends BaseExtension {
 				const track = ctx.input?.track as Track | undefined;
 				const player =
 					playerId ?
-						(this.manager?.get(playerId) ?? (this.player?.playerId === playerId ? this.player : undefined))
-					:	this.player;
+						(this.manager?.get(playerId) ?? this.playerStateManager.getAllPlayers().find((p) => p.playerId === playerId))
+					:	undefined;
 				if (!player || !track) return undefined;
 				const stream = await this.provideStream(
 					{ playerId: player.playerId, bus: this.bus!, player, manager: this.manager },
@@ -1621,7 +1625,6 @@ export class lavalinkExt extends BaseExtension {
 
 	private attachToPlayer(player: Player): void {
 		if (!player) return;
-		this.player = this.player ?? player;
 		this.playerStateManager.attachPlayer(player);
 
 		if (!this.manager) {

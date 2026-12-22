@@ -3,7 +3,6 @@ import { spawn, type ChildProcess } from "child_process";
 import ffmpegStaticPath from "ffmpeg-static";
 import type { Readable } from "stream";
 import { resolveFfmpegExecutable } from "../audio/ffmpegLimits";
-import { allocateLocalPort, FfmpegVolumeControl, probeAzmqSupport } from "../audio/ffmpegVolume";
 import { openSafeHttpStream } from "../audio/urlSafety";
 import type { Bus, ExecContext, BusOwner } from "../bus";
 import { PREDEFINED_FILTERS, normalizeStreamInfo } from "../types";
@@ -157,7 +156,7 @@ export class StreamController {
 		filterString: string,
 		positionMs: number,
 		signal?: AbortSignal,
-		options: { pcm?: boolean; initialGain?: number } = {},
+		options: { pcm?: boolean } = {},
 	): Promise<StreamInfo> {
 		this.killFfmpeg(slot);
 		const executable = resolveFfmpegExecutable(slot.ffmpegPath, ffmpegStaticPath);
@@ -170,20 +169,10 @@ export class StreamController {
 		}
 
 		const pcmMode = Boolean(options.pcm);
-		const initialGain = Number.isFinite(options.initialGain) ? Math.max(0, Number(options.initialGain)) : 1;
-		const azmqSupported = !pcmMode && probeAzmqSupport(executable);
-		let volCtrl: FfmpegVolumeControl | null = null;
-		let effectiveFilter = filterString;
-
-		if (!pcmMode && azmqSupported) {
-			const port = await allocateLocalPort();
-			volCtrl = new FfmpegVolumeControl(port);
-			const azmqChain = `azmq=b=tcp\\://127.0.0.1\\:${port},volume@zi_vol=volume=${initialGain.toFixed(4)}`;
-			effectiveFilter = effectiveFilter ? `${effectiveFilter},${azmqChain}` : azmqChain;
-		} else if (!pcmMode && initialGain !== 1) {
-			const staticVol = `volume=volume=${initialGain.toFixed(4)}`;
-			effectiveFilter = effectiveFilter ? `${effectiveFilter},${staticVol}` : staticVol;
-		}
+		// Volume is not applied here: the output is handed to createAudioResource with inlineVolume (a second ffmpeg), which
+		// keeps volume changes immediate. Putting a gain inside this process would only be heard after everything already
+		// encoded in the pipes (several seconds) has played.
+		const effectiveFilter = filterString;
 
 		const args = ["-hide_banner", "-loglevel", "error"];
 		if (typeof source === "string") {
@@ -203,10 +192,16 @@ export class StreamController {
 		const proc = spawn(executable, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
 		slot.ffmpegProcess = proc;
 		const output = proc.stdout;
-		if (!output) {
-			volCtrl?.close();
-			throw new Error("FFmpeg stdout unavailable");
-		}
+		if (!output) throw new Error("FFmpeg stdout unavailable");
+
+		// A missing/non-executable binary (ENOENT, EACCES) is reported as an 'error' event of the child process; without a
+		// listener it becomes an uncaught exception that takes the whole process down.
+		output.on("error", () => {});
+		proc.once("error", (error) => {
+			if (slot.ffmpegProcess === proc) slot.ffmpegProcess = null;
+			if (!output.destroyed) output.destroy(error);
+			this.b.warn(`ffmpeg failed to start (${executable}): ${error.message}`);
+		});
 
 		if (typeof source !== "string") {
 			source.pipe(proc.stdin!).on("error", () => {});
@@ -216,7 +211,6 @@ export class StreamController {
 		}
 
 		const onAbort = () => {
-			volCtrl?.close();
 			if (slot.ffmpegProcess === proc) this.killFfmpeg(slot);
 			if (!output.destroyed) output.destroy();
 		};
@@ -224,7 +218,6 @@ export class StreamController {
 		else signal?.addEventListener("abort", onAbort, { once: true });
 
 		proc.once("exit", () => {
-			volCtrl?.close();
 			if (slot.ffmpegProcess === proc) slot.ffmpegProcess = null;
 			signal?.removeEventListener("abort", onAbort);
 		});
@@ -238,14 +231,7 @@ export class StreamController {
 			streamType: outType,
 			inputType: outType,
 			ffmpegManaged: true,
-			setVolume:
-				pcmMode ? undefined
-				: volCtrl ? (gain: number) => volCtrl!.setVolume(gain)
-				: () => {
-						throw new Error(`FFmpeg binary "${executable}" does not support runtime volume control (azmq filter unavailable)`);
-					},
 			destroy: () => {
-				volCtrl?.close();
 				if (slot.ffmpegProcess === proc) this.killFfmpeg(slot);
 				if (!output.destroyed) output.destroy();
 				void prevDestroy?.();
@@ -327,14 +313,10 @@ export class StreamController {
 				this.b.debug(`stream.filter skipped (player=${playerId}, no filters/seek/pcm needed)`);
 				return streamInfo;
 			}
-			const initialGain = typeof ctx.input?.player?.volume === "number" ? ctx.input.player.volume / 100 : 1;
 			this.b.debug(
 				`stream.filter spawning ffmpeg (player=${playerId}, filters="${filterString || "none"}", seekMs=${position}, pcm=${wantPcm})`,
 			);
-			const filtered = await this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal, {
-				pcm: wantPcm,
-				initialGain,
-			});
+			const filtered = await this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal, { pcm: wantPcm });
 			slot.current = filtered;
 			if (ctx.input) ctx.input.stream = filtered;
 			return filtered;
@@ -346,6 +328,11 @@ export class StreamController {
 			const had = Boolean(this.slots.get(playerId)?.current);
 			this.destroySlotStream(playerId);
 			this.b.debug(`stream.destroy (player=${playerId}, hadStream=${had})`);
+		});
+
+		this.b.reg("filter.get", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			return playerId ? this.getFilters(playerId) : [];
 		});
 
 		this.b.reg("filter.set", (ctx: ExecContext<{ playerId?: string; filters: (string | AudioFilter)[]; position?: number }>) => {

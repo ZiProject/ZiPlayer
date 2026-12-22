@@ -418,6 +418,7 @@ export interface ManagerEvents {
 	filterApplied: [player: Player, filter: AudioFilter];
 	filterRemoved: [player: Player, filter: AudioFilter];
 	filtersCleared: [player: Player];
+	filtersApplied: [player: Player, payload: { filters: AudioFilter[]; position: number }];
 	lyricsCreate: [player: Player, track: Track, lyrics: any];
 	lyricsChange: [player: Player, track: Track, lyrics: any];
 	voiceCreate: [player: Player, evt: any];

@@ -189,7 +189,7 @@ export class FadeController {
 						this.watchers.delete(playerId);
 						return;
 					}
-					const playedMs = slot.mixer ? this.audio.getPlaybackDurationMs(playerId) : resource.playbackDuration;
+					const playedMs = this.audio.getPlaybackDurationMs(playerId);
 					const remainingMs = track.duration - playedMs;
 					if (slot.mixer) {
 						if (remainingMs <= fadeMs) {

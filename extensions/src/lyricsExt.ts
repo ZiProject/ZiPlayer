@@ -56,17 +56,22 @@ export interface LyricsResult {
 type LyricsLine = { timeMs: number; text: string };
 
 interface LyricsSchedule {
+	trackKey: string;
 	timer: NodeJS.Timeout | null;
-	startAt: number;
+	basePositionMs: number;
+	basePlayerMs: number;
+	anchoredAt: number;
 	pausedAt?: number;
-	pausedDuration: number;
+	speed: number;
 	lines: LyricsLine[];
 	nextIndex: number;
+	lastEmittedIndex: number;
 	result: LyricsResult;
 }
 
 interface LyricsPlayerBinding {
 	manager?: PlayerManager;
+	pendingFetchKey?: string;
 	unsubscribers: Array<() => void>;
 }
 
@@ -106,7 +111,8 @@ interface LyricsPlayerBinding {
 export class lyricsExt extends BaseExtension {
 	name = "lyricsExt";
 	version = "1.0.0";
-	player: Player | null = null;
+	/** Player given to the constructor (legacy form); attached once on `active()`. Not kept afterwards. */
+	private pendingPlayer: Player | null = null;
 	private readonly bindings = new Map<Player, LyricsPlayerBinding>();
 
 	private options: LyricsOptions;
@@ -136,7 +142,7 @@ export class lyricsExt extends BaseExtension {
 	 */
 	constructor(player: Player | null = null, opts?: Partial<LyricsOptions>) {
 		super();
-		this.player = player;
+		this.pendingPlayer = player;
 		this.options = {
 			provider: "lrclib",
 			includeSynced: true,
@@ -168,12 +174,10 @@ export class lyricsExt extends BaseExtension {
 		if (busOrContext && typeof busOrContext.on === "function") {
 			this.bus = busOrContext as Bus;
 			if (manager) this.manager = manager;
-			if (this.player) {
-				this.attach(this.player.playerId, this.player);
-			}
+			this.attachPending();
 			return true;
 		}
-		const player = (busOrContext?.player as Player | undefined) ?? this.player;
+		const player = (busOrContext?.player as Player | undefined) ?? this.takePending();
 		const mgr = (busOrContext?.manager as PlayerManager | undefined) ?? manager;
 		if (mgr) this.manager = mgr;
 		if (!player) return false;
@@ -181,8 +185,18 @@ export class lyricsExt extends BaseExtension {
 		return true;
 	}
 
+	private takePending(): Player | null {
+		const player = this.pendingPlayer;
+		this.pendingPlayer = null;
+		return player;
+	}
+
+	private attachPending(): void {
+		const player = this.takePending();
+		if (player) this.attach(player.playerId, player);
+	}
+
 	attach(playerId: string, player: Player): void {
-		this.player = player;
 		if (!this.options.autoFetchOnTrackStart || this.bindings.has(player)) return;
 
 		this.debug(`Wiring track.started for guild=${player.guildId}`);
@@ -192,7 +206,35 @@ export class lyricsExt extends BaseExtension {
 			player.bus.on(
 				"track.started",
 				(payload: any) => {
-					if (payload?.track) void this.handleTrackStart(player, binding, payload.track);
+					if (!payload?.track) return;
+					const key = this.getTrackKey(payload.track);
+					const sched = this.schedules.get(player.guildId);
+					if (sched && sched.trackKey === key) {
+						const pos = Math.max(0, player.getTime?.().current ?? 0);
+						const speed = this.getPlaybackSpeed(player.filter?.active);
+						this.syncLineSchedule(player, pos, speed);
+						return;
+					}
+					if (binding.pendingFetchKey === key) return;
+					void this.handleTrackStart(player, binding, payload.track);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"track.seeked",
+				(payload: any) => {
+					const pos = typeof payload?.position === "number" ? payload.position : (player.getTime?.().current ?? 0);
+					const speed = this.getPlaybackSpeed(player.filter?.active);
+					this.syncLineSchedule(player, pos, speed);
+				},
+				{ playerId },
+			),
+			player.bus.on(
+				"filter.applied",
+				(payload: any) => {
+					const pos = typeof payload?.position === "number" ? payload.position : (player.getTime?.().current ?? 0);
+					const speed = this.getPlaybackSpeed(payload?.filters ?? player.filter?.active);
+					this.syncLineSchedule(player, pos, speed);
 				},
 				{ playerId },
 			),
@@ -243,11 +285,15 @@ export class lyricsExt extends BaseExtension {
 	}
 
 	private async handleTrackStart(player: Player, binding: LyricsPlayerBinding, track: Track): Promise<void> {
-		const startedAt = Date.now();
-		this.debug(`trackStart: ${track?.title ?? "<unknown>"} @${startedAt}`);
+		const trackKey = this.getTrackKey(track);
+		binding.pendingFetchKey = trackKey;
+		this.debug(`trackStart: ${track?.title ?? "<unknown>"} pos=${player.getTime?.().current ?? 0}ms`);
 		try {
 			const res = await this.fetch(track).catch(() => undefined);
+			if (binding.pendingFetchKey === trackKey) binding.pendingFetchKey = undefined;
 			if (!res || this.bindings.get(player) !== binding || player.isDestroyed) return;
+			const currentTrack = player.queue?.currentTrack;
+			if (currentTrack && this.getTrackKey(currentTrack) !== trackKey) return;
 
 			track.metadata = track.metadata || {};
 			(track.metadata as any).lyrics = {
@@ -267,8 +313,13 @@ export class lyricsExt extends BaseExtension {
 				(player as any)?.emit?.("lyricsChange", track, res);
 			}
 
-			if (res.synced) this.startLineSchedule(player, track, res, res.synced, startedAt);
+			if (res.synced) {
+				const initialPos = Math.max(0, player.getTime?.().current ?? 0);
+				const speed = this.getPlaybackSpeed(player.filter?.active);
+				this.startLineSchedule(player, track, res, res.synced, initialPos, speed);
+			}
 		} catch (e: any) {
+			if (binding.pendingFetchKey === trackKey) binding.pendingFetchKey = undefined;
 			this.debug(`lyrics error: ${e?.message || e}`);
 		}
 	}
@@ -280,7 +331,6 @@ export class lyricsExt extends BaseExtension {
 			this.bindings.delete(player);
 		}
 		this.clearLineSchedule(player);
-		if (this.player === player) this.player = [...this.bindings.keys()].at(-1) ?? null;
 	}
 
 	/**
@@ -309,9 +359,9 @@ export class lyricsExt extends BaseExtension {
 	 *   }
 	 * }
 	 */
-	async fetch(track?: Track, override?: Partial<LyricsOptions>): Promise<LyricsResult | null> {
+	async fetch(track?: Track, override?: Partial<LyricsOptions>, player?: Player): Promise<LyricsResult | null> {
 		const use: LyricsOptions = { ...this.options, ...(override || {}) } as LyricsOptions;
-		if (!track) track = this.player?.queue.currentTrack ?? (undefined as any);
+		if (!track) track = player?.queue.currentTrack ?? (undefined as any);
 		if (!track) return null;
 
 		// Extract best guess for artist/title
@@ -390,7 +440,39 @@ export class lyricsExt extends BaseExtension {
 	}
 
 	// --- Scheduling per-line updates ---
-	private startLineSchedule(player: Player, _track: Track, result: LyricsResult, lrc: string, startedAt: number) {
+	private getTrackKey(track: Track): string {
+		return track?.id || track?.url || track?.title || "";
+	}
+
+	private getPlaybackSpeed(filters?: Array<{ ffmpegFilter?: string }>): number {
+		let speed = 1;
+		for (const f of filters ?? []) {
+			const expr = f?.ffmpegFilter;
+			if (!expr) continue;
+			for (const m of expr.matchAll(/\batempo\s*=\s*([0-9]+(?:\.[0-9]+)?)/gi)) {
+				const v = Number(m[1]);
+				if (Number.isFinite(v) && v > 0) speed *= v;
+			}
+			for (const m of expr.matchAll(/\basetrate\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*\*\s*([0-9]+(?:\.[0-9]+)?)/gi)) {
+				const v = Number(m[2]);
+				if (Number.isFinite(v) && v > 0) speed *= v;
+			}
+		}
+		return Number.isFinite(speed) && speed > 0 ? speed : 1;
+	}
+
+	private getElapsedMs(player: Player, sched: LyricsSchedule): number {
+		if (sched.pausedAt !== undefined) return sched.basePositionMs;
+		const playerTime = player.getTime?.().current;
+		if (typeof playerTime === "number" && Number.isFinite(playerTime)) {
+			if (playerTime > sched.basePlayerMs || player.audioPlayer?.state?.status === "playing") {
+				return sched.basePositionMs + Math.max(0, playerTime - sched.basePlayerMs) * sched.speed;
+			}
+		}
+		return sched.basePositionMs + (Date.now() - sched.anchoredAt) * sched.speed;
+	}
+
+	private startLineSchedule(player: Player, track: Track, result: LyricsResult, lrc: string, initialPosMs: number, speed = 1) {
 		if (!lrc) return;
 		const guildId = player.guildId;
 		this.clearLineSchedule(player);
@@ -400,60 +482,67 @@ export class lyricsExt extends BaseExtension {
 			return;
 		}
 		const schedule: LyricsSchedule = {
+			trackKey: this.getTrackKey(track),
 			timer: null,
-			startAt: startedAt,
-			pausedDuration: 0,
+			basePositionMs: Math.max(0, initialPosMs),
+			basePlayerMs: Math.max(0, player.getTime?.().current ?? initialPosMs),
+			anchoredAt: Date.now(),
+			speed,
 			lines,
 			nextIndex: 0,
+			lastEmittedIndex: -1,
 			result,
 		};
 		this.schedules.set(guildId, schedule);
-		this.debug(`schedule: ${lines.length} lines; startAt=${startedAt}`);
+		this.debug(`schedule: ${lines.length} lines; pos=${schedule.basePositionMs}ms speed=${speed}`);
+		this.syncLineSchedule(player, schedule.basePositionMs, speed);
+	}
 
-		// Emit immediate line if already passed due to fetch delay
-		const elapsed = Date.now() - startedAt;
+	private syncLineSchedule(player: Player, positionMs: number, speed = 1): void {
+		const sched = this.schedules.get(player.guildId);
+		if (!sched) return;
+		if (sched.timer) {
+			clearTimeout(sched.timer);
+			sched.timer = null;
+		}
+		const clampedPos = Math.max(0, Number.isFinite(positionMs) ? positionMs : 0);
+		sched.basePositionMs = clampedPos;
+		sched.basePlayerMs = Math.max(0, player.getTime?.().current ?? clampedPos);
+		sched.anchoredAt = Date.now();
+		sched.speed = Number.isFinite(speed) && speed > 0 ? speed : 1;
+
 		let currentIdx = -1;
-		for (let i = 0; i < lines.length; i++) {
-			if (lines[i].timeMs <= elapsed) currentIdx = i;
+		for (let i = 0; i < sched.lines.length; i++) {
+			if (sched.lines[i].timeMs <= sched.basePositionMs) currentIdx = i;
 			else break;
 		}
-		if (currentIdx >= 0) {
-			this.debug(`immediate emit at idx=${currentIdx} (elapsed=${elapsed}ms)`);
-			this.emitLineAtIndex(player, lines, currentIdx, result);
-			schedule.nextIndex = currentIdx + 1;
+		sched.nextIndex = currentIdx + 1;
+		if (currentIdx >= 0 && currentIdx !== sched.lastEmittedIndex) {
+			sched.lastEmittedIndex = currentIdx;
+			this.debug(`sync emit at idx=${currentIdx} (pos=${sched.basePositionMs}ms, speed=${sched.speed})`);
+			this.emitLineAtIndex(player, sched.lines, currentIdx, sched.result);
 		}
-		this.scheduleNextLine(player, schedule);
+		this.scheduleNextLine(player, sched);
 	}
 
 	private pauseLineSchedule(player: Player) {
 		const sched = this.schedules.get(player.guildId);
-		if (!sched) return;
+		if (!sched || sched.pausedAt !== undefined) return;
 
 		if (sched.timer) clearTimeout(sched.timer);
 		sched.timer = null;
+		sched.basePositionMs = this.getElapsedMs(player, sched);
 		sched.pausedAt = Date.now();
-		this.debug(`paused lyrics sync at=${sched.pausedAt}`);
+		this.debug(`paused lyrics sync at=${sched.pausedAt} pos=${sched.basePositionMs}ms`);
 	}
 
 	private resumeLineSchedule(player: Player) {
 		const sched = this.schedules.get(player.guildId);
 		if (!sched || sched.pausedAt === undefined) return;
 
-		sched.pausedDuration += Date.now() - sched.pausedAt;
 		sched.pausedAt = undefined;
-		const elapsed = Date.now() - sched.startAt - sched.pausedDuration;
-		let currentIdx = -1;
-		for (let i = 0; i < sched.lines.length; i++) {
-			if (sched.lines[i].timeMs <= elapsed) currentIdx = i;
-			else break;
-		}
-
-		if (currentIdx >= sched.nextIndex) {
-			this.debug(`resume emit at idx=${currentIdx} (elapsed=${elapsed}ms)`);
-			this.emitLineAtIndex(player, sched.lines, currentIdx, sched.result);
-			sched.nextIndex = currentIdx + 1;
-		}
-		this.scheduleNextLine(player, sched);
+		const speed = this.getPlaybackSpeed(player.filter?.active);
+		this.syncLineSchedule(player, sched.basePositionMs, speed);
 	}
 
 	private scheduleNextLine(player: Player, sched: LyricsSchedule): void {
@@ -464,17 +553,16 @@ export class lyricsExt extends BaseExtension {
 			return;
 		}
 
-		const elapsed = Date.now() - sched.startAt - sched.pausedDuration;
-		sched.timer = setTimeout(
-			() => {
-				sched.timer = null;
-				if (this.schedules.get(player.guildId) !== sched) return;
-				const index = sched.nextIndex++;
-				this.emitLineAtIndex(player, sched.lines, index, sched.result);
-				this.scheduleNextLine(player, sched);
-			},
-			Math.max(0, line.timeMs - elapsed),
-		);
+		const elapsed = this.getElapsedMs(player, sched);
+		const delayMs = Math.max(0, Math.round((line.timeMs - elapsed) / sched.speed));
+		sched.timer = setTimeout(() => {
+			sched.timer = null;
+			if (this.schedules.get(player.guildId) !== sched) return;
+			const index = sched.nextIndex++;
+			sched.lastEmittedIndex = index;
+			this.emitLineAtIndex(player, sched.lines, index, sched.result);
+			this.scheduleNextLine(player, sched);
+		}, delayMs);
 	}
 
 	private emitLineAtIndex(player: Player, lines: LyricsLine[], idx: number, result?: LyricsResult): void {
