@@ -57,12 +57,24 @@ export class PlayController {
 		this.slots.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		this.slots.clear();
 	}
 
 	private register(): void {
+		this.b.on("track.started", (_payload, meta) => {
+			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
+			if (slot) slot.paused = false;
+		});
+
 		this.b.reg("input.normalize", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) throw new Error("playerId is required");
@@ -72,8 +84,7 @@ export class PlayController {
 
 			const state = ctx.input;
 			const qEntry = this.queue.ensure(playerId);
-			const audioSlot = this.audio.get(playerId);
-			state.alreadyPlaying = Boolean(qEntry.currentTrack && (audioSlot?.activeResource || this.isPaused(playerId)));
+			state.alreadyPlaying = Boolean(qEntry.currentTrack);
 			state.queueVersion = qEntry.version;
 
 			const raw = state.query;
@@ -98,12 +109,14 @@ export class PlayController {
 		this.b.reg("play.pause", async (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
+			const audioSlot = this.audio.get(playerId);
+			const qEntry = this.queue.get(playerId);
+			if (!audioSlot?.activeResource && !qEntry?.currentTrack) return false;
 			const slot = this.ensure(playerId);
 			const wasPaused = slot.paused;
 			slot.paused = true;
 			const vals = await ctx.exec("audio.pause", { playerId });
 			const ok = Boolean(vals.at(-1));
-			const audioSlot = this.audio.get(playerId);
 			if (!ok && !wasPaused && audioSlot?.activeResource) {
 				this.b.emit(playerId, "player.paused", { track: audioSlot.activeTrack });
 				return true;
@@ -132,8 +145,10 @@ export class PlayController {
 			if (!playerId) return;
 			const slot = this.ensure(playerId);
 			slot.paused = false;
+			this.bus.abortPlayer(playerId);
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
+			await ctx.try("preload.cancel", { playerId }, { playerId });
 			const qEntry = this.queue.get(playerId);
 			if (qEntry) {
 				qEntry.currentTrack = null;

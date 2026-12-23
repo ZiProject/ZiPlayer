@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import { isBusExecError, type Bus, type BusOwner, type ExecContext } from "../bus";
 import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
 
@@ -47,7 +47,12 @@ export class FlowController {
 			await ctx.exec("stream.destroy", { playerId });
 			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
 			if (next) {
-				await ctx.exec("play.start", { ...ctx.input, playerId, track: next });
+				try {
+					await ctx.exec("play.start", { ...ctx.input, playerId, track: next });
+				} catch (err) {
+					if (isBusExecError(err) && err.code === "LANE_REPLACED") return null;
+					throw err;
+				}
 				return next;
 			}
 			await ctx.exec("idle.begin", { playerId });
@@ -62,7 +67,12 @@ export class FlowController {
 			if (!prev) return null;
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
-			await ctx.exec("play.start", { ...ctx.input, playerId, track: prev });
+			try {
+				await ctx.exec("play.start", { ...ctx.input, playerId, track: prev });
+			} catch (err) {
+				if (isBusExecError(err) && err.code === "LANE_REPLACED") return null;
+				throw err;
+			}
 			return prev;
 		});
 	}

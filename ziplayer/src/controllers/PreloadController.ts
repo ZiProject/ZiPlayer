@@ -28,6 +28,12 @@ export class PreloadController {
 		if (!entry) return null;
 		if (entry.track.url !== track.url && entry.track.id !== track.id) return null;
 		this.cache.delete(playerId);
+		if (entry.stream.stream && (entry.stream.stream.destroyed || entry.stream.stream.errored)) {
+			try {
+				void entry.stream.destroy?.();
+			} catch {}
+			return null;
+		}
 		return entry.stream;
 	}
 
@@ -41,12 +47,37 @@ export class PreloadController {
 		}
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const entry = this.cache.get(oldId);
+		if (!entry) return;
+		this.cache.delete(oldId);
+		this.cache.set(newId, entry);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		for (const id of [...this.cache.keys()]) this.detach(id);
 	}
 
 	private register(): void {
+		this.b.reg(
+			"stream.get",
+			(ctx: ExecContext<PlayFlowState & { usePreload?: boolean }>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				const track = ctx.input?.track;
+				if (!playerId || !track) return undefined;
+				if (ctx.input?.usePreload === false) return undefined;
+				if (typeof ctx.input?.position === "number" && ctx.input.position > 0) return undefined;
+				const cached = this.take(playerId, track);
+				if (cached) {
+					this.b.debug(`stream.get preload hit "${track.title}" (player=${playerId})`);
+					return cached;
+				}
+				return undefined;
+			},
+			{ id: "stream.get:preload", stage: "main", priority: 1_000_000, optional: true },
+		);
+
 		this.b.reg(
 			"preload.run",
 			async (ctx: ExecContext<PlayFlowState>) => {
@@ -69,7 +100,11 @@ export class PreloadController {
 				}
 				this.detach(playerId);
 				this.b.debug(`preload.run fetching "${target.title}" (player=${playerId})`);
-				const res = await ctx.try<StreamInfo>("stream.get", { playerId, track: target }, { mode: "first" });
+				const res = await ctx.try<StreamInfo>(
+					"stream.get",
+					{ playerId, track: target, usePreload: false },
+					{ mode: "first" },
+				);
 				if (res.ok && res.value) {
 					this.cache.set(playerId, { track: target, stream: res.value });
 					this.b.debug(`preload.run ready "${target.title}" (player=${playerId})`);

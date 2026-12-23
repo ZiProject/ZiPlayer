@@ -115,11 +115,24 @@ export function inferStreamType(info: Partial<RawStreamInfo>): StreamType {
 	return "arbitrary" as StreamType;
 }
 
+const guardedStreams = new WeakSet<object>();
+
+/**
+ * A stream may fail while nobody is consuming it yet (e.g. a preloaded track). Without an 'error' listener that would
+ * crash the process. Consumers still receive the error through their own listeners / pipeline.
+ */
+function guardStreamErrors(stream: unknown): void {
+	if (!stream || typeof (stream as NodeJS.EventEmitter).on !== "function" || guardedStreams.has(stream as object)) return;
+	guardedStreams.add(stream as object);
+	(stream as NodeJS.EventEmitter).on("error", () => {});
+}
+
 export function normalizeStreamInfo(requestedTrack: Track, info: RawStreamInfo): StreamInfo {
 	const streamType = info.streamType ?? info.inputType ?? (info.type as StreamType) ?? inferStreamType(info);
 	if (String(streamType).toLowerCase() === "raw" && !info.ffmpegManaged) {
 		throw new TypeError("Raw audio input is unsupported; provide encoded audio");
 	}
+	guardStreamErrors(info.stream);
 	const defaultDestroy = () => {
 		if (info.stream && !info.stream.destroyed && typeof info.stream.destroy === "function") {
 			try {

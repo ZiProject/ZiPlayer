@@ -18,7 +18,10 @@ export const playStartFlow: FlowDef = flow("play.start")
 					})
 					.exec("stream.commit")
 					.exec("stream.filter", {
-						when: (s) => Boolean(s.player?.hasFilters) || Boolean(s.player?.options?.crossfade?.enabled),
+						when: (s) =>
+							Boolean(s.player?.hasFilters) ||
+							Boolean(s.player?.options?.crossfade?.enabled) ||
+							(typeof s.position === "number" && s.position > 0),
 						out: "stream",
 					})
 					.exec("resource.create", { require: true, out: "resource" })

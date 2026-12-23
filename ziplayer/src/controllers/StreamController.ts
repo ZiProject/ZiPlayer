@@ -42,7 +42,7 @@ export function isSafeCustomFilter(f: string): boolean {
 interface PlayerStreamSlot {
 	current: StreamInfo | null;
 	filters: AudioFilter[];
-	ffmpegProcess: ChildProcess | null;
+	ffmpegProcesses: Set<ChildProcess>;
 	ffmpegPath?: string | null;
 }
 
@@ -79,7 +79,7 @@ export class StreamController {
 			slot = {
 				current: null,
 				filters: [],
-				ffmpegProcess: null,
+				ffmpegProcesses: new Set(),
 				ffmpegPath: opts.ffmpegPath,
 			};
 			if (opts.initialFilters?.length) {
@@ -122,6 +122,13 @@ export class StreamController {
 		this.slots.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		for (const playerId of [...this.slots.keys()]) {
@@ -129,12 +136,19 @@ export class StreamController {
 		}
 	}
 
-	private killFfmpeg(slot: PlayerStreamSlot): void {
-		if (slot.ffmpegProcess) {
+	private killFfmpeg(slot: PlayerStreamSlot, proc?: ChildProcess): void {
+		if (proc) {
+			slot.ffmpegProcesses.delete(proc);
 			try {
-				slot.ffmpegProcess.kill("SIGKILL");
+				proc.kill("SIGKILL");
 			} catch {}
-			slot.ffmpegProcess = null;
+			return;
+		}
+		for (const p of [...slot.ffmpegProcesses]) {
+			slot.ffmpegProcesses.delete(p);
+			try {
+				p.kill("SIGKILL");
+			} catch {}
 		}
 	}
 
@@ -156,9 +170,9 @@ export class StreamController {
 		filterString: string,
 		positionMs: number,
 		signal?: AbortSignal,
-		options: { pcm?: boolean } = {},
+		options: { pcm?: boolean; keepExisting?: boolean } = {},
 	): Promise<StreamInfo> {
-		this.killFfmpeg(slot);
+		if (!options.keepExisting) this.killFfmpeg(slot);
 		const executable = resolveFfmpegExecutable(slot.ffmpegPath, ffmpegStaticPath);
 		const hasSeek = Number.isFinite(positionMs) && positionMs > 0;
 		const seekSec = hasSeek ? (positionMs / 1000).toFixed(3) : null;
@@ -190,7 +204,7 @@ export class StreamController {
 		}
 
 		const proc = spawn(executable, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-		slot.ffmpegProcess = proc;
+		slot.ffmpegProcesses.add(proc);
 		const output = proc.stdout;
 		if (!output) throw new Error("FFmpeg stdout unavailable");
 
@@ -198,27 +212,36 @@ export class StreamController {
 		// listener it becomes an uncaught exception that takes the whole process down.
 		output.on("error", () => {});
 		proc.once("error", (error) => {
-			if (slot.ffmpegProcess === proc) slot.ffmpegProcess = null;
+			slot.ffmpegProcesses.delete(proc);
 			if (!output.destroyed) output.destroy(error);
 			this.b.warn(`ffmpeg failed to start (${executable}): ${error.message}`);
 		});
 
 		if (typeof source !== "string") {
-			source.pipe(proc.stdin!).on("error", () => {});
+			// pipe() does not forward source errors: fail the output (so the player reports it) and stop ffmpeg.
+			const onSourceError = (error: Error) => {
+				if (!output.destroyed) output.destroy(error);
+				this.killFfmpeg(slot, proc);
+			};
 			proc.stdin?.on("error", () => {});
+			if (source.errored) onSourceError(source.errored);
+			else {
+				source.once("error", onSourceError);
+				source.pipe(proc.stdin!);
+			}
 		} else if (streamInfo.stream && !streamInfo.stream.destroyed) {
 			streamInfo.stream.destroy();
 		}
 
 		const onAbort = () => {
-			if (slot.ffmpegProcess === proc) this.killFfmpeg(slot);
+			this.killFfmpeg(slot, proc);
 			if (!output.destroyed) output.destroy();
 		};
 		if (signal?.aborted) onAbort();
 		else signal?.addEventListener("abort", onAbort, { once: true });
 
 		proc.once("exit", () => {
-			if (slot.ffmpegProcess === proc) slot.ffmpegProcess = null;
+			slot.ffmpegProcesses.delete(proc);
 			signal?.removeEventListener("abort", onAbort);
 		});
 
@@ -232,7 +255,7 @@ export class StreamController {
 			inputType: outType,
 			ffmpegManaged: true,
 			destroy: () => {
-				if (slot.ffmpegProcess === proc) this.killFfmpeg(slot);
+				this.killFfmpeg(slot, proc);
 				if (!output.destroyed) output.destroy();
 				void prevDestroy?.();
 			},
@@ -316,7 +339,10 @@ export class StreamController {
 			this.b.debug(
 				`stream.filter spawning ffmpeg (player=${playerId}, filters="${filterString || "none"}", seekMs=${position}, pcm=${wantPcm})`,
 			);
-			const filtered = await this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal, { pcm: wantPcm });
+			const filtered = await this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal, {
+				pcm: wantPcm,
+				keepExisting: Boolean(ctx.input?.crossfade),
+			});
 			slot.current = filtered;
 			if (ctx.input) ctx.input.stream = filtered;
 			return filtered;

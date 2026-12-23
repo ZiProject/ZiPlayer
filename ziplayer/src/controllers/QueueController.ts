@@ -11,6 +11,7 @@ export interface QueueEntry {
 	loopMode: LoopMode;
 	autoPlay: boolean;
 	version: number;
+	restoredPosition?: number;
 }
 
 const MAX_HISTORY_SIZE = 200;
@@ -56,6 +57,13 @@ export class QueueController {
 
 	public detach(playerId: string): void {
 		this.queues.delete(playerId);
+	}
+
+	public rekey(oldId: string, newId: string): void {
+		const entry = this.queues.get(oldId);
+		if (!entry) return;
+		this.queues.delete(oldId);
+		this.queues.set(newId, entry);
 	}
 
 	public dispose(): void {
@@ -196,7 +204,7 @@ export class QueueController {
 			if (!playerId) return null;
 			const entry = this.ensure(playerId);
 			const idx = ctx.input?.index ?? -1;
-			if (idx < 0 || idx >= entry.tracks.length) return null;
+			if (!Number.isInteger(idx) || idx < 0 || idx >= entry.tracks.length) return null;
 			const [removed] = entry.tracks.splice(idx, 1);
 			this.bump(playerId, entry);
 			if (removed) this.b.emit(playerId, "queue.remove", { track: removed, index: idx });
@@ -340,6 +348,12 @@ export class QueueController {
 			const entry = this.ensure(playerId);
 			const prev = entry.history.pop();
 			if (!prev) return null;
+			if (entry.loopMode === "queue" && entry.tracks.length > 0) {
+				const last = entry.tracks[entry.tracks.length - 1];
+				if (last === prev || (last.url === prev.url && last.id === prev.id)) {
+					entry.tracks.pop();
+				}
+			}
 			if (entry.currentTrack) {
 				entry.tracks.unshift(entry.currentTrack);
 			}

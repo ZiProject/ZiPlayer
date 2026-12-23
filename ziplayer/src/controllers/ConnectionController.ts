@@ -86,6 +86,13 @@ export class ConnectionController {
 		this.slots.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		for (const playerId of [...this.slots.keys()]) {

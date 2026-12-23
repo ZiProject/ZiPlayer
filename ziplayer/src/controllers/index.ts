@@ -52,6 +52,7 @@ export interface ControllerSet {
 	tts: TTSController;
 	save: SaveController;
 	detachPlayer(playerId: string): void;
+	rekeyPlayer(oldId: string, newId: string): void;
 	dispose(): void;
 }
 
@@ -69,7 +70,7 @@ export function createControllers(bus: Bus): ControllerSet {
 	const flow = new FlowController(bus, audio);
 	const recovery = new RecoveryController(bus, audio);
 	const preload = new PreloadController(bus, queue);
-	const tts = new TTSController(bus, audio);
+	const tts = new TTSController(bus, audio, connections);
 	const save = new SaveController(bus);
 
 	return {
@@ -89,6 +90,7 @@ export function createControllers(bus: Bus): ControllerSet {
 		tts,
 		save,
 		detachPlayer(playerId: string) {
+			tts.detach(playerId);
 			recovery.detach(playerId);
 			fade.detach(playerId);
 			preload.detach(playerId);
@@ -101,6 +103,21 @@ export function createControllers(bus: Bus): ControllerSet {
 			resolve.detach(playerId);
 			plugins.detach(playerId);
 			queue.detach(playerId);
+		},
+		rekeyPlayer(oldId: string, newId: string) {
+			queue.rekey(oldId, newId);
+			plugins.rekey(oldId, newId);
+			resolve.rekey(oldId, newId);
+			stream.rekey(oldId, newId);
+			audio.rekey(oldId, newId);
+			connections.rekey(oldId, newId);
+			presence.rekey(oldId, newId);
+			forward.rekey(oldId, newId);
+			play.rekey(oldId, newId);
+			fade.rekey(oldId, newId);
+			preload.rekey(oldId, newId);
+			recovery.rekey(oldId, newId);
+			tts.rekey(oldId, newId);
 		},
 		dispose() {
 			save.dispose();

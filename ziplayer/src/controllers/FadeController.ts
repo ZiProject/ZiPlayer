@@ -55,6 +55,13 @@ export class FadeController {
 		}
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const ac = this.watchers.get(oldId);
+		if (!ac) return;
+		this.watchers.delete(oldId);
+		this.watchers.set(newId, ac);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		for (const ac of this.watchers.values()) ac.abort();
@@ -223,7 +230,8 @@ export class FadeController {
 				if (!playerId) return;
 				const slot = this.audio.get(playerId);
 				if (!slot || slot.disposed || !slot.mixer) return;
-				if (ctx.input?.sessionId !== undefined && slot.sessionId !== ctx.input.sessionId) return;
+				const expectedSessionId = ctx.input?.sessionId ?? slot.sessionId;
+				if (slot.sessionId !== expectedSessionId) return;
 
 				const fadeMs = ctx.input?.fadeMs ?? DEFAULT_FADE_MS;
 				const nextTrack = await this.b.value<Track | null>(
@@ -231,37 +239,79 @@ export class FadeController {
 					{ playerId, player: ctx.input?.player, track: ctx.input?.track, reason: "crossfade" },
 					{ playerId },
 				);
+				if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) return;
 				if (!nextTrack) {
 					await this.b.try("fade.out", { playerId, fadeMs }, { playerId });
 					return;
 				}
-				const stream = await this.b.value<StreamInfo | undefined>(
-					"stream.get",
-					{ playerId, player: ctx.input?.player, track: nextTrack },
-					{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout },
-				);
-				if (!stream) {
-					await this.b.try("fade.out", { playerId, fadeMs }, { playerId });
-					return;
+				// Prevent slotEnd from firing track.end while the next track is still loading
+				slot.suppressEnd = true;
+				let stream: StreamInfo | undefined;
+				try {
+					stream = await this.b.value<StreamInfo | undefined>(
+						"stream.get",
+						{ playerId, player: ctx.input?.player, track: nextTrack },
+						{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout },
+					);
+					if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
+						try {
+							void stream?.destroy?.();
+						} catch {}
+						return;
+					}
+					if (!stream) {
+						slot.suppressEnd = false;
+						if (slot.mixerSlotId === null) {
+							void this.b.try(
+								"track.end",
+								{ playerId, player: ctx.input?.player, track: ctx.input?.track, sessionId: slot.sessionId, reason: "end" },
+								{ playerId },
+							);
+						} else {
+							await this.b.try("fade.out", { playerId, fadeMs }, { playerId });
+						}
+						return;
+					}
+					await this.b.exec("stream.commit", { playerId, stream }, { playerId });
+					const filtered = await this.b.value<StreamInfo | undefined>(
+						"stream.filter",
+						{ playerId, player: ctx.input?.player, track: nextTrack, stream, crossfade: true },
+						{ playerId },
+					);
+					if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
+						try {
+							void (filtered ?? stream)?.destroy?.();
+						} catch {}
+						return;
+					}
+					const nextState: PlayFlowState = {
+						playerId,
+						player: ctx.input?.player,
+						track: nextTrack,
+						stream: filtered ?? stream,
+						crossfade: true,
+						crossfadeMs: fadeMs,
+					};
+					await this.b.exec("resource.create", nextState, { playerId });
+					await this.b.exec("audio.play", nextState, { playerId });
+					void this.b.try("fade.watch", nextState, { playerId });
+					void this.b.try("recovery.watch", nextState, { playerId });
+				} catch (error) {
+					try {
+						void stream?.destroy?.();
+					} catch {}
+					if (!slot.disposed && slot.sessionId === expectedSessionId) {
+						slot.suppressEnd = false;
+						this.b.emit(playerId, "track.error", { error, track: nextTrack });
+						if (slot.mixerSlotId === null) {
+							void this.b.try(
+								"track.end",
+								{ playerId, player: ctx.input?.player, track: nextTrack, sessionId: slot.sessionId, reason: "end" },
+								{ playerId },
+							);
+						}
+					}
 				}
-				await this.b.exec("stream.commit", { playerId, stream }, { playerId });
-				const filtered = await this.b.value<StreamInfo | undefined>(
-					"stream.filter",
-					{ playerId, player: ctx.input?.player, track: nextTrack, stream },
-					{ playerId },
-				);
-				const nextState: PlayFlowState = {
-					playerId,
-					player: ctx.input?.player,
-					track: nextTrack,
-					stream: filtered ?? stream,
-					crossfade: true,
-					crossfadeMs: fadeMs,
-				};
-				await this.b.exec("resource.create", nextState, { playerId });
-				await this.b.exec("audio.play", nextState, { playerId });
-				void this.b.try("fade.watch", nextState, { playerId });
-				void this.b.try("recovery.watch", nextState, { playerId });
 			},
 			{ optional: true },
 		);

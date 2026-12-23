@@ -39,6 +39,13 @@ export class RecoveryController {
 		this.slots.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		for (const id of [...this.slots.keys()]) this.detach(id);
@@ -79,13 +86,17 @@ export class RecoveryController {
 							`track stuck in Buffering after ${timeoutMs}ms (player=${playerId}, track="${cur.activeTrack?.title ?? "unknown"}")`,
 						);
 						this.b.emit(playerId, "track.stuck", { track: cur.activeTrack });
-						void this.b.try("recovery.run", {
-							playerId,
-							player: ctx.input?.player,
-							track: cur.activeTrack,
-							position: this.audio.getPlaybackDurationMs(playerId),
-							reason: "stuck",
-						});
+						void this.b.try(
+							"recovery.run",
+							{
+								playerId,
+								player: ctx.input?.player,
+								track: cur.activeTrack,
+								position: this.audio.getPlaybackDurationMs(playerId),
+								reason: "stuck",
+							},
+							{ playerId },
+						);
 					}
 				}, timeoutMs);
 				slot.watchTimer.unref?.();

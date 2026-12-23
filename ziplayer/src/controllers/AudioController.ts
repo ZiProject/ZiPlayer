@@ -28,6 +28,7 @@ if (ffmpegProto && ffmpegProto._write === Writable.prototype._write) {
 }
 
 interface AudioSlot {
+	playerId: string;
 	audioPlayer: AudioPlayer;
 	activeResource: AudioResource | null;
 	activeTrack: Track | null;
@@ -65,6 +66,7 @@ export class AudioController {
 				behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
 			});
 			slot = {
+				playerId,
 				audioPlayer,
 				activeResource: null,
 				activeTrack: null,
@@ -80,7 +82,7 @@ export class AudioController {
 				disposed: false,
 			};
 			this.slots.set(playerId, slot);
-			this.attachListeners(playerId, slot);
+			this.attachListeners(slot);
 		} else {
 			if (opts.volume !== undefined) slot.volume = this.clampVolume(opts.volume);
 			if (opts.loudness !== undefined) slot.loudness = opts.loudness;
@@ -173,6 +175,14 @@ export class AudioController {
 		this.slots.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		slot.playerId = newId;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		for (const playerId of [...this.slots.keys()]) {
@@ -196,13 +206,14 @@ export class AudioController {
 		}
 	}
 
-	private ensureMixer(playerId: string, slot: AudioSlot): PcmCrossfadeMixer {
+	private ensureMixer(slot: AudioSlot): PcmCrossfadeMixer {
 		if (slot.mixer && !slot.mixer.destroyed) return slot.mixer;
 		const mixer = new PcmCrossfadeMixer({ masterGain: slot.volume / 100 });
 		mixer.setHoldOpen(true);
 		mixer.on("slotEnd", (ev: { id: string; reason: string; playedMs: number; error?: Error }) => {
 			if (slot.disposed) return;
 			if (ev.id !== slot.mixerSlotId) return;
+			const playerId = slot.playerId;
 			const finishedTrack = slot.activeTrack;
 			const sessionId = slot.sessionId;
 			slot.mixerSlotId = null;
@@ -225,9 +236,10 @@ export class AudioController {
 		return mixer;
 	}
 
-	private attachListeners(playerId: string, slot: AudioSlot): void {
+	private attachListeners(slot: AudioSlot): void {
 		slot.audioPlayer.on("stateChange", (oldState, newState) => {
 			if (slot.disposed) return;
+			const playerId = slot.playerId;
 			this.b.debug(`audioPlayer state: ${oldState.status} -> ${newState.status} (player=${playerId}, session=${slot.sessionId})`);
 			this.b.emit(playerId, "state.changed", { from: oldState.status, to: newState.status });
 
@@ -263,6 +275,7 @@ export class AudioController {
 
 		slot.audioPlayer.on("error", (error) => {
 			if (slot.disposed) return;
+			const playerId = slot.playerId;
 			this.b.warn(`audioPlayer error (player=${playerId}): ${error instanceof Error ? error.message : String(error)}`);
 			this.b.emit(playerId, "track.error", { error, track: slot.activeTrack });
 		});
@@ -286,7 +299,7 @@ export class AudioController {
 					if (!streamInfo.stream.destroyed) streamInfo.stream.destroy();
 					throw new TypeError("Raw audio input is unsupported; provide encoded audio");
 				}
-				const mixer = this.ensureMixer(playerId, slot);
+				const mixer = this.ensureMixer(slot);
 				if (!slot.mixerResource || slot.mixerResource.ended) {
 					slot.mixerResource = createAudioResource(mixer, {
 						inputType: StreamType.Raw,
@@ -416,6 +429,15 @@ export class AudioController {
 			const ok = slot.audioPlayer.unpause();
 			if (ok) this.b.emit(playerId, "player.resumed", { track: slot.activeTrack });
 			return ok;
+		});
+
+		this.b.reg("audio.suppressEnd", (ctx: ExecContext<{ playerId?: string; bumpSession?: boolean }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!slot) return false;
+			slot.suppressEnd = true;
+			if (ctx.input?.bumpSession !== false) slot.sessionId++;
+			return true;
 		});
 
 		this.b.reg("audio.stop", (ctx: ExecContext<{ playerId?: string; force?: boolean; suppressEnd?: boolean }>) => {

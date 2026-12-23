@@ -48,7 +48,7 @@ export class PluginController {
 		const regPriority = (typeof plugin.priority === "number" ? plugin.priority : 0) * 1000 + this.orderCounter--;
 		const entry: RegisteredPlugin = { plugin, playerId, unregs: [] };
 
-		const scopeMatches = (ctx: ExecContext<any>) => !playerId || ctx.playerId === playerId;
+		const scopeMatches = (ctx: ExecContext<any>) => !entry.playerId || ctx.playerId === entry.playerId;
 
 		const pluginBus = this.bus.owner(`plugin:${plugin.name}`);
 		entry.unregs.push(
@@ -216,6 +216,14 @@ export class PluginController {
 			for (const unreg of entry.unregs) unreg();
 		}
 		this.playerPlugins.delete(playerId);
+	}
+
+	public rekey(oldId: string, newId: string): void {
+		const list = this.playerPlugins.get(oldId);
+		if (!list) return;
+		for (const entry of list) entry.playerId = newId;
+		this.playerPlugins.delete(oldId);
+		this.playerPlugins.set(newId, list);
 	}
 
 	public dispose(): void {

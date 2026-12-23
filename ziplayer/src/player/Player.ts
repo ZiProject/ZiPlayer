@@ -478,14 +478,19 @@ export class Player extends EventEmitter {
 					player: this,
 				};
 			}
-			if (!this.isPlaying) {
-				const target = this.queue.currentTrack ?? (await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }));
+			const audioSlot = this.host.controllers.audio.get(this._id);
+			const hasActiveAudio = Boolean(audioSlot?.activeResource || (audioSlot?.mixer && audioSlot.mixerSlotId));
+			if (!hasActiveAudio) {
+				const qEntry = this.host.controllers.queue.ensure(this._id);
+				const target = qEntry.currentTrack ?? (await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }));
 				if (!target) {
 					return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 				}
+				const position = qEntry.restoredPosition ?? 0;
+				qEntry.restoredPosition = undefined;
 				await this.host.flows.run(
 					"play.start",
-					{ playerId: this._id, player: this.handle(), track: target },
+					{ playerId: this._id, player: this.handle(), track: target, ...(position > 0 ? { position } : {}) },
 					{ playerId: this._id, signal: options.signal },
 				);
 				return {
@@ -853,6 +858,7 @@ export class Player extends EventEmitter {
 		const entry = this.host.controllers.queue.ensure(this._id);
 		entry.tracks = Array.isArray(session.queue) ? session.queue.slice() : [];
 		entry.currentTrack = session.currentTrack ?? null;
+		entry.restoredPosition = typeof session.position === "number" && session.position > 0 ? session.position : 0;
 		entry.loopMode = session.loopMode ?? "off";
 		entry.autoPlay = Boolean(session.autoPlay);
 		if (typeof session.volume === "number") await this.setVolume(session.volume);
@@ -890,8 +896,8 @@ export class Player extends EventEmitter {
 		const nextId = typeof newPlayerId === "string" ? newPlayerId : newPlayerId.id;
 		if (!nextId || nextId === this._id) return this;
 		const oldId = this._id;
-		this._id = nextId;
 		this.host.onPlayerIdChange(oldId, nextId, this);
+		this._id = nextId;
 		this.emit("playerIdChange", nextId, oldId);
 		return this;
 	}
@@ -945,6 +951,7 @@ export class Player extends EventEmitter {
 	public async destroy(): Promise<void> {
 		if (this._destroyed) return;
 		this._destroyed = true;
+		this.host.bus.abortPlayer(this._id);
 		for (const name of [...this.attachedExtensions.keys()]) {
 			await this.detachExtension(name).catch(() => {});
 		}

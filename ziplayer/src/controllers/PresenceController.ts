@@ -3,9 +3,11 @@ import type { PlayerOptions, VoiceChannel } from "../types";
 import type { PlayFlowState } from "./types";
 
 interface PresenceSlot {
+	playerId: string;
 	leaveOnEnd: boolean;
 	leaveOnEmpty: boolean;
 	pauseOnEmpty: boolean;
+	pausedByEmpty: boolean;
 	leaveTimeout: number;
 	endTimer: ReturnType<typeof setTimeout> | null;
 	emptyTimer: ReturnType<typeof setTimeout> | null;
@@ -31,9 +33,11 @@ export class PresenceController {
 		let slot = this.slots.get(playerId);
 		if (!slot) {
 			slot = {
+				playerId,
 				leaveOnEnd: options.leaveOnEnd ?? true,
 				leaveOnEmpty: options.leaveOnEmpty ?? true,
 				pauseOnEmpty: options.pauseOnEmpty ?? false,
+				pausedByEmpty: false,
 				leaveTimeout: options.leaveTimeout ?? 30_000,
 				endTimer: null,
 				emptyTimer: null,
@@ -58,6 +62,14 @@ export class PresenceController {
 			slot.unlistenVoice = null;
 		}
 		this.slots.delete(playerId);
+	}
+
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		slot.playerId = newId;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
 	}
 
 	public dispose(): void {
@@ -88,6 +100,14 @@ export class PresenceController {
 	}
 
 	private register(): void {
+		const clearPausedByEmpty = (_payload: unknown, meta: { playerId?: string }) => {
+			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
+			if (slot) slot.pausedByEmpty = false;
+		};
+		this.b.on("player.resumed", clearPausedByEmpty);
+		this.b.on("player.stopped", clearPausedByEmpty);
+		this.b.on("track.started", clearPausedByEmpty);
+
 		this.b.reg(
 			"presence.watch",
 			(ctx: ExecContext<PlayFlowState>) => {
@@ -104,21 +124,28 @@ export class PresenceController {
 				}
 
 				const onVoiceStateUpdate = (oldState: any, newState: any) => {
+					if (oldState?.channelId === newState?.channelId) return;
 					const ch =
 						oldState?.channelId === channel.id ? oldState.channel
 						: newState?.channelId === channel.id ? newState.channel
 						: null;
 					if (!ch) return;
+					const currentId = slot.playerId;
 					const nonBotCount = this.countNonBotMembers(ch);
 					if (nonBotCount === 0) {
-						if (slot.pauseOnEmpty) {
-							void this.b.try("play.pause", { playerId });
+						if (slot.pauseOnEmpty && !slot.pausedByEmpty) {
+							void this.b
+								.value<boolean>("play.pause", { playerId: currentId }, { playerId: currentId })
+								.then((paused) => {
+									if (paused) slot.pausedByEmpty = true;
+								})
+								.catch(() => {});
 						}
 						if (slot.leaveOnEmpty && !slot.emptyTimer) {
 							slot.emptyTimer = setTimeout(
 								() => {
 									slot.emptyTimer = null;
-									void this.b.try("conn.destroy", { playerId, kind: "discord" });
+									void this.b.try("conn.destroy", { playerId: slot.playerId, kind: "discord" });
 								},
 								Math.max(0, slot.leaveTimeout),
 							);
@@ -129,8 +156,9 @@ export class PresenceController {
 							clearTimeout(slot.emptyTimer);
 							slot.emptyTimer = null;
 						}
-						if (slot.pauseOnEmpty) {
-							void this.b.try("play.resume", { playerId });
+						if (slot.pauseOnEmpty && slot.pausedByEmpty) {
+							slot.pausedByEmpty = false;
+							void this.b.try("play.resume", { playerId: currentId }, { playerId: currentId });
 						}
 					}
 				};
@@ -174,10 +202,10 @@ export class PresenceController {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
-			if (slot) {
-				const had = Boolean(slot.endTimer || slot.emptyTimer);
-				this.clearTimers(slot);
-				if (had) this.b.debug(`idle.cancel cleared timers (player=${playerId})`);
+			if (slot?.endTimer) {
+				clearTimeout(slot.endTimer);
+				slot.endTimer = null;
+				this.b.debug(`idle.cancel cleared endTimer (player=${playerId})`);
 			}
 		});
 	}

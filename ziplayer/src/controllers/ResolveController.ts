@@ -28,6 +28,13 @@ export class ResolveController {
 		this.middlewares.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const mw = this.middlewares.get(oldId);
+		if (!mw) return;
+		this.middlewares.delete(oldId);
+		this.middlewares.set(newId, mw);
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		this.middlewares.clear();

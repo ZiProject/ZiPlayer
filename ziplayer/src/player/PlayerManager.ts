@@ -33,6 +33,7 @@ function resolveGuildId(guildOrId: string | { id: string } | { guildId: string }
 	if (typeof guildOrId === "string") return guildOrId;
 	if (guildOrId && typeof guildOrId === "object") {
 		if (typeof (guildOrId as any).guildId === "string") return (guildOrId as any).guildId;
+		if (typeof (guildOrId as any).guild?.id === "string") return (guildOrId as any).guild.id;
 		if (typeof (guildOrId as any).id === "string") return (guildOrId as any).id;
 	}
 	throw new TypeError("Invalid guild or player identifier");
@@ -119,7 +120,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 				const now = Date.now();
 				for (const [id, player] of this.players.entries()) {
 					const last = this.lastActivity.get(id) ?? now;
-					if (!player.isPlaying && now - last > interval * 5) {
+					if (!player.isPlaying && !player.isPaused && now - last > interval * 5) {
 						void player.destroy();
 					}
 				}
@@ -206,7 +207,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		options?: PlayOptions & { id?: string; playerOptions?: PlayerOptions },
 	): Promise<ReturnType<Player["play"]>> {
 		assertVoiceChannel(channel);
-		const playerId = options?.id ?? channel.id;
+		const playerId = options?.id ?? channel.guild?.id ?? (channel as any).guildId ?? channel.id;
 		const player = await this.create(playerId, options?.playerOptions);
 		const conn = player.connection;
 		const isReady = conn && (conn.state?.status === "ready" || (conn.state as any)?.status === 0);
@@ -254,6 +255,10 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 	}
 
 	public onPlayerIdChange(oldId: string, newId: string, player: Player): void {
+		if (this.players.has(newId)) {
+			throw new Error(`Player ID "${newId}" already exists`);
+		}
+		this.controllers.rekeyPlayer(oldId, newId);
 		this.players.delete(oldId);
 		this.players.set(newId, player);
 		const act = this.lastActivity.get(oldId);

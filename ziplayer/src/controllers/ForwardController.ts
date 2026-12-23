@@ -90,6 +90,24 @@ export class ForwardController {
 		this.entries.delete(playerId);
 	}
 
+	public rekey(oldId: string, newId: string): void {
+		const entry = this.entries.get(oldId);
+		if (!entry) return;
+		this.entries.delete(oldId);
+		this.entries.set(newId, entry);
+		if (entry.leaderId) {
+			const leaderEntry = this.entries.get(entry.leaderId);
+			if (leaderEntry) {
+				leaderEntry.followers.delete(oldId);
+				leaderEntry.followers.add(newId);
+			}
+		}
+		for (const followerId of entry.followers) {
+			const fEntry = this.entries.get(followerId);
+			if (fEntry && fEntry.leaderId === oldId) fEntry.leaderId = newId;
+		}
+	}
+
 	public dispose(): void {
 		this.b.dispose();
 		this.entries.clear();
@@ -97,6 +115,12 @@ export class ForwardController {
 
 	private subscribe(followerId: string, leaderId: string): boolean {
 		if (followerId === leaderId) throw new Error("Cannot subscribe a player to itself");
+		if (this.entries.get(leaderId)?.leaderId) {
+			throw new Error(`Cannot subscribe to "${leaderId}": it is already following another player`);
+		}
+		if ((this.entries.get(followerId)?.followers.size ?? 0) > 0) {
+			throw new Error(`Cannot subscribe "${followerId}": it already has followers`);
+		}
 		const leaderSlot = this.connections.get(leaderId);
 		const followerSlot = this.connections.get(followerId);
 		if (!leaderSlot?.audioPlayer || !followerSlot?.discord) return false;

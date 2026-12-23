@@ -235,9 +235,33 @@ export class Bus {
 
 	public exec<R = any>(name: string, input?: unknown, options: ExecOptions = {}): Promise<R[]> {
 		if (this.disposed) return Promise.reject(new BusExecError("DISPOSED", `Bus is disposed (exec ${name})`, { execName: name }));
+		if (options.signal?.aborted) {
+			const reason = options.signal.reason;
+			return Promise.reject(
+				isBusExecError(reason) ? reason : (
+					new BusExecError("ABORTED", `exec ${name} aborted`, {
+						execName: name,
+						playerId: options.playerId,
+						cause: reason,
+					})
+				),
+			);
+		}
 		const lane = options.lane ?? this.defaults.get(name)?.lane;
 		if (!lane) return this.execute<R>(name, input, options, new AbortController());
 		return this.execInLane<R>(lane, name, input, options);
+	}
+
+	public abortPlayer(playerId: string, reason?: unknown): void {
+		const prefix = `${playerId}::`;
+		for (const [key, laneState] of this.lanes.entries()) {
+			if (!key.startsWith(prefix)) continue;
+			if (laneState.active && !laneState.active.signal.aborted) {
+				laneState.active.abort(
+					reason ?? new BusExecError("ABORTED", `Player ${playerId} destroyed`, { execName: "*", playerId }),
+				);
+			}
+		}
 	}
 
 	public async try<R = any>(name: string, input?: unknown, options?: ExecOptions): Promise<TryResult<R>> {
@@ -351,6 +375,7 @@ export class Bus {
 		let status: TraceStatus = "ok";
 		let errorText: string | undefined;
 		try {
+			if (controller.signal.aborted) throw controller.signal.reason;
 			const list = (this.handlers.get(name) ?? []).slice();
 			for (const stage of STAGES) {
 				if (state.stopped) break;
