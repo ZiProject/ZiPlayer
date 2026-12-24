@@ -25,6 +25,7 @@ export async function runFlow(bus: Bus, def: FlowDef, input: unknown, bctx: Exec
 		return state;
 	} catch (error) {
 		bus.logLine("debug", `[flow] END ${def.name}${playerTag} status=error: ${message(error)}`);
+		bus.emit(bctx.playerId ?? "*", "flow.error", { flow: def.name, state, error });
 		throw error;
 	}
 }

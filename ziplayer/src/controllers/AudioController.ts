@@ -426,6 +426,7 @@ export class AudioController {
 			if (!slot || slot.pendingSeekMs === null) return;
 			if (typeof ctx.input.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) return;
 			ctx.input.position = slot.pendingSeekMs;
+			slot.pendingSeekMs = null;
 		});
 
 		this.b.on("queue.ended", (_payload, meta) => {
@@ -436,17 +437,42 @@ export class AudioController {
 			}
 		});
 
-		this.b.reg("audio.play", (ctx: ExecContext<PlayFlowState>) => {
+		this.b.on("flow.error", (payload: { flow?: string; state?: PlayFlowState }) => {
+			if (payload?.flow !== "play.start") return;
+			const playerId = payload.state?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!slot) return;
+			const sessionId = payload.state?.sessionId;
+			if (typeof sessionId === "number" && slot.sessionId === sessionId) {
+				slot.loadingTrack = null;
+				slot.pendingSeekMs = null;
+			}
+		});
+
+		this.b.reg("audio.play", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.ensure(playerId);
 			if (typeof ctx.input?.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) {
 				return;
 			}
+			const lateSeekMs = slot.pendingSeekMs;
 			slot.loadingTrack = null;
 			slot.pendingSeekMs = null;
 			const resource = ctx.input?.resource as AudioResource | undefined;
 			const track = ctx.input?.track ?? (resource?.metadata as Track | undefined) ?? null;
+			if (lateSeekMs !== null && track && !track.isLive && resource) {
+				slot.activeTrack = track;
+				slot.activeStream = ctx.input?.stream ?? null;
+				await ctx.exec("stream.reposition", {
+					playerId,
+					player: ctx.input?.player,
+					track,
+					position: lateSeekMs,
+					reason: "seek",
+				});
+				return;
+			}
 			if (!resource) {
 				if (ctx.input?.stream?.handle) {
 					slot.activeTrack = track;

@@ -220,6 +220,15 @@ export class QueueController {
 			this.bump(playerId, entry);
 		});
 
+		this.b.reg("queue.clearCurrent", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const entry = this.queues.get(playerId);
+			if (!entry || entry.currentTrack === null) return;
+			entry.currentTrack = null;
+			this.bump(playerId, entry);
+		});
+
 		this.b.reg("queue.shuffle", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;

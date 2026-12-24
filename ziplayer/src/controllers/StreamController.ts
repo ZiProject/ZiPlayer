@@ -176,8 +176,10 @@ export class StreamController {
 		const executable = resolveFfmpegExecutable(slot.ffmpegPath, ffmpegStaticPath);
 		const hasSeek = Number.isFinite(positionMs) && positionMs > 0;
 		const seekSec = hasSeek ? (positionMs / 1000).toFixed(3) : null;
-		const source: Readable | string | null =
-			hasSeek ? streamInfo.url || streamInfo.stream || null : streamInfo.stream || streamInfo.url || null;
+		let source: Readable | null = streamInfo.stream ?? null;
+		if (!source && streamInfo.url) {
+			source = await openSafeHttpStream(streamInfo.url, signal);
+		}
 		if (!source) {
 			throw new Error("No source stream or URL available for FFmpeg");
 		}
@@ -188,14 +190,8 @@ export class StreamController {
 		// encoded in the pipes (several seconds) has played.
 		const effectiveFilter = filterString;
 
-		const args = ["-hide_banner", "-loglevel", "error"];
-		if (typeof source === "string") {
-			if (seekSec !== null) args.push("-ss", seekSec);
-			args.push("-i", source);
-		} else {
-			args.push("-i", "pipe:0");
-			if (seekSec !== null) args.push("-ss", seekSec);
-		}
+		const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0"];
+		if (seekSec !== null) args.push("-ss", seekSec);
 		if (effectiveFilter) args.push("-af", effectiveFilter);
 		if (pcmMode) {
 			args.push("-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1");
@@ -217,20 +213,16 @@ export class StreamController {
 			this.b.warn(`ffmpeg failed to start (${executable}): ${error.message}`);
 		});
 
-		if (typeof source !== "string") {
-			// pipe() does not forward source errors: fail the output (so the player reports it) and stop ffmpeg.
-			const onSourceError = (error: Error) => {
-				if (!output.destroyed) output.destroy(error);
-				this.killFfmpeg(slot, proc);
-			};
-			proc.stdin?.on("error", () => {});
-			if (source.errored) onSourceError(source.errored);
-			else {
-				source.once("error", onSourceError);
-				source.pipe(proc.stdin!);
-			}
-		} else if (streamInfo.stream && !streamInfo.stream.destroyed) {
-			streamInfo.stream.destroy();
+		// pipe() does not forward source errors: fail the output (so the player reports it) and stop ffmpeg.
+		const onSourceError = (error: Error) => {
+			if (!output.destroyed) output.destroy(error);
+			this.killFfmpeg(slot, proc);
+		};
+		proc.stdin?.on("error", () => {});
+		if (source.errored) onSourceError(source.errored);
+		else {
+			source.once("error", onSourceError);
+			source.pipe(proc.stdin!);
 		}
 
 		const onAbort = () => {

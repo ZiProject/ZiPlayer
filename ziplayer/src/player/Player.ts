@@ -570,6 +570,7 @@ export class Player extends EventEmitter {
 		if (query === undefined) {
 			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id });
 			if (!next) return false;
+			await this.host.bus.exec("play.clearPause", { playerId: this._id });
 			await this.host.flows.run("play.start", { playerId: this._id, player: this.handle(), track: next }, { playerId: this._id });
 			return true;
 		}
@@ -577,6 +578,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async pause(): Promise<boolean> {
+		if (this._destroyed) return false;
 		return Boolean(await this.host.bus.value("play.pause", { playerId: this._id }));
 	}
 
@@ -622,6 +624,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async seek(position: number): Promise<boolean> {
+		if (this._destroyed) return false;
 		const state = await this.host.flows.run(
 			"seek",
 			{ playerId: this._id, player: this.handle(), position },

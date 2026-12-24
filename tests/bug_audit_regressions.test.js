@@ -732,3 +732,125 @@ test("late stream resolved after stop() is destroyed immediately", async (t) => 
 	await new Promise((r) => setTimeout(r, 15));
 	assert.equal(destroyed, true);
 });
+
+test("track.end with loop=track or loop=queue caps consecutive stream failures at 3 and stops cleanly", async (t) => {
+	let failStreams = false;
+	let attempts = 0;
+	const plugin = makeMockPlugin({
+		onGetStream: () => {
+			if (failStreams) {
+				attempts++;
+				throw new Error("broken stream");
+			}
+			return { stream: makeSilentOpusStream(), streamType: "ogg/opus" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-loop-fail", { preload: { enabled: false }, leaveOnEnd: false });
+
+	await player.play([makeTrack("a"), makeTrack("b")]);
+	await player.loop("queue");
+	failStreams = true;
+
+	const errors = [];
+	player.on("playerError", (err) => errors.push(err));
+	let ended = false;
+	player.on("queueEnd", () => {
+		ended = true;
+	});
+
+	player.audioPlayer.stop(true);
+	await new Promise((r) => setTimeout(r, 80));
+
+	assert.equal(ended, true);
+	assert.equal(attempts, 3);
+	assert.equal(errors.length, 3);
+	assert.equal(player.queue.currentTrack, null);
+});
+
+test("seek arriving after seek.syncPending (during stream.filter) is still applied", async (t) => {
+	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-late-seek-window", { preload: { enabled: false } });
+
+	// Add a filter so stream.filter runs, and intercept stream.filter to issue seek() after seek.syncPending
+	await player.filter.add("bassboost", { apply: false });
+	let injected = false;
+	mgr.bus.reg(
+		"stream.filter",
+		async (ctx) => {
+			if (!injected && ctx.input?.track?.id === "a") {
+				injected = true;
+				const ok = await player.seek(22_000);
+				assert.equal(ok, true);
+			}
+		},
+		{ stage: "before", priority: 100 },
+	);
+
+	await player.play(makeTrack("a"));
+	const audioSlot = mgr.controllers.audio.get("g-late-seek-window");
+	assert.equal(audioSlot.startOffsetMs, 22_000);
+});
+
+test("stream.filter rejects unsafe URLs instead of passing them directly to FFmpeg", async (t) => {
+	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
+	t.after(() => mgr.destroy());
+	await mgr.create("g-ssrf-ffmpeg");
+
+	const unsafeTrack = makeTrack("ssrf", { url: "http://127.0.0.1:8080/internal.mp3" });
+	await assert.rejects(
+		() =>
+			mgr.bus.exec(
+				"stream.filter",
+				{
+					playerId: "g-ssrf-ffmpeg",
+					stream: { track: unsafeTrack, url: unsafeTrack.url, streamType: "arbitrary" },
+					position: 5000,
+				},
+				{ playerId: "g-ssrf-ffmpeg" },
+			),
+		/blocked|unsafe/i,
+	);
+});
+
+test("pause() then playNext() unpauses for the new track just like skip()", async (t) => {
+	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-pause-playnext", { preload: { enabled: false } });
+
+	await player.play([makeTrack("a"), makeTrack("b")]);
+	await player.pause();
+	assert.equal(player.isPaused, true);
+
+	const ok = await player.playNext();
+	assert.equal(ok, true);
+	assert.equal(player.isPaused, false);
+	assert.equal(player.queue.currentTrack?.id, "b");
+});
+
+test("loadingTrack is cleared when play.start fails so seek() and pause() return false", async (t) => {
+	const plugin = makeMockPlugin({
+		onGetStream: () => {
+			throw new Error("stream failed");
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-load-fail-clear", { preload: { enabled: false }, leaveOnEnd: false });
+
+	let seeked = false;
+	player.on("seek", () => {
+		seeked = true;
+	});
+
+	await assert.rejects(() => player.play(makeTrack("a")), /streamInfo\.stream is required|stream failed/);
+	assert.equal(mgr.controllers.audio.get("g-load-fail-clear")?.loadingTrack ?? null, null);
+	assert.equal(await player.seek(10_000), false);
+	assert.equal(seeked, false);
+	// Clear currentTrack as well or verify pause on failed track
+	await player.destroy();
+	assert.equal(await player.seek(10_000), false);
+	assert.equal(await player.pause(), false);
+});
