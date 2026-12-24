@@ -1,8 +1,16 @@
-import { AudioPlayer, AudioPlayerStatus, createAudioPlayer, createAudioResource, NoSubscriberBehavior, StreamType } from "@discordjs/voice";
+import {
+	AudioPlayer,
+	AudioPlayerStatus,
+	createAudioPlayer,
+	createAudioResource,
+	NoSubscriberBehavior,
+	StreamType,
+} from "@discordjs/voice";
 import type { Bus, BusOwner, ExecContext } from "../bus";
 import type { StreamInfo, Track } from "../types";
 import type { AudioController } from "./AudioController";
 import type { ConnectionController } from "./ConnectionController";
+import type { ForwardController } from "./ForwardController";
 
 interface TTSSlot {
 	ttsPlayer: AudioPlayer;
@@ -26,6 +34,7 @@ export class TTSController {
 		private readonly bus: Bus,
 		private readonly audio: AudioController,
 		private readonly connections?: ConnectionController,
+		private readonly forward?: ForwardController,
 	) {
 		this.b = bus.owner("TTSController");
 		this.bus.setDefaults("tts.play", { lane: { key: "tts", policy: "queue" }, timeoutMs: 0 });
@@ -107,6 +116,13 @@ export class TTSController {
 		ttsSlot.wasMusicPlaying = false;
 		ttsSlot.interruptedSessionId = null;
 
+		const leaderId = this.forward?.getLeaderId(playerId) ?? null;
+		const leaderPlayer = leaderId ? this.audio.getAudioPlayer(leaderId) : undefined;
+		if (leaderPlayer) {
+			this.subscribeTarget(playerId, leaderPlayer);
+			return;
+		}
+
 		if (!audioSlot || audioSlot.disposed) return;
 		this.subscribeTarget(playerId, audioSlot.audioPlayer);
 
@@ -168,15 +184,14 @@ export class TTSController {
 			const ttsSlot = this.ensure(playerId);
 			if (ttsSlot.disposed) return false;
 
-			const track: Track =
-				ctx.input.track ?? {
-					id: `tts:${Date.now()}`,
-					title: ctx.input.text ?? "TTS",
-					url: `tts://${encodeURIComponent(ctx.input.text ?? "")}`,
-					duration: 0,
-					requestedBy: "tts",
-					source: "tts",
-				};
+			const track: Track = ctx.input.track ?? {
+				id: `tts:${Date.now()}`,
+				title: ctx.input.text ?? "TTS",
+				url: `tts://${encodeURIComponent(ctx.input.text ?? "")}`,
+				duration: 0,
+				requestedBy: "tts",
+				source: "tts",
+			};
 
 			const itemAc = new AbortController();
 			ttsSlot.activeAbort = itemAc;
@@ -218,11 +233,7 @@ export class TTSController {
 				this.b.emit(playerId, "tts.started", { text: ctx.input.text, track });
 				ttsSlot.ttsPlayer.play(resource);
 
-				await this.waitForStatus(
-					ttsSlot,
-					(s) => s === AudioPlayerStatus.Playing || s === AudioPlayerStatus.Idle,
-					itemAc.signal,
-				);
+				await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Playing || s === AudioPlayerStatus.Idle, itemAc.signal);
 				if (!ttsSlot.disposed && !itemAc.signal.aborted && ttsSlot.ttsPlayer.state.status === AudioPlayerStatus.Playing) {
 					await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Idle, itemAc.signal, DEFAULT_MAX_TTS_MS);
 				}

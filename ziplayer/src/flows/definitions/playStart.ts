@@ -3,6 +3,7 @@ import type { FlowDef } from "../types";
 
 export const playStartFlow: FlowDef = flow("play.start")
 	.lane({ key: "play", policy: "replace" })
+	.exec("session.begin", { optional: true })
 	.exec("idle.cancel", { optional: true })
 	.exec("track.load", { timeoutMs: 10_000 })
 	.par(
@@ -16,6 +17,8 @@ export const playStartFlow: FlowDef = flow("play.start")
 						out: "stream",
 						timeoutMs: (s) => s.player?.options?.extractorTimeout,
 					})
+					.exec("session.validate", { require: true })
+					.exec("seek.syncPending", { optional: true })
 					.exec("stream.commit")
 					.exec("stream.filter", {
 						when: (s) =>

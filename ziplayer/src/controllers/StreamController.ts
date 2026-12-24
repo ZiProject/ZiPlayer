@@ -270,6 +270,10 @@ export class StreamController {
 				const track = ctx.input?.track as Track | undefined;
 				if (!track?.url || !/^https?:\/\//i.test(track.url)) return undefined;
 				const stream = await openSafeHttpStream(track.url, ctx.signal);
+				if (ctx.signal?.aborted) {
+					if (!stream.destroyed) stream.destroy();
+					return undefined;
+				}
 				return normalizeStreamInfo(track, {
 					stream,
 					url: track.url,
@@ -301,6 +305,10 @@ export class StreamController {
 			const position = ctx.input?.position ?? 0;
 			if (!current?.recreate) return undefined;
 			const recreated = await current.recreate(position, ctx.signal);
+			if (ctx.signal?.aborted) {
+				if (recreated && !recreated.destroyed) recreated.destroy();
+				return undefined;
+			}
 			if (!recreated) return undefined;
 			if (current.stream && current.stream !== recreated && !current.stream.destroyed) {
 				current.stream.destroy();

@@ -468,3 +468,267 @@ test("tts.play uses dedicated ttsPlayer, switches voice subscription, and restor
 	assert.equal(player.queue.currentTrack?.id, "music-1");
 	assert.equal(player.queue.tracks[0]?.id, "music-2");
 });
+
+test("tts.play while forwarding restores leader audioPlayer instead of follower's own player", async (t) => {
+	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
+	t.after(() => mgr.destroy());
+	const leader = await mgr.create("g-fwd-leader");
+	const follower = await mgr.create("g-fwd-follower");
+
+	const subscribedPlayers = [];
+	const fakeDiscord = {
+		subscribe(ap) {
+			subscribedPlayers.push(ap);
+			return { unsubscribe() {} };
+		},
+	};
+	mgr.controllers.connections.get("g-fwd-follower").discord = fakeDiscord;
+
+	await follower.subscribeTo(leader);
+	const leaderAudioPlayer = mgr.controllers.audio.get("g-fwd-leader").audioPlayer;
+	const followerAudioPlayer = mgr.controllers.audio.get("g-fwd-follower").audioPlayer;
+	assert.equal(subscribedPlayers.at(-1), leaderAudioPlayer);
+
+	const ttsStream = new PassThrough();
+	const ttsPromise = mgr.bus.value(
+		"tts.play",
+		{ playerId: "g-fwd-follower", text: "hi", stream: { stream: ttsStream, streamType: "ogg/opus" } },
+		{ playerId: "g-fwd-follower" },
+	);
+	await new Promise((r) => setTimeout(r, 20));
+	const ttsPlayer = mgr.controllers.tts.getTtsPlayer("g-fwd-follower");
+	assert.equal(subscribedPlayers.at(-1), ttsPlayer);
+
+	ttsStream.end();
+	ttsPlayer.stop(true);
+	await ttsPromise;
+
+	assert.equal(subscribedPlayers.at(-1), leaderAudioPlayer);
+	assert.notEqual(subscribedPlayers.at(-1), followerAudioPlayer);
+});
+
+test("presence.watch clears emptyTimer when switching to a different voice channel", async (t) => {
+	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
+	t.after(() => mgr.destroy());
+	const client = new EventEmitter();
+	const members1 = { filter: () => ({ size: 0 }) };
+	const ch1 = { id: "vc-old", type: 2, guild: { id: "g-switch", client }, members: members1 };
+	const ch2 = { id: "vc-new", type: 2, guild: { id: "g-switch", client }, members: { filter: () => ({ size: 2 }) } };
+
+	await mgr.create("g-switch", { leaveOnEmpty: true, leaveTimeout: 60 });
+	let destroyed = false;
+	mgr.controllers.connections.get("g-switch").discord = {
+		state: { status: "ready" },
+		destroy() {
+			destroyed = true;
+		},
+	};
+
+	await mgr.bus.exec("presence.watch", { playerId: "g-switch", channel: ch1 }, { playerId: "g-switch" });
+	client.emit("voiceStateUpdate", { channelId: "vc-old", channel: ch1 }, { channelId: null, channel: null });
+	await new Promise((r) => setTimeout(r, 15));
+	assert.ok(mgr.controllers.presence.attach("g-switch").emptyTimer !== null);
+
+	// Switch to vc-new before vc-old's timer fires
+	await mgr.bus.exec("presence.watch", { playerId: "g-switch", channel: ch2 }, { playerId: "g-switch" });
+	assert.equal(mgr.controllers.presence.attach("g-switch").emptyTimer, null);
+
+	await new Promise((r) => setTimeout(r, 80));
+	assert.equal(destroyed, false);
+});
+
+test("skip when queue is empty while track is loading aborts load and destroys late stream", async (t) => {
+	let resolveA;
+	let streamDestroyed = false;
+	const plugin = makeMockPlugin({
+		onGetStream: (track) => {
+			if (track.id === "a") {
+				return new Promise((resolve) => {
+					resolveA = () => {
+						const s = makeSilentOpusStream();
+						const origDestroy = s.destroy.bind(s);
+						s.destroy = () => {
+							streamDestroyed = true;
+							return origDestroy();
+						};
+						resolve({ stream: s, streamType: "ogg/opus" });
+					};
+				});
+			}
+			return { stream: makeSilentOpusStream(), streamType: "ogg/opus" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-skip-empty-loading");
+
+	const playP = player.play(makeTrack("a")).catch(() => {});
+	await new Promise((r) => setTimeout(r, 15));
+	const skipped = await player.skip();
+	assert.equal(skipped, null);
+
+	resolveA();
+	await playP;
+	await new Promise((r) => setTimeout(r, 15));
+
+	assert.equal(player.queue.currentTrack, null);
+	assert.equal(mgr.controllers.audio.get("g-skip-empty-loading")?.activeResource ?? null, null);
+	assert.equal(mgr.controllers.audio.get("g-skip-empty-loading")?.activeTrack ?? null, null);
+	assert.equal(streamDestroyed, true);
+});
+
+test("seek while track is loading (and skip+seek) applies seek to the loading track, not the old track", async (t) => {
+	let resolveB;
+	let deferB = false;
+	const plugin = makeMockPlugin({
+		onGetStream: (track) => {
+			if (track.id === "b" && deferB) {
+				return new Promise((resolve) => {
+					resolveB = () => resolve({ stream: makeSilentOpusStream(), streamType: "ogg/opus" });
+				});
+			}
+			return { stream: makeSilentOpusStream(), streamType: "ogg/opus" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-skip-seek", { preload: { enabled: false } });
+
+	await player.play([makeTrack("a"), makeTrack("b")]);
+	deferB = true;
+	const skipP = player.skip();
+	await new Promise((r) => setTimeout(r, 15));
+
+	// Seek while B is still loading
+	const seekOk = await player.seek(15_000);
+	assert.equal(seekOk, true);
+
+	resolveB();
+	await skipP;
+
+	const audioSlot = mgr.controllers.audio.get("g-skip-seek");
+	assert.equal(player.queue.currentTrack?.id, "b");
+	assert.equal(audioSlot.activeTrack?.id, "b");
+	assert.equal(audioSlot.startOffsetMs, 15_000);
+});
+
+test("pause during loading, skip, seek, and track.end keeps player paused when audio starts", async (t) => {
+	let resolveStream;
+	let deferNext = false;
+	const plugin = makeMockPlugin({
+		onGetStream: () => {
+			if (deferNext) {
+				deferNext = false;
+				return new Promise((resolve) => {
+					resolveStream = () => resolve({ stream: makeSilentOpusStream(), streamType: "ogg/opus" });
+				});
+			}
+			return { stream: makeSilentOpusStream(), streamType: "ogg/opus" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+
+	// 1. Pause during initial loading
+	const p1 = await mgr.create("g-pause-load", { preload: { enabled: false } });
+	let pauseCalls1 = 0;
+	const origPause1 = p1.audioPlayer.pause.bind(p1.audioPlayer);
+	p1.audioPlayer.pause = (...args) => {
+		pauseCalls1++;
+		return origPause1(...args);
+	};
+	deferNext = true;
+	const play1 = p1.play(makeTrack("a"));
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(await p1.pause(), true);
+	assert.equal(p1.isPaused, true);
+	resolveStream();
+	await play1;
+	assert.equal(p1.isPaused, true);
+	assert.ok(pauseCalls1 >= 1);
+
+	// 2. Pause during skip
+	const p2 = await mgr.create("g-pause-skip", { preload: { enabled: false } });
+	await p2.play([makeTrack("a"), makeTrack("b")]);
+	let pauseCalls2 = 0;
+	const origPause2 = p2.audioPlayer.pause.bind(p2.audioPlayer);
+	p2.audioPlayer.pause = (...args) => {
+		pauseCalls2++;
+		return origPause2(...args);
+	};
+	deferNext = true;
+	const skipP = p2.skip();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(await p2.pause(), true);
+	resolveStream();
+	await skipP;
+	assert.equal(p2.isPaused, true);
+	assert.ok(pauseCalls2 >= 1);
+
+	// 3. Pause during seek
+	const p3 = await mgr.create("g-pause-seek", { preload: { enabled: false } });
+	await p3.play(makeTrack("a"));
+	let pauseCalls3 = 0;
+	const origPause3 = p3.audioPlayer.pause.bind(p3.audioPlayer);
+	p3.audioPlayer.pause = (...args) => {
+		pauseCalls3++;
+		return origPause3(...args);
+	};
+	deferNext = true;
+	const seekP = p3.seek(10_000);
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(await p3.pause(), true);
+	resolveStream();
+	await seekP;
+	assert.equal(p3.isPaused, true);
+	assert.ok(pauseCalls3 >= 1);
+
+	// 4. Pause during track.end transition
+	const p4 = await mgr.create("g-pause-end", { preload: { enabled: false } });
+	await p4.play([makeTrack("a"), makeTrack("b")]);
+	let pauseCalls4 = 0;
+	const origPause4 = p4.audioPlayer.pause.bind(p4.audioPlayer);
+	p4.audioPlayer.pause = (...args) => {
+		pauseCalls4++;
+		return origPause4(...args);
+	};
+	deferNext = true;
+	p4.audioPlayer.stop(true);
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(await p4.pause(), true);
+	resolveStream();
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(p4.isPaused, true);
+	assert.ok(pauseCalls4 >= 1);
+});
+
+test("late stream resolved after stop() is destroyed immediately", async (t) => {
+	let resolveLate;
+	let destroyed = false;
+	const plugin = makeMockPlugin({
+		onGetStream: () =>
+			new Promise((resolve) => {
+				resolveLate = () => {
+					const s = makeSilentOpusStream();
+					const orig = s.destroy.bind(s);
+					s.destroy = () => {
+						destroyed = true;
+						return orig();
+					};
+					resolve({ stream: s, streamType: "ogg/opus" });
+				};
+			}),
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-late-stop");
+
+	const playP = player.play(makeTrack("a")).catch(() => {});
+	await new Promise((r) => setTimeout(r, 15));
+	await player.stop();
+	await playP;
+
+	resolveLate();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(destroyed, true);
+});

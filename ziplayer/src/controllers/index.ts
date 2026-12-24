@@ -70,7 +70,7 @@ export function createControllers(bus: Bus): ControllerSet {
 	const flow = new FlowController(bus, audio);
 	const recovery = new RecoveryController(bus, audio);
 	const preload = new PreloadController(bus, queue);
-	const tts = new TTSController(bus, audio, connections);
+	const tts = new TTSController(bus, audio, connections, forward);
 	const save = new SaveController(bus);
 
 	return {

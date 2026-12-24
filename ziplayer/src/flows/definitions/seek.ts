@@ -34,9 +34,30 @@ export const seekFlow: FlowDef = flow("seek")
 		(s) => Boolean(s.ok),
 		(b) =>
 			b
-				.exec("stream.reposition", {
-					in: (s) => ({ playerId: s.playerId, player: s.player, track: s.track, position: s.position, reason: "seek" }),
-				})
-				.emit("track.seeked", (s) => ({ track: s.track, position: s.position })),
+				.if(
+					(s) => Boolean(s.at?.loading),
+					(b2) =>
+						b2.exec("seek.pending", {
+							in: (s) => ({ playerId: s.playerId, sessionId: s.at?.sessionId, position: s.position }),
+							out: "ok",
+						}),
+					undefined,
+					"if:seek-loading",
+				)
+				.if(
+					(s) => !s.at?.loading,
+					(b2) =>
+						b2.exec("stream.reposition", {
+							in: (s) => ({ playerId: s.playerId, player: s.player, track: s.track, position: s.position, reason: "seek" }),
+						}),
+					undefined,
+					"if:seek-active",
+				)
+				.if(
+					(s) => Boolean(s.ok),
+					(b2) => b2.emit("track.seeked", (s) => ({ track: s.track, position: s.position })),
+					undefined,
+					"if:seek-emit",
+				),
 	)
 	.build();

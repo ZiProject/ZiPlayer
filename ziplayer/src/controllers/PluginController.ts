@@ -9,6 +9,16 @@ interface RegisteredPlugin {
 	unregs: Array<() => void>;
 }
 
+function destroyLateStream(raw: StreamInfo | undefined): void {
+	if (!raw) return;
+	try {
+		void raw.destroy?.();
+	} catch {}
+	try {
+		if (raw.stream && !raw.stream.destroyed) raw.stream.destroy();
+	} catch {}
+}
+
 function instantiatePlugin(input: SourcePluginLike): SourcePlugin {
 	if (typeof input === "function") {
 		return new input();
@@ -101,6 +111,7 @@ export class PluginController {
 						pluginBus.debug(`stream.get calling plugin.getStream("${track.title}")`);
 						raw = await plugin.getStream(track, ctx.signal);
 					} catch (err) {
+						if (ctx.signal?.aborted) throw err;
 						if (typeof plugin.getFallback === "function") {
 							pluginBus.debug(
 								`stream.get failed (${err instanceof Error ? err.message : String(err)}), trying getFallback("${track.title}")`,
@@ -109,6 +120,10 @@ export class PluginController {
 						} else {
 							throw err;
 						}
+					}
+					if (ctx.signal?.aborted) {
+						destroyLateStream(raw);
+						return undefined;
 					}
 					if (!raw || (!raw.stream && !raw.url && !raw.handle)) return undefined;
 					return normalizeStreamInfo(track, raw);
@@ -137,6 +152,10 @@ export class PluginController {
 						const track = ctx.input?.track;
 						if (!track) return undefined;
 						const raw = await plugin.getVideo!(track, ctx.signal);
+						if (ctx.signal?.aborted) {
+							destroyLateStream(raw);
+							return undefined;
+						}
 						if (!raw || (!raw.stream && !raw.url && !raw.handle)) return undefined;
 						return normalizeStreamInfo(track, raw);
 					},

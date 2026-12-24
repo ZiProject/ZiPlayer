@@ -70,8 +70,21 @@ export class PlayController {
 	}
 
 	private register(): void {
-		this.b.on("track.started", (_payload, meta) => {
-			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
+		const pauseIfFlagged = (_payload: unknown, meta: { playerId?: string }) => {
+			const playerId = meta.playerId;
+			if (!playerId) return;
+			const slot = this.slots.get(playerId);
+			if (slot?.paused) {
+				this.audio.getAudioPlayer(playerId)?.pause();
+			}
+		};
+		this.b.on("track.started", pauseIfFlagged);
+		this.b.on("audio.playing", pauseIfFlagged);
+
+		this.b.reg("play.clearPause", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const slot = this.slots.get(playerId);
 			if (slot) slot.paused = false;
 		});
 
@@ -86,6 +99,9 @@ export class PlayController {
 			const qEntry = this.queue.ensure(playerId);
 			state.alreadyPlaying = Boolean(qEntry.currentTrack);
 			state.queueVersion = qEntry.version;
+			if (!state.alreadyPlaying) {
+				this.ensure(playerId).paused = false;
+			}
 
 			const raw = state.query;
 			if (Array.isArray(raw)) {
@@ -111,14 +127,15 @@ export class PlayController {
 			if (!playerId) return false;
 			const audioSlot = this.audio.get(playerId);
 			const qEntry = this.queue.get(playerId);
-			if (!audioSlot?.activeResource && !qEntry?.currentTrack) return false;
+			const track = audioSlot?.activeTrack ?? audioSlot?.loadingTrack ?? qEntry?.currentTrack ?? null;
+			if (!audioSlot?.activeResource && !track) return false;
 			const slot = this.ensure(playerId);
 			const wasPaused = slot.paused;
 			slot.paused = true;
 			const vals = await ctx.exec("audio.pause", { playerId });
 			const ok = Boolean(vals.at(-1));
-			if (!ok && !wasPaused && audioSlot?.activeResource) {
-				this.b.emit(playerId, "player.paused", { track: audioSlot.activeTrack });
+			if (!ok && !wasPaused && (audioSlot?.activeResource || track)) {
+				this.b.emit(playerId, "player.paused", { track });
 				return true;
 			}
 			return ok;

@@ -1,4 +1,4 @@
-import { isBusExecError, type Bus, type BusOwner, type ExecContext } from "../bus";
+import { BusExecError, isBusExecError, type Bus, type BusOwner, type ExecContext } from "../bus";
 import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
 
@@ -43,6 +43,11 @@ export class FlowController {
 		this.b.reg("skip", async (ctx: ExecContext<PlayFlowState & { index?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return null;
+			const reason = new BusExecError("LANE_REPLACED", "Aborted by skip", { execName: "skip", playerId });
+			this.bus.abortLane(playerId, "play", reason);
+			this.bus.abortLane(playerId, "stream", reason);
+			this.bus.abortLane(playerId, "seek", reason);
+			await ctx.exec("play.clearPause", { playerId });
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
 			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
@@ -65,6 +70,11 @@ export class FlowController {
 			if (!playerId) return null;
 			const prev = await ctx.value("queue.previous", { playerId });
 			if (!prev) return null;
+			const reason = new BusExecError("LANE_REPLACED", "Aborted by previous", { execName: "previous", playerId });
+			this.bus.abortLane(playerId, "play", reason);
+			this.bus.abortLane(playerId, "stream", reason);
+			this.bus.abortLane(playerId, "seek", reason);
+			await ctx.exec("play.clearPause", { playerId });
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
 			try {

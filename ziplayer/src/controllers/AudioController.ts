@@ -10,7 +10,7 @@ import {
 import { Writable } from "node:stream";
 import prism from "prism-media";
 import { PcmCrossfadeMixer } from "../audio/PcmCrossfadeMixer";
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import { BusExecError, type Bus, type BusOwner, type ExecContext } from "../bus";
 import type { PlayerOptions, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 
@@ -33,6 +33,8 @@ interface AudioSlot {
 	activeResource: AudioResource | null;
 	activeTrack: Track | null;
 	activeStream: StreamInfo | null;
+	loadingTrack: Track | null;
+	pendingSeekMs: number | null;
 	mixer: PcmCrossfadeMixer | null;
 	mixerResource: AudioResource | null;
 	mixerSlotId: string | null;
@@ -71,6 +73,8 @@ export class AudioController {
 				activeResource: null,
 				activeTrack: null,
 				activeStream: null,
+				loadingTrack: null,
+				pendingSeekMs: null,
 				mixer: null,
 				mixerResource: null,
 				mixerSlotId: null,
@@ -172,6 +176,8 @@ export class AudioController {
 		slot.activeResource = null;
 		slot.activeTrack = null;
 		slot.activeStream = null;
+		slot.loadingTrack = null;
+		slot.pendingSeekMs = null;
 		this.slots.delete(playerId);
 	}
 
@@ -224,6 +230,8 @@ export class AudioController {
 				slot.suppressEnd = false;
 				return;
 			}
+			slot.activeTrack = null;
+			slot.activeStream = null;
 			this.checkEarlyEnd(playerId, finishedTrack, ev.playedMs);
 			this.b.emit(playerId, "audio.idle", { track: finishedTrack });
 			void this.b.try(
@@ -261,6 +269,8 @@ export class AudioController {
 					slot.suppressEnd = false;
 					return;
 				}
+				slot.activeTrack = null;
+				slot.activeStream = null;
 				this.checkEarlyEnd(playerId, finishedTrack, playedMs);
 				this.b.debug(
 					`audioPlayer idle -> track.end (player=${playerId}, session=${sessionId}, played=${Math.round(playedMs)}ms, track="${finishedTrack?.title ?? "none"}")`,
@@ -347,15 +357,94 @@ export class AudioController {
 		this.b.reg("playback.position", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			const slot = playerId ? this.slots.get(playerId) : undefined;
-			if (!playerId || !slot) return { track: null, position: 0, active: false };
+			if (!playerId || !slot) return { track: null, position: 0, active: false, loading: false, sessionId: 0 };
+			if (slot.loadingTrack) {
+				return {
+					track: slot.loadingTrack,
+					position: slot.pendingSeekMs ?? 0,
+					active: false,
+					loading: true,
+					sessionId: slot.sessionId,
+				};
+			}
 			const active = Boolean(slot.mixer && slot.mixerSlotId) || Boolean(slot.activeResource && !slot.activeResource.ended);
-			return { track: slot.activeTrack, position: this.getPlaybackDurationMs(playerId), active };
+			return {
+				track: slot.activeTrack,
+				position: this.getPlaybackDurationMs(playerId),
+				active,
+				loading: false,
+				sessionId: slot.sessionId,
+			};
+		});
+
+		this.b.reg("session.begin", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const reason = new BusExecError("LANE_REPLACED", "Aborted by new playback session", {
+				execName: "session.begin",
+				playerId,
+			});
+			this.bus.abortLane(playerId, "stream", reason);
+			this.bus.abortLane(playerId, "seek", reason);
+			const slot = this.ensure(playerId);
+			slot.sessionId++;
+			const mySession = slot.sessionId;
+			slot.loadingTrack = ctx.input?.track ?? null;
+			slot.activeTrack = null;
+			slot.pendingSeekMs =
+				typeof ctx.input?.position === "number" && Number.isFinite(ctx.input.position) && ctx.input.position > 0 ?
+					Math.floor(ctx.input.position)
+				:	null;
+			if (ctx.input) ctx.input.sessionId = mySession;
+			ctx.signal?.addEventListener(
+				"abort",
+				() => {
+					if (slot.sessionId === mySession) {
+						slot.loadingTrack = null;
+						slot.pendingSeekMs = null;
+					}
+				},
+				{ once: true },
+			);
+			return mySession;
+		});
+
+		this.b.reg("seek.pending", (ctx: ExecContext<{ playerId?: string; sessionId?: number; position?: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.slots.get(playerId);
+			if (!slot || !slot.loadingTrack) return false;
+			if (typeof ctx.input?.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) return false;
+			slot.pendingSeekMs = Math.max(0, Math.floor(Number(ctx.input?.position) || 0));
+			return true;
+		});
+
+		this.b.reg("seek.syncPending", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId || !ctx.input) return;
+			const slot = this.slots.get(playerId);
+			if (!slot || slot.pendingSeekMs === null) return;
+			if (typeof ctx.input.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) return;
+			ctx.input.position = slot.pendingSeekMs;
+		});
+
+		this.b.on("queue.ended", (_payload, meta) => {
+			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
+			if (slot) {
+				slot.loadingTrack = null;
+				slot.pendingSeekMs = null;
+			}
 		});
 
 		this.b.reg("audio.play", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.ensure(playerId);
+			if (typeof ctx.input?.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) {
+				return;
+			}
+			slot.loadingTrack = null;
+			slot.pendingSeekMs = null;
 			const resource = ctx.input?.resource as AudioResource | undefined;
 			const track = ctx.input?.track ?? (resource?.metadata as Track | undefined) ?? null;
 			if (!resource) {
@@ -431,12 +520,13 @@ export class AudioController {
 			return ok;
 		});
 
-		this.b.reg("audio.suppressEnd", (ctx: ExecContext<{ playerId?: string; bumpSession?: boolean }>) => {
+		this.b.reg("audio.suppressEnd", (ctx: ExecContext<{ playerId?: string; bumpSession?: boolean; sessionId?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			const slot = playerId ? this.slots.get(playerId) : undefined;
 			if (!slot) return false;
 			slot.suppressEnd = true;
 			if (ctx.input?.bumpSession !== false) slot.sessionId++;
+			if (ctx.input) ctx.input.sessionId = slot.sessionId;
 			return true;
 		});
 
@@ -447,12 +537,15 @@ export class AudioController {
 			if (!slot) return false;
 			if (ctx.input?.suppressEnd !== false) slot.suppressEnd = true;
 			slot.sessionId++;
+			slot.loadingTrack = null;
+			slot.pendingSeekMs = null;
 			if (slot.mixer) {
 				for (const id of slot.mixer.activeSlots()) slot.mixer.removeSlot(id);
 				slot.mixerSlotId = null;
 				if (ctx.input?.force !== false) this.destroyMixer(slot);
 			}
 			const ok = slot.audioPlayer.stop(ctx.input?.force ?? true);
+			slot.activeTrack = null;
 			slot.activeResource = null;
 			slot.activeStream = null;
 			return ok;

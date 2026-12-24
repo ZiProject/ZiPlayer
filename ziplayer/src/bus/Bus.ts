@@ -264,6 +264,20 @@ export class Bus {
 		}
 	}
 
+	public abortLane(playerId: string, laneKey: string, reason?: unknown): void {
+		const key = `${playerId}::${laneKey}`;
+		const laneState = this.lanes.get(key);
+		if (laneState?.active && !laneState.active.signal.aborted) {
+			laneState.active.abort(
+				reason ??
+					new BusExecError("ABORTED", `Lane "${laneKey}" aborted for player ${playerId}`, {
+						execName: "*",
+						playerId,
+					}),
+			);
+		}
+	}
+
 	public async try<R = any>(name: string, input?: unknown, options?: ExecOptions): Promise<TryResult<R>> {
 		try {
 			const values = await this.exec<R>(name, input, options);

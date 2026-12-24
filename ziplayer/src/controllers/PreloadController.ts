@@ -100,11 +100,15 @@ export class PreloadController {
 				}
 				this.detach(playerId);
 				this.b.debug(`preload.run fetching "${target.title}" (player=${playerId})`);
-				const res = await ctx.try<StreamInfo>(
-					"stream.get",
-					{ playerId, track: target, usePreload: false },
-					{ mode: "first" },
-				);
+				const res = await ctx.try<StreamInfo>("stream.get", { playerId, track: target, usePreload: false }, { mode: "first" });
+				if (ctx.signal?.aborted) {
+					if (res.ok && res.value) {
+						try {
+							void res.value.destroy?.();
+						} catch {}
+					}
+					return;
+				}
 				if (res.ok && res.value) {
 					this.cache.set(playerId, { track: target, stream: res.value });
 					this.b.debug(`preload.run ready "${target.title}" (player=${playerId})`);

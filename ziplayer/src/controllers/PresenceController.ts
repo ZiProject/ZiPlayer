@@ -11,6 +11,7 @@ interface PresenceSlot {
 	leaveTimeout: number;
 	endTimer: ReturnType<typeof setTimeout> | null;
 	emptyTimer: ReturnType<typeof setTimeout> | null;
+	channelId: string | null;
 	unlistenVoice: (() => void) | null;
 }
 
@@ -41,6 +42,7 @@ export class PresenceController {
 				leaveTimeout: options.leaveTimeout ?? 30_000,
 				endTimer: null,
 				emptyTimer: null,
+				channelId: null,
 				unlistenVoice: null,
 			};
 			this.slots.set(playerId, slot);
@@ -117,6 +119,15 @@ export class PresenceController {
 				const channel = ctx.input?.channel as VoiceChannel | undefined;
 				const client = channel?.guild?.client;
 				if (!channel || !client || typeof client.on !== "function") return;
+
+				if (slot.channelId !== null && slot.channelId !== channel.id) {
+					if (slot.emptyTimer) {
+						clearTimeout(slot.emptyTimer);
+						slot.emptyTimer = null;
+					}
+					slot.pausedByEmpty = false;
+				}
+				slot.channelId = channel.id;
 
 				if (slot.unlistenVoice) {
 					slot.unlistenVoice();

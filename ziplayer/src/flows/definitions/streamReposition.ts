@@ -18,8 +18,10 @@ export const streamRepositionFlow: FlowDef = flow("stream.reposition")
 					in: (s) => ({ ...s, usePreload: false }),
 					timeoutMs: (s) => s.player?.options?.extractorTimeout,
 				})
+				.exec("session.validate", { require: true })
 				.exec("stream.commit"),
 	)
+	.exec("session.validate", { id: "session.validate:afterGet", require: true })
 	.exec("stream.filter", {
 		// a recreated stream is already at `position`: seeking again in ffmpeg would skip twice
 		when: (s) =>
