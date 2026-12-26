@@ -24,7 +24,7 @@ import type { SabrFormat } from "googlevideo/shared-types";
 
 import type { Innertube } from "youtubei.js";
 import { mintYouTubePoToken, mintYouTubePoTokenBytes } from "./youtube-botguard.js";
-import { webStreamToNodeStream } from "./stream-converter.js";
+import { webStreamToNodeStream, trimWebmStreamToTime } from "./stream-converter.js";
 
 Platform.shim.eval = async (data: Types.BuildScriptResult) => {
 	return new Function(data.output)();
@@ -492,13 +492,19 @@ export async function createSabrStream(
 		nodeStream.once("error", cleanup);
 		nodeStream.once("end", cleanup);
 
+		const isWebmAudio = (selectedFormats.audioFormat.mimeType ?? "audio/webm").toLowerCase().includes("webm");
+		const outputStream =
+			playbackOptions.startTimeMs && playbackOptions.startTimeMs > 0 && isWebmAudio ?
+				trimWebmStreamToTime(nodeStream, playbackOptions.startTimeMs)
+			:	nodeStream;
+
 		const title = playerResponse.video_details?.title ?? playerResponse.basic_info?.title ?? videoId;
 		const author = playerResponse.video_details?.author ?? playerResponse.basic_info?.author;
 		const duration = Number(playerResponse.video_details?.duration ?? playerResponse.basic_info?.duration ?? NaN);
 
 		return {
 			title,
-			stream: nodeStream,
+			stream: outputStream,
 			format: {
 				mimeType: selectedFormats.audioFormat.mimeType ?? "audio/webm",
 				itag: Number(selectedFormats.audioFormat.itag ?? 0),
@@ -508,9 +514,9 @@ export async function createSabrStream(
 			duration,
 			destroy: () => {
 				cleanup();
-				if (!nodeStream.destroyed && typeof nodeStream.destroy === "function") {
+				if (!outputStream.destroyed && typeof outputStream.destroy === "function") {
 					try {
-						nodeStream.destroy();
+						outputStream.destroy();
 					} catch {}
 				}
 			},

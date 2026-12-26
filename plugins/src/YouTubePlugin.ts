@@ -4,7 +4,7 @@ import type { VideoFormatPreferences, AudioFormatPreferences } from "googlevideo
 
 import { Innertube, Log, UniversalCache, Platform, type Types } from "youtubei.js";
 import { createSabrStream, createSabrVideoStream } from "./utils/sabr-stream-factory.js";
-import { webStreamToNodeStream, calculateSeekBytes } from "./utils/stream-converter.js";
+import { webStreamToNodeStream } from "./utils/stream-converter.js";
 import { mintYouTubePoToken } from "./utils/youtube-botguard.js";
 import { Readable } from "stream";
 import { createPluginDebugLogger } from "./utils/debugLog.js";
@@ -23,6 +23,10 @@ export interface PluginOptions {
 	searchLimit?: number;
 	clientType?: Types.InnerTubeClient;
 	searchClientType?: Types.InnerTubeClient;
+	/**
+	 * Prefer direct format URL download over SABR when `false` is not set.
+	 * @default false
+	 */
 	preferYoutubei?: boolean;
 	/**
 	 * Downloads the non-live audio stream in the background while streaming to the player
@@ -1052,6 +1056,180 @@ export class YouTubePlugin extends BasePlugin {
 		return await initialPromise;
 	}
 
+	/**
+	 * Fetches a direct googlevideo URL in bounded HTTP Range chunks (2 MB) to avoid
+	 * single-GET throttling (~30 KB/s) while respecting stream backpressure and aborts.
+	 */
+	private async createChunkedDirectStream(
+		directUrl: string,
+		initialPoToken: string,
+		id: string,
+		expectedLengthHint: number | undefined,
+		highWaterMark: number,
+		signal?: AbortSignal,
+	): Promise<{ stream: Readable; totalLength?: number } | null> {
+		const chunkBytes = 2 * 1024 * 1024;
+		const separator = directUrl.includes("?") ? "&" : "?";
+		let currentPoToken = initialPoToken;
+
+		const buildUrl = (pot: string) => `${directUrl}${separator}pot=${encodeURIComponent(pot)}`;
+		const firstRangeEnd =
+			expectedLengthHint && expectedLengthHint > 0 ? Math.min(chunkBytes - 1, expectedLengthHint - 1) : chunkBytes - 1;
+
+		const firstResponse = await fetch(buildUrl(currentPoToken), {
+			signal,
+			headers: {
+				"User-Agent": "Mozilla/5.0",
+				Accept: "*/*",
+				Range: `bytes=0-${firstRangeEnd}`,
+			},
+		});
+
+		if (!firstResponse.ok || !firstResponse.body) return null;
+
+		if (firstResponse.status !== 206) {
+			const nodeStream = await webStreamToNodeStream(firstResponse.body, highWaterMark, 0, signal);
+			const totalLength = Number(firstResponse.headers.get("content-length") ?? expectedLengthHint ?? 0) || undefined;
+			return { stream: nodeStream, totalLength };
+		}
+
+		const contentRange = firstResponse.headers.get("content-range");
+		const totalMatch = contentRange?.match(/\/(\d+)$/);
+		const totalLength = (totalMatch ? Number(totalMatch[1]) : 0) || expectedLengthHint || undefined;
+
+		let closed = false;
+		let activeController: AbortController | null = null;
+		let resumeRead: (() => void) | null = null;
+
+		const onAbort = () => {
+			closed = true;
+			activeController?.abort(signal?.reason);
+			if (resumeRead) {
+				const fn = resumeRead;
+				resumeRead = null;
+				fn();
+			}
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		const output = new Readable({
+			highWaterMark,
+			read() {
+				if (resumeRead) {
+					const fn = resumeRead;
+					resumeRead = null;
+					fn();
+				}
+			},
+			destroy(err, callback) {
+				closed = true;
+				signal?.removeEventListener("abort", onAbort);
+				activeController?.abort();
+				if (resumeRead) {
+					const fn = resumeRead;
+					resumeRead = null;
+					fn();
+				}
+				callback(err);
+			},
+		});
+
+		const waitForDrain = () =>
+			new Promise<void>((resolve) => {
+				if (closed) {
+					resolve();
+					return;
+				}
+				resumeRead = resolve;
+			});
+
+		const pumpBody = async (body: ReadableStream<Uint8Array>): Promise<number> => {
+			const reader = body.getReader();
+			let bytesRead = 0;
+			try {
+				while (!closed) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (!value || value.length === 0) continue;
+					bytesRead += value.length;
+					if (!output.push(Buffer.from(value)) && !closed) {
+						await waitForDrain();
+					}
+				}
+			} finally {
+				try {
+					await reader.cancel();
+				} catch {}
+				try {
+					reader.releaseLock();
+				} catch {}
+			}
+			return bytesRead;
+		};
+
+		void (async () => {
+			try {
+				let offset = await pumpBody(firstResponse.body!);
+				let tokenRefreshed = false;
+
+				while (!closed && (totalLength === undefined || offset < totalLength)) {
+					const end = totalLength !== undefined ? Math.min(offset + chunkBytes - 1, totalLength - 1) : offset + chunkBytes - 1;
+					const controller = new AbortController();
+					activeController = controller;
+					const onOuterAbort = () => controller.abort(signal?.reason);
+					signal?.addEventListener("abort", onOuterAbort, { once: true });
+
+					let res: Response;
+					try {
+						res = await fetch(buildUrl(currentPoToken), {
+							signal: controller.signal,
+							headers: {
+								"User-Agent": "Mozilla/5.0",
+								Accept: "*/*",
+								Range: `bytes=${offset}-${end}`,
+							},
+						});
+					} finally {
+						signal?.removeEventListener("abort", onOuterAbort);
+						if (activeController === controller) activeController = null;
+					}
+
+					if (res.status === 403 && !tokenRefreshed && !closed) {
+						tokenRefreshed = true;
+						currentPoToken = await mintYouTubePoToken(id, signal);
+						continue;
+					}
+
+					if (res.status === 416) {
+						break;
+					}
+
+					if (!res.ok || !res.body) {
+						throw new Error(`Failed to fetch direct range chunk (HTTP ${res.status})`);
+					}
+
+					tokenRefreshed = false;
+					const chunkRead = await pumpBody(res.body);
+					if (chunkRead === 0) break;
+					offset += chunkRead;
+					if (res.status !== 206) break;
+				}
+
+				if (!closed) {
+					output.push(null);
+				}
+			} catch (err) {
+				if (!closed && !output.destroyed) {
+					output.destroy(err as Error);
+				}
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
+			}
+		})();
+
+		return { stream: output, totalLength };
+	}
+
 	private async downloadWithDirectUrl(track: Track, id: string, signal?: AbortSignal): Promise<StreamInfo> {
 		this.debug("🚀 Attempting direct format URL download with BotGuard WebPO token");
 		this.throwIfAborted(signal);
@@ -1083,30 +1261,16 @@ export class YouTubePlugin extends BasePlugin {
 
 				if (!directUrl) continue;
 
-				const separator = directUrl.includes("?") ? "&" : "?";
-				const audioStreamingURL = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
+				const expectedLengthHint = Number((format as any).content_length ?? (format as any).contentLength ?? 0) || undefined;
+				const chunked = await this.createChunkedDirectStream(directUrl, poToken, id, expectedLengthHint, 64 * 1024, signal);
+				if (!chunked || !Readable.isReadable(chunked.stream)) continue;
 
-				const response = await fetch(audioStreamingURL, {
-					signal,
-					headers: {
-						"User-Agent": "Mozilla/5.0",
-						Accept: "*/*",
-					},
-				});
-
-				if (!response.ok || !response.body) continue;
-
-				const nodeStream = await webStreamToNodeStream(response.body, 64 * 1024, 0, signal);
-				if (!Readable.isReadable(nodeStream)) continue;
-
-				const expectedLength =
-					Number(
-						(format as any).content_length ?? (format as any).contentLength ?? response.headers.get("content-length") ?? 0,
-					) || undefined;
-				this.streamResumeHints?.set(nodeStream, {
+				const expectedLength = chunked.totalLength ?? expectedLengthHint;
+				this.streamResumeHints?.set(chunked.stream, {
 					expectedLength,
 					resumeFrom: async (offsetBytes: number, resumeSignal?: AbortSignal) => {
 						const nextPoToken = await mintYouTubePoToken(id, resumeSignal);
+						const separator = directUrl.includes("?") ? "&" : "?";
 						const resumeUrl = `${directUrl}${separator}pot=${encodeURIComponent(nextPoToken)}`;
 						const resumeResponse = await fetch(resumeUrl, {
 							signal: resumeSignal,
@@ -1126,51 +1290,14 @@ export class YouTubePlugin extends BasePlugin {
 
 				this.debug(`✅ Direct format audio download successful with client ${clientType}`);
 				return {
-					stream: nodeStream,
+					stream: chunked.stream,
 					type: "arbitrary",
 					position: 0,
 					metadata: {
 						...track.metadata,
 						itag: format.itag,
 						mime: (format as any).mime_type ?? (format as any).mimeType,
-						contentLength: (format as any).content_length ?? (format as any).contentLength,
-					},
-					recreate: async (position: number, recreateSignal?: AbortSignal) => {
-						const startTimeMs =
-							typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
-						this.debug(`🔁 Recreating direct format audio stream for ${id} at ${startTimeMs ?? 0}ms`);
-						try {
-							const recreateResult = await createSabrStream(
-								id,
-								this.client,
-								{
-									audioPreferences: {
-										preferredAudioCodec: "opus" as const,
-										...this.options?.audioPreferences,
-									},
-									enabledTrackTypes: EnabledTrackTypes.AUDIO_ONLY,
-									startTimeMs,
-								},
-								recreateSignal,
-							);
-							return recreateResult.stream;
-						} catch {
-							const seekBytes = calculateSeekBytes(startTimeMs ?? 0, ((format as any).bitrate ?? 128000) / 1000);
-							const poToken = await mintYouTubePoToken(id, recreateSignal);
-							const separator = directUrl.includes("?") ? "&" : "?";
-							const audioStreamingURL = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
-							const response = await fetch(audioStreamingURL, {
-								signal: recreateSignal,
-								headers: {
-									"User-Agent": "Mozilla/5.0",
-									Accept: "*/*",
-									...(seekBytes > 0 ? { Range: `bytes=${seekBytes}-` } : {}),
-								},
-							});
-							if (!response.ok || !response.body) throw new Error("Failed to recreate direct audio stream");
-							const bytesToSkip = response.status === 206 ? 0 : seekBytes;
-							return await webStreamToNodeStream(response.body, 64 * 1024, bytesToSkip, recreateSignal);
-						}
+						contentLength: expectedLength,
 					},
 				};
 			} catch (err) {
@@ -1206,7 +1333,7 @@ export class YouTubePlugin extends BasePlugin {
 			recreate: async (position: number, recreateSignal?: AbortSignal) => {
 				const startTimeMs =
 					typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
-				console.debug(`🔁 Recreating SABR audio stream for ${id} at ${startTimeMs ?? 0}ms`);
+				this.debug(`🔁 Recreating SABR audio stream for ${id} at ${startTimeMs ?? 0}ms`);
 				const recreateResult = await createSabrStream(
 					id,
 					this.client,
@@ -1508,21 +1635,10 @@ export class YouTubePlugin extends BasePlugin {
 
 				if (!directUrl) continue;
 
-				const separator = directUrl.includes("?") ? "&" : "?";
-				const videoUrl = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
-
-				const response = await fetch(videoUrl, {
-					signal,
-					headers: {
-						"User-Agent": "Mozilla/5.0",
-						Accept: "*/*",
-					},
-				});
-
-				if (!response.ok || !response.body) continue;
-
-				const nodeStream = await webStreamToNodeStream(response.body, 256 * 1024, 0, signal);
-				if (!Readable.isReadable(nodeStream)) continue;
+				const expectedLengthHint = Number((format as any).content_length ?? (format as any).contentLength ?? 0) || undefined;
+				const chunked = await this.createChunkedDirectStream(directUrl, poToken, id, expectedLengthHint, 256 * 1024, signal);
+				if (!chunked || !Readable.isReadable(chunked.stream)) continue;
+				const nodeStream = chunked.stream;
 
 				return {
 					stream: nodeStream,
@@ -1532,7 +1648,7 @@ export class YouTubePlugin extends BasePlugin {
 						...track.metadata,
 						itag: format.itag,
 						mime: (format as any).mime_type ?? (format as any).mimeType,
-						contentLength: (format as any).content_length ?? (format as any).contentLength,
+						contentLength: chunked.totalLength ?? expectedLengthHint,
 						mediaType: "video",
 					},
 					destroy: () => {
@@ -1545,7 +1661,7 @@ export class YouTubePlugin extends BasePlugin {
 					recreate: async (position: number, recreateSignal?: AbortSignal) => {
 						const startTimeMs =
 							typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
-						try {
+				
 							const res = await createSabrVideoStream(
 								id,
 								this.client,
@@ -1564,23 +1680,7 @@ export class YouTubePlugin extends BasePlugin {
 								recreateSignal,
 							);
 							return res.stream;
-						} catch {
-							const seekBytes = calculateSeekBytes(startTimeMs ?? 0, ((format as any).bitrate ?? 2500000) / 1000);
-							const poToken = await mintYouTubePoToken(id, recreateSignal);
-							const separator = directUrl.includes("?") ? "&" : "?";
-							const videoUrl = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
-							const response = await fetch(videoUrl, {
-								signal: recreateSignal,
-								headers: {
-									"User-Agent": "Mozilla/5.0",
-									Accept: "*/*",
-									...(seekBytes > 0 ? { Range: `bytes=${seekBytes}-` } : {}),
-								},
-							});
-							if (!response.ok || !response.body) throw new Error("Failed to recreate direct video stream");
-							const bytesToSkip = response.status === 206 ? 0 : seekBytes;
-							return await webStreamToNodeStream(response.body, 256 * 1024, bytesToSkip, recreateSignal);
-						}
+				
 					},
 				};
 			} catch (err) {

@@ -84,7 +84,7 @@ client.on("messageCreate", async (message) => {
 					// Hiển thị danh sách filters có sẵn
 					const availableFilters = player.filter.getAvailableFilters();
 					const categories = {};
-
+					console.log("Available Filters:", availableFilters);
 					availableFilters.forEach((filter) => {
 						const category = filter.category || "other";
 						if (!categories[category]) {

@@ -21,7 +21,7 @@ async function main() {
 	const audio = await plugin?.getStream?.(track);
 	await pipeline(audio.stream!, createWriteStream("./test-audio.opus"));
 	console.log("Done");
-	const seekAudio = await audio?.recreate?.(1000);
+	const seekAudio = await audio?.recreate?.(600000);
 	if (!seekAudio) throw new Error("Failed to seek audio");
 	await pipeline(seekAudio, createWriteStream("./test-audio-seek.opus"));
 }
