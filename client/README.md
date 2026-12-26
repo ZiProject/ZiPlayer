@@ -9,7 +9,7 @@ playback volume, send a volume command through your server API to the ZiPlayer p
 its subscribers. Your Node.js application still needs an authenticated WebSocket gateway and a `WebAudioConnection` publisher.
 Authentication is determined by your gateway; the `token` connect option is optional for gateways that do not require it. Add
 playback controls to your own server API and bind them to the intended ZiPlayer player. The gateway example in
-[`../examples/backend`](https://github.com/ZiProject/ZiPlayer/tree/main/examples/backend) shows a complete local setup with
+[`../examples/13-web-gateway`](https://github.com/ZiProject/ZiPlayer/tree/main/examples/13-web-gateway) shows a complete local setup with
 search, publisher routing, browser playback, queue display, and multi-player controls.
 
 ## Install and use

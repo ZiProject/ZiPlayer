@@ -77,7 +77,7 @@ await player.play(tracks[0]);
 ```
 
 See [Detailed guide](#detailed-guide) for peer-key setup, role permissions, relay vs hand-off, and lifecycle details. For a
-complete runnable cluster, see [`examples/net`](../examples/net).
+complete runnable cluster, see [`examples/15-cluster-mqtt`](../examples/15-cluster-mqtt).
 
 ## Detailed guide
 
@@ -302,7 +302,7 @@ net.node.on("debug", (e) => console.log(formatNetDebug(e)));
 
 ## Try it for real
 
-[`examples/net`](../examples/net) runs a real Discord bot (commands via `messageCreate`) with provider nodes that have different
+[`examples/15-cluster-mqtt`](../examples/15-cluster-mqtt) runs a real Discord bot (commands via `messageCreate`) with provider nodes that have different
 real plugins, over Mosquitto, including an automated `!selftest` for stream transfer, relay, hand-off and failover.
 
 ## Notes and limits

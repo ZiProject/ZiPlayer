@@ -1138,6 +1138,7 @@ export class YouTubePlugin extends BasePlugin {
 					recreate: async (position: number, recreateSignal?: AbortSignal) => {
 						const startTimeMs =
 							typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
+						this.debug(`🔁 Recreating direct format audio stream for ${id} at ${startTimeMs ?? 0}ms`);
 						try {
 							const recreateResult = await createSabrStream(
 								id,
@@ -1205,6 +1206,7 @@ export class YouTubePlugin extends BasePlugin {
 			recreate: async (position: number, recreateSignal?: AbortSignal) => {
 				const startTimeMs =
 					typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
+				console.debug(`🔁 Recreating SABR audio stream for ${id} at ${startTimeMs ?? 0}ms`);
 				const recreateResult = await createSabrStream(
 					id,
 					this.client,

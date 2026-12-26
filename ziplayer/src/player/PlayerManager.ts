@@ -197,6 +197,10 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		return this.players.get(id);
 	}
 
+	public getPlayer(guildOrId: string | { id: string } | { guildId: string }): Player | undefined {
+		return this.get(guildOrId);
+	}
+
 	public has(guildOrId: string | { id: string } | { guildId: string }): boolean {
 		return this.players.has(resolveGuildId(guildOrId));
 	}

@@ -9,7 +9,7 @@ Read the root [`README.md`](README.md) for public setup and player workflows. Fo
   source here; `core/dist/` is generated.
 - `plugins/`, `extensions/`, `infinity/`, `adapters/`, and `net/` are separate integration packages.
 - `client/` is the browser Opus receiver package. Keep its browser entry free of Node.js APIs.
-- `examples/backend/` is the runnable ZiPlayer + authenticated WebSocket gateway + browser playback example.
+- `examples/13-web-gateway/` is the runnable ZiPlayer + authenticated WebSocket gateway + browser playback example.
 - `docs/` contains player event flow and event debugging references (`PLAYER_EVENT_FLOW.md`, `PLAYER_EVENT_DEBUG.md`).
 - `tests/` contains core regression tests; each package can also provide focused tests.
 
@@ -40,7 +40,7 @@ Read the root [`README.md`](README.md) for public setup and player workflows. Fo
 ## Validation
 
 - `npm test` builds core and runs the root unit/regression tests.
-- `npm test --prefix examples/backend` checks gateway handoff behavior.
+- `npm test --prefix examples/13-web-gateway` checks gateway handoff behavior.
 - `npm test --prefix client` checks browser protocol validation and frame decoding.
 - `npm run test:integration` runs plugin/extension integration tests when relevant.
 - Use `npx prettier --check <changed paths>` and `git diff --check` for changed source and documentation.

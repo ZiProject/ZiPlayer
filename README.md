@@ -15,7 +15,7 @@ WebAudio Opus streaming (`@ziplayer/client`), and distributed MQTT playback/voic
 | `client/`     | `@ziplayer/client`    | Browser Opus receiver (AudioWorklet, zero Node.js APIs)                                      |
 | `adapters/`   | `@ziplayer/adapters`  | Platform/framework adapters                                                                  |
 | `infinity/`   | `@ziplayer/infinity`  | Infinity integration package                                                                 |
-| `examples/`   | —                     | Usage examples (including `examples/backend/` WebSocket gateway)                             |
+| `examples/`   | —                     | Usage examples (including `examples/13-web-gateway/` WebSocket gateway)                             |
 | `page/`       | `ziplayer-docs`       | Documentation website                                                                        |
 | `tests/`      | —                     | Unit, regression, and integration tests                                                      |
 | `graphify/`   | —                     | Local AST knowledge graph (`graph.json`, `GRAPH_REPORT.md`, `graph.html`, `GRAPH_TREE.html`) |
@@ -67,7 +67,7 @@ npm run web:start   # Serve production build
 npm test                                # Build core if needed and run root tests
 npm run test:integration                # Run plugin and extension integration tests
 npm test --prefix client                # Run browser receiver tests
-npm test --prefix examples/backend      # Run gateway handoff tests
+npm test --prefix examples/13-web-gateway      # Run gateway handoff tests
 npm run format:check                    # Check Prettier formatting
 ```
 

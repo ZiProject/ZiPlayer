@@ -355,6 +355,9 @@ export class Player extends EventEmitter {
 						run("remove", { name }, options.apply !== false)
 					:	run("add", { filter }, options.apply !== false);
 			},
+			/** Deprecated old interface */
+			getAvailableFilters: (): string[] => Object.keys(PREDEFINED_FILTERS),
+			getActiveFilters:(name: string): AudioFilter[] => stream.getFilters(id),
 		};
 	}
 
