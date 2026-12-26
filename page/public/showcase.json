@@ -62,31 +62,31 @@
 		{
 			"name": "Music Bot TypeScript",
 			"description": "Complete Discord music bot implementation",
-			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/music%20bot%20ts",
+			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/02-basic-bot-typescript",
 			"features": ["TypeScript", "Full bot setup", "Command handling"]
 		},
 		{
 			"name": "Music Bot JavaScript",
 			"description": "Simple JavaScript music bot",
-			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/musicbot%20js",
+			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/01-basic-bot",
 			"features": ["JavaScript", "Basic setup", "Easy to understand"]
 		},
 		{
 			"name": "Voice Features",
 			"description": "Voice recognition and TTS examples",
-			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/voice",
+			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/07-voice-commands-tts",
 			"features": ["Voice commands", "TTS integration", "Speech recognition"]
 		},
 		{
 			"name": "Lyrics Extension",
 			"description": "Real-time lyrics display",
-			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/lyrics%20ext",
+			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/06-lyrics",
 			"features": ["Lyrics fetching", "Real-time display", "Custom styling"]
 		},
 		{
 			"name": "Search Optimization",
 			"description": "Advanced search and caching",
-			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/search",
+			"url": "https://github.com/ZiProject/ZiPlayer/tree/main/examples/04-search",
 			"features": ["Search caching", "Performance optimization", "Custom resolvers"]
 		}
 	],

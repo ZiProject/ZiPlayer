@@ -107,7 +107,7 @@ npm run format
 The fastest way to validate changes is to run an example bot and play audio in a test guild.
 
 1. Create a **Discord bot** and invite it to a test server with the proper **voice permissions**.
-2. Create a `.env` in the example folder you want to run (e.g. `examples/basic-bot`) with at least:
+2. Create a `.env` in the example folder you want to run (e.g. `examples/01-basic-bot`) with at least:
 
    ```dotenv
    DISCORD_TOKEN=your_bot_token
@@ -117,7 +117,7 @@ The fastest way to validate changes is to run an example bot and play audio in a
 3. Start the example:
 
    ```bash
-   cd examples/basic-bot
+   cd examples/01-basic-bot
    npm install
    npm start        # or: npm run dev / npm run start:dev
    ```

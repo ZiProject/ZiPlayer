@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 // Avoid network by skipping constructor; prototype only.
-const { SpotifyPlugin } = require("../../plugins/dist/SpotifyPlugin.js");
+const { SpotifyPlugin } = require("../../plugins/dist");
 
 test("Spotify canHandle and validate URLs/URIs", () => {
 	const sp = Object.create(SpotifyPlugin.prototype);

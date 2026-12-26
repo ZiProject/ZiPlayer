@@ -1,0 +1,587 @@
+import {
+	AudioPlayer,
+	AudioPlayerStatus,
+	AudioResource,
+	createAudioPlayer,
+	createAudioResource,
+	NoSubscriberBehavior,
+	StreamType,
+} from "@discordjs/voice";
+import { Writable } from "node:stream";
+import prism from "prism-media";
+import { PcmCrossfadeMixer } from "../audio/PcmCrossfadeMixer";
+import { BusExecError, type Bus, type BusOwner, type ExecContext } from "../bus";
+import type { PlayerOptions, StreamInfo, Track } from "../types";
+import type { PlayFlowState } from "./types";
+
+// Node 26's stream pipeline fast-path can call `_write` directly on `prism-media` `FFmpeg`
+// Duplex instances, which only copy `write`/`end` from `process.stdin`.
+const ffmpegProto = (prism as any)?.FFmpeg?.prototype;
+if (ffmpegProto && ffmpegProto._write === Writable.prototype._write) {
+	ffmpegProto._write = function (this: any, chunk: any, encoding: BufferEncoding, cb: (err?: Error | null) => void) {
+		if (!this.process || !this._writer || this._writer.destroyed) {
+			cb();
+			return;
+		}
+		this._writer._write(chunk, encoding, cb);
+	};
+}
+
+interface AudioSlot {
+	playerId: string;
+	audioPlayer: AudioPlayer;
+	activeResource: AudioResource | null;
+	activeTrack: Track | null;
+	activeStream: StreamInfo | null;
+	loadingTrack: Track | null;
+	pendingSeekMs: number | null;
+	mixer: PcmCrossfadeMixer | null;
+	mixerResource: AudioResource | null;
+	mixerSlotId: string | null;
+	volume: number;
+	loudness?: PlayerOptions["loudnessNormalization"];
+	sessionId: number;
+	/** Where in the track the current resource starts (seek / filter / recovery reposition); `playbackDuration` restarts at 0. */
+	startOffsetMs: number;
+	suppressEnd: boolean;
+	disposed: boolean;
+}
+
+/**
+ * Owns `AudioPlayer`, `AudioResource` creation, volume/loudness application, and passive `AudioPlayer` idle -> `track.end`.
+ */
+export class AudioController {
+	private readonly b: BusOwner;
+	private readonly slots = new Map<string, AudioSlot>();
+	/** Set by the manager: resolves the `PlayerHandle` a natural `track.end` needs (filters, crossfade, timeouts). */
+	public playerResolver?: (playerId: string) => PlayFlowState["player"];
+
+	public constructor(private readonly bus: Bus) {
+		this.b = bus.owner("AudioController");
+		this.register();
+	}
+
+	public ensure(playerId: string, opts: { volume?: number; loudness?: PlayerOptions["loudnessNormalization"] } = {}): AudioSlot {
+		let slot = this.slots.get(playerId);
+		if (!slot) {
+			const audioPlayer = createAudioPlayer({
+				behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
+			});
+			slot = {
+				playerId,
+				audioPlayer,
+				activeResource: null,
+				activeTrack: null,
+				activeStream: null,
+				loadingTrack: null,
+				pendingSeekMs: null,
+				mixer: null,
+				mixerResource: null,
+				mixerSlotId: null,
+				volume: this.clampVolume(opts.volume ?? 100),
+				loudness: opts.loudness,
+				sessionId: 0,
+				startOffsetMs: 0,
+				suppressEnd: false,
+				disposed: false,
+			};
+			this.slots.set(playerId, slot);
+			this.attachListeners(slot);
+		} else {
+			if (opts.volume !== undefined) slot.volume = this.clampVolume(opts.volume);
+			if (opts.loudness !== undefined) slot.loudness = opts.loudness;
+		}
+		return slot;
+	}
+
+	public get(playerId: string): AudioSlot | undefined {
+		return this.slots.get(playerId);
+	}
+
+	public getAudioPlayer(playerId: string): AudioPlayer | undefined {
+		return this.slots.get(playerId)?.audioPlayer;
+	}
+
+	public computeLoudnessFactor(playerId: string, track?: Track | null): number {
+		const slot = this.slots.get(playerId);
+		const loudness = slot?.loudness;
+		if (loudness?.enabled && track) {
+			const measuredLUFS = Number(track.metadata?.lufs);
+			if (Number.isFinite(measuredLUFS)) {
+				const target = loudness.targetLUFS ?? -14;
+				const maxBoost = loudness.maxBoostDb ?? 6;
+				const maxCut = loudness.maxCutDb ?? 12;
+				const correctionDb = Math.min(maxBoost, Math.max(-maxCut, target - measuredLUFS));
+				return Math.pow(10, correctionDb / 20);
+			}
+		}
+		return 1;
+	}
+
+	public computeTargetVolume(playerId: string, track?: Track | null, gain = 1): number {
+		const slot = this.slots.get(playerId);
+		const base = (slot?.volume ?? 100) / 100;
+		const factor = this.computeLoudnessFactor(playerId, track);
+		return Math.max(0, base * factor * Math.max(0, Math.min(1, gain)));
+	}
+
+	public getPlaybackDurationMs(playerId: string): number {
+		const slot = this.slots.get(playerId);
+		if (!slot) return 0;
+		let played = slot.activeResource?.playbackDuration ?? 0;
+		if (slot.mixer && slot.mixerSlotId) {
+			const pos = slot.mixer.positionMs(slot.mixerSlotId);
+			if (pos !== null) played = pos;
+		}
+		return slot.startOffsetMs + played;
+	}
+
+	public setVolume(playerId: string, volume: number): boolean {
+		if (!Number.isFinite(volume) || volume < 0 || volume > 200) return false;
+		const slot = this.ensure(playerId);
+		const oldVolume = slot.volume;
+		slot.volume = Math.round(volume);
+		if (slot.mixer) {
+			slot.mixer.setMasterGain(slot.volume / 100);
+		} else if (slot.activeResource?.volume) {
+			slot.activeResource.volume.setVolume(this.computeTargetVolume(playerId, slot.activeTrack));
+		}
+		if (slot.volume !== oldVolume) {
+			this.b.emit(playerId, "volume.changed", { oldVolume, newVolume: slot.volume });
+		}
+		return true;
+	}
+
+	private destroyMixer(slot: AudioSlot): void {
+		if (slot.mixer) {
+			try {
+				slot.mixer.removeAllListeners();
+				if (!slot.mixer.destroyed) slot.mixer.destroy();
+			} catch {}
+			slot.mixer = null;
+		}
+		slot.mixerResource = null;
+		slot.mixerSlotId = null;
+	}
+
+	public detach(playerId: string): void {
+		const slot = this.slots.get(playerId);
+		if (!slot) return;
+		slot.disposed = true;
+		slot.suppressEnd = true;
+		this.destroyMixer(slot);
+		try {
+			slot.audioPlayer.stop(true);
+		} catch {}
+		slot.activeResource = null;
+		slot.activeTrack = null;
+		slot.activeStream = null;
+		slot.loadingTrack = null;
+		slot.pendingSeekMs = null;
+		this.slots.delete(playerId);
+	}
+
+	public rekey(oldId: string, newId: string): void {
+		const slot = this.slots.get(oldId);
+		if (!slot) return;
+		slot.playerId = newId;
+		this.slots.delete(oldId);
+		this.slots.set(newId, slot);
+	}
+
+	public dispose(): void {
+		this.b.dispose();
+		for (const playerId of [...this.slots.keys()]) {
+			this.detach(playerId);
+		}
+	}
+
+	private clampVolume(v: number): number {
+		if (!Number.isFinite(v)) return 100;
+		return Math.max(0, Math.min(200, Math.round(v)));
+	}
+
+	private checkEarlyEnd(playerId: string, track: Track | null, playedMs: number): void {
+		if (!track || track.isLive || !Number.isFinite(track.duration) || track.duration <= 5000) return;
+		if (playedMs > 0 && playedMs < track.duration - 3000) {
+			this.b.emit(playerId, "track.endedEarly", {
+				track,
+				playedMs,
+				durationMs: track.duration,
+			});
+		}
+	}
+
+	private ensureMixer(slot: AudioSlot): PcmCrossfadeMixer {
+		if (slot.mixer && !slot.mixer.destroyed) return slot.mixer;
+		const mixer = new PcmCrossfadeMixer({ masterGain: slot.volume / 100 });
+		mixer.setHoldOpen(true);
+		mixer.on("slotEnd", (ev: { id: string; reason: string; playedMs: number; error?: Error }) => {
+			if (slot.disposed) return;
+			if (ev.id !== slot.mixerSlotId) return;
+			const playerId = slot.playerId;
+			const finishedTrack = slot.activeTrack;
+			const sessionId = slot.sessionId;
+			slot.mixerSlotId = null;
+			if (ev.reason === "error" && ev.error) {
+				this.b.emit(playerId, "track.error", { error: ev.error, track: finishedTrack });
+			}
+			if (ev.reason === "removed" || slot.suppressEnd) {
+				slot.suppressEnd = false;
+				return;
+			}
+			slot.activeTrack = null;
+			slot.activeStream = null;
+			this.checkEarlyEnd(playerId, finishedTrack, ev.playedMs);
+			this.b.emit(playerId, "audio.idle", { track: finishedTrack });
+			void this.b.try(
+				"track.end",
+				{ playerId, player: this.playerResolver?.(playerId), track: finishedTrack, sessionId, reason: "end" },
+				{ playerId },
+			);
+		});
+		slot.mixer = mixer;
+		return mixer;
+	}
+
+	private attachListeners(slot: AudioSlot): void {
+		slot.audioPlayer.on("stateChange", (oldState, newState) => {
+			if (slot.disposed) return;
+			const playerId = slot.playerId;
+			this.b.debug(`audioPlayer state: ${oldState.status} -> ${newState.status} (player=${playerId}, session=${slot.sessionId})`);
+			this.b.emit(playerId, "state.changed", { from: oldState.status, to: newState.status });
+
+			if (newState.status === AudioPlayerStatus.Playing && oldState.status !== AudioPlayerStatus.Playing) {
+				this.b.emit(playerId, "audio.playing", { track: slot.activeTrack, resource: slot.activeResource });
+			}
+
+			if (oldState.status !== AudioPlayerStatus.Idle && newState.status === AudioPlayerStatus.Idle) {
+				const finishedTrack = slot.activeTrack;
+				const playedMs = this.getPlaybackDurationMs(playerId);
+				const sessionId = slot.sessionId;
+				slot.activeResource = null;
+				if (slot.mixer) {
+					this.destroyMixer(slot);
+				}
+				this.b.emit(playerId, "audio.idle", { track: finishedTrack });
+				if (slot.suppressEnd) {
+					this.b.debug(`audioPlayer idle suppressed (player=${playerId}, session=${sessionId})`);
+					slot.suppressEnd = false;
+					return;
+				}
+				slot.activeTrack = null;
+				slot.activeStream = null;
+				this.checkEarlyEnd(playerId, finishedTrack, playedMs);
+				this.b.debug(
+					`audioPlayer idle -> track.end (player=${playerId}, session=${sessionId}, played=${Math.round(playedMs)}ms, track="${finishedTrack?.title ?? "none"}")`,
+				);
+				void this.b.try(
+					"track.end",
+					{ playerId, player: this.playerResolver?.(playerId), track: finishedTrack, sessionId, reason: "end" },
+					{ playerId },
+				);
+			}
+		});
+
+		slot.audioPlayer.on("error", (error) => {
+			if (slot.disposed) return;
+			const playerId = slot.playerId;
+			this.b.warn(`audioPlayer error (player=${playerId}): ${error instanceof Error ? error.message : String(error)}`);
+			this.b.emit(playerId, "track.error", { error, track: slot.activeTrack });
+		});
+	}
+
+	private register(): void {
+		this.b.reg("resource.create", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return undefined;
+			const slot = this.ensure(playerId);
+			const streamInfo = ctx.input?.stream as StreamInfo | undefined;
+			const track = ctx.input?.track ?? streamInfo?.track;
+			if (!streamInfo?.stream) {
+				if (streamInfo?.remote || streamInfo?.handle) return undefined;
+				throw new Error("resource.create: streamInfo.stream is required");
+			}
+			const inputType = streamInfo.streamType ?? streamInfo.inputType ?? StreamType.Arbitrary;
+			const crossfadeEnabled = Boolean(ctx.input?.player?.options?.crossfade?.enabled);
+			if (String(inputType).toLowerCase() === "raw") {
+				if (!crossfadeEnabled) {
+					if (!streamInfo.stream.destroyed) streamInfo.stream.destroy();
+					throw new TypeError("Raw audio input is unsupported; provide encoded audio");
+				}
+				const mixer = this.ensureMixer(slot);
+				if (!slot.mixerResource || slot.mixerResource.ended) {
+					slot.mixerResource = createAudioResource(mixer, {
+						inputType: StreamType.Raw,
+						metadata: (track ?? null) as Track,
+						inlineVolume: false,
+						silencePaddingFrames: 150,
+					});
+				}
+				if (ctx.input) {
+					ctx.input.resource = slot.mixerResource;
+					ctx.input.pcmStream = streamInfo.stream;
+				}
+				return slot.mixerResource;
+			}
+			const resource = createAudioResource(streamInfo.stream, {
+				inputType,
+				metadata: (track ?? null) as Track,
+				inlineVolume: true,
+				silencePaddingFrames: 150,
+			});
+			for (const edge of (resource as any).edges ?? []) {
+				const proto = Object.getPrototypeOf(edge);
+				if (proto && typeof edge._writer === "object" && proto._write === Writable.prototype._write) {
+					proto._write = function (this: any, chunk: any, encoding: BufferEncoding, cb: (err?: Error | null) => void) {
+						if (!this.process || !this._writer || this._writer.destroyed) {
+							cb();
+							return;
+						}
+						this._writer._write(chunk, encoding, cb);
+					};
+				}
+			}
+			// Start at 0 if fade.in will ramp volume, otherwise set target volume immediately
+			if (resource.volume) {
+				resource.volume.setVolume(crossfadeEnabled ? 0 : this.computeTargetVolume(playerId, track));
+			}
+			if (ctx.input) ctx.input.resource = resource;
+			this.b.debug(
+				`resource created (player=${playerId}, type=${inputType}, inlineVolume=${Boolean(resource.volume)}, track="${track?.title ?? "unknown"}")`,
+			);
+			return resource;
+		});
+
+		// Where playback currently is: the flows for filter / seek rebuild the stream from here.
+		this.b.reg("playback.position", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!playerId || !slot) return { track: null, position: 0, active: false, loading: false, sessionId: 0 };
+			if (slot.loadingTrack) {
+				return {
+					track: slot.loadingTrack,
+					position: slot.pendingSeekMs ?? 0,
+					active: false,
+					loading: true,
+					sessionId: slot.sessionId,
+				};
+			}
+			const active = Boolean(slot.mixer && slot.mixerSlotId) || Boolean(slot.activeResource && !slot.activeResource.ended);
+			return {
+				track: slot.activeTrack,
+				position: this.getPlaybackDurationMs(playerId),
+				active,
+				loading: false,
+				sessionId: slot.sessionId,
+			};
+		});
+
+		this.b.reg("session.begin", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const reason = new BusExecError("LANE_REPLACED", "Aborted by new playback session", {
+				execName: "session.begin",
+				playerId,
+			});
+			this.bus.abortLane(playerId, "stream", reason);
+			this.bus.abortLane(playerId, "seek", reason);
+			this.bus.abortLane(playerId, "related", reason);
+			const slot = this.ensure(playerId);
+			slot.sessionId++;
+			const mySession = slot.sessionId;
+			slot.loadingTrack = ctx.input?.track ?? null;
+			slot.activeTrack = null;
+			slot.pendingSeekMs =
+				typeof ctx.input?.position === "number" && Number.isFinite(ctx.input.position) && ctx.input.position > 0 ?
+					Math.floor(ctx.input.position)
+				:	null;
+			if (ctx.input) ctx.input.sessionId = mySession;
+			ctx.signal?.addEventListener(
+				"abort",
+				() => {
+					if (slot.sessionId === mySession) {
+						slot.loadingTrack = null;
+						slot.pendingSeekMs = null;
+					}
+				},
+				{ once: true },
+			);
+			return mySession;
+		});
+
+		this.b.reg("seek.pending", (ctx: ExecContext<{ playerId?: string; sessionId?: number; position?: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.slots.get(playerId);
+			if (!slot || !slot.loadingTrack) return false;
+			if (typeof ctx.input?.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) return false;
+			slot.pendingSeekMs = Math.max(0, Math.floor(Number(ctx.input?.position) || 0));
+			return true;
+		});
+
+		this.b.reg("seek.syncPending", (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId || !ctx.input) return;
+			const slot = this.slots.get(playerId);
+			if (!slot || slot.pendingSeekMs === null) return;
+			if (typeof ctx.input.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) return;
+			ctx.input.position = slot.pendingSeekMs;
+			slot.pendingSeekMs = null;
+		});
+
+		this.b.on("queue.ended", (_payload, meta) => {
+			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
+			if (slot) {
+				slot.loadingTrack = null;
+				slot.pendingSeekMs = null;
+			}
+		});
+
+		this.b.on("flow.error", (payload: { flow?: string; state?: PlayFlowState }) => {
+			if (payload?.flow !== "play.start") return;
+			const playerId = payload.state?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!slot) return;
+			const sessionId = payload.state?.sessionId;
+			if (typeof sessionId === "number" && slot.sessionId === sessionId) {
+				slot.loadingTrack = null;
+				slot.pendingSeekMs = null;
+			}
+		});
+
+		this.b.reg("audio.play", async (ctx: ExecContext<PlayFlowState>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return;
+			const slot = this.ensure(playerId);
+			if (typeof ctx.input?.sessionId === "number" && ctx.input.sessionId !== slot.sessionId) {
+				return;
+			}
+			const lateSeekMs = slot.pendingSeekMs;
+			slot.loadingTrack = null;
+			slot.pendingSeekMs = null;
+			const resource = ctx.input?.resource as AudioResource | undefined;
+			const track = ctx.input?.track ?? (resource?.metadata as Track | undefined) ?? null;
+			if (lateSeekMs !== null && track && !track.isLive && resource) {
+				slot.activeTrack = track;
+				slot.activeStream = ctx.input?.stream ?? null;
+				await ctx.exec("stream.reposition", {
+					playerId,
+					player: ctx.input?.player,
+					track,
+					position: lateSeekMs,
+					reason: "seek",
+				});
+				return;
+			}
+			if (!resource) {
+				if (ctx.input?.stream?.handle) {
+					slot.activeTrack = track;
+					slot.activeStream = ctx.input.stream;
+					slot.sessionId++;
+					void ctx.input.stream.handle.play();
+					this.b.emit(playerId, "track.started", { track, sessionId: slot.sessionId });
+					return;
+				}
+				throw new Error("audio.play: resource is required");
+			}
+			slot.sessionId++;
+			if (ctx.input) ctx.input.sessionId = slot.sessionId;
+			slot.startOffsetMs = Math.max(0, Number(ctx.input?.position) || 0);
+			slot.activeTrack = track;
+			slot.activeStream = ctx.input?.stream ?? null;
+			slot.suppressEnd = false;
+
+			if (slot.mixer && ctx.input?.pcmStream && resource === slot.mixerResource) {
+				const slotId = `${track?.id ?? "track"}:${slot.sessionId}`;
+				const lufs = this.computeLoudnessFactor(playerId, track);
+				const crossfadeMs = typeof ctx.input?.crossfadeMs === "number" ? ctx.input.crossfadeMs : 0;
+				const fadeInMs =
+					typeof ctx.input?.fadeInMs === "number" ? ctx.input.fadeInMs
+					: ctx.input?.player?.options?.crossfade?.enabled ? (ctx.input.player.options.crossfade.durationMs ?? 1000)
+					: 0;
+				if (ctx.input?.crossfade && slot.mixer.activeSlots().length > 0) {
+					slot.mixerSlotId = slotId;
+					slot.mixer.crossfadeTo(ctx.input.pcmStream, { id: slotId, ms: crossfadeMs, gain: lufs });
+				} else {
+					for (const oldId of slot.mixer.activeSlots()) {
+						slot.mixer.removeSlot(oldId);
+					}
+					slot.mixerSlotId = slotId;
+					slot.mixer.play(ctx.input.pcmStream, { id: slotId, fadeInMs, gain: lufs });
+				}
+				if (slot.activeResource !== resource || slot.audioPlayer.state.status === AudioPlayerStatus.Idle) {
+					slot.activeResource = resource;
+					slot.audioPlayer.play(resource);
+				}
+				this.b.emit(playerId, "track.started", { track, sessionId: slot.sessionId });
+				return;
+			}
+
+			if (slot.mixer) this.destroyMixer(slot);
+			slot.activeResource = resource;
+			slot.audioPlayer.play(resource);
+			this.b.debug(
+				`audioPlayer.play (player=${playerId}, session=${slot.sessionId}, volume=${slot.volume}%, track="${track?.title ?? "unknown"}")`,
+			);
+			this.b.emit(playerId, "track.started", { track, sessionId: slot.sessionId });
+		});
+
+		this.b.reg("audio.pause", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.slots.get(playerId);
+			if (!slot) return false;
+			const ok = slot.audioPlayer.pause();
+			if (ok) this.b.emit(playerId, "player.paused", { track: slot.activeTrack });
+			return ok;
+		});
+
+		this.b.reg("audio.resume", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.slots.get(playerId);
+			if (!slot) return false;
+			const ok = slot.audioPlayer.unpause();
+			if (ok) this.b.emit(playerId, "player.resumed", { track: slot.activeTrack });
+			return ok;
+		});
+
+		this.b.reg("audio.suppressEnd", (ctx: ExecContext<{ playerId?: string; bumpSession?: boolean; sessionId?: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!slot) return false;
+			slot.suppressEnd = true;
+			if (ctx.input?.bumpSession !== false) slot.sessionId++;
+			if (ctx.input) ctx.input.sessionId = slot.sessionId;
+			return true;
+		});
+
+		this.b.reg("audio.stop", (ctx: ExecContext<{ playerId?: string; force?: boolean; suppressEnd?: boolean }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.slots.get(playerId);
+			if (!slot) return false;
+			if (ctx.input?.suppressEnd !== false) slot.suppressEnd = true;
+			slot.sessionId++;
+			slot.loadingTrack = null;
+			slot.pendingSeekMs = null;
+			if (slot.mixer) {
+				for (const id of slot.mixer.activeSlots()) slot.mixer.removeSlot(id);
+				slot.mixerSlotId = null;
+				if (ctx.input?.force !== false) this.destroyMixer(slot);
+			}
+			const ok = slot.audioPlayer.stop(ctx.input?.force ?? true);
+			slot.activeTrack = null;
+			slot.activeResource = null;
+			slot.activeStream = null;
+			return ok;
+		});
+
+		this.b.reg("volume.set", (ctx: ExecContext<{ playerId?: string; volume: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			return this.setVolume(playerId, ctx.input?.volume);
+		});
+	}
+}

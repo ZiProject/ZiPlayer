@@ -1,4 +1,4 @@
-import { BaseExtension, Player, PlayerManager } from "ziplayer";
+import { BaseExtension, Bus, Player, PlayerManager } from "ziplayer";
 
 const { Transform } = require("stream");
 const prism = require("prism-media");
@@ -123,10 +123,12 @@ class PcmStream extends Transform {
 export class voiceExt extends BaseExtension {
 	name = "voiceExt";
 	version = "1.0.0";
-	player: Player | null = null;
+	/** Player given to the constructor (legacy form); attached once on `active()`. Not kept afterwards. */
+	private pendingPlayer: Player | null = null;
 	private manager?: PlayerManager;
 
 	private client?: any;
+	private bus?: Bus;
 	private speechOptions: SpeechOptions;
 	private readonly playerBindings = new Map<Player, VoicePlayerBinding>();
 	// private _activeSpeakers = new Set<string>();
@@ -159,7 +161,7 @@ export class voiceExt extends BaseExtension {
 	 */
 	constructor(player: Player | null = null, opts?: Partial<SpeechOptions> & { client?: any }) {
 		super();
-		this.player = player;
+		this.pendingPlayer = player;
 		this.client = opts?.client;
 		this.speechOptions = {
 			ignoreBots: true,
@@ -191,69 +193,96 @@ export class voiceExt extends BaseExtension {
 	 * });
 	 *
 	 */
-	active(alas: any): boolean {
-		const player = (alas?.player as Player | undefined) ?? this.player;
-		const manager = alas?.manager as PlayerManager | undefined;
+	active(busOrContext: any, manager?: PlayerManager): boolean {
 		if (manager) this.manager = manager;
-		if (player && !this.player) this.player = player;
-		const client = alas?.client ?? this.client;
+		if (busOrContext && typeof busOrContext.on === "function") {
+			this.bus = busOrContext as Bus;
+			const pending = this.pendingPlayer;
+			this.pendingPlayer = null;
+			if (pending) this.attach(pending.playerId, pending);
+			return true;
+		}
+		const player = (busOrContext?.player as Player | undefined) ?? this.pendingPlayer;
+		this.pendingPlayer = null;
+		const mgr = (busOrContext?.manager as PlayerManager | undefined) ?? manager;
+		if (mgr) this.manager = mgr;
+		const client = busOrContext?.client ?? this.client;
 		if (client && !this.client) this.client = client;
 
 		if (!player) return false;
-
-		let binding = this.playerBindings.get(player);
-		if (!binding) {
-			binding = { manager, unsubscribers: [] };
-			this.playerBindings.set(player, binding);
-			binding.unsubscribers.push(
-				player.bus.onOutput("connection.connected", (event) => {
-					if (event.playerId === player.playerId) this.attachToPlayer(player, binding!);
-				}),
-				player.bus.onOutput("connection.disconnected", (event) => {
-					if (event.playerId === player.playerId) this.detachSpeakingListener(binding!);
-				}),
-			);
-		}
-
-		binding.manager = manager ?? binding.manager;
-		if (player.connection) this.attachToPlayer(player, binding);
-
+		this.attach(player.playerId, player);
 		return true;
 	}
 
-	onDestroy(context: { player?: Player | null }): void {
-		if (context.player) this.detachPlayer(context.player);
+	onDestroy(context?: { player?: Player | null; playerId?: string }): void {
+		if (context?.player) {
+			this.detachPlayer(context.player);
+			return;
+		}
+		if (context?.playerId) {
+			this.detach(context.playerId);
+			return;
+		}
+		this.dispose();
+	}
+
+	dispose(): void {
+		for (const player of [...this.playerBindings.keys()]) {
+			this.detachPlayer(player);
+		}
+	}
+
+	detach(playerId: string): void {
+		const player = [...this.playerBindings.keys()].find((candidate) => candidate.playerId === playerId);
+		if (player) this.detachPlayer(player);
 	}
 
 	/**
 	 * Attaches voice recognition to a connected player.
-	 *
-	 * This method sets up voice recognition for a player that is already connected
-	 * to a voice channel. It configures the speaking event handlers and sets up
-	 * automatic cleanup when the player is destroyed.
-	 *
-	 * @param client - Discord client instance (optional, uses existing if not provided)
-	 * @param opts - Additional speech options to override (optional)
-	 * @throws {Error} If no connected player is available
-	 *
-	 * @example
-	 * voiceExt.attach(discordClient, {
-	 *   lang: "en-US",
-	 *   ignoreBots: false
-	 * });
-	 *
 	 */
-	attach(client?: any, opts?: Partial<SpeechOptions>) {
-		if (client) this.client = client;
-		if (opts) this.speechOptions = { ...this.speechOptions, ...opts } as SpeechOptions;
-		const player = this.player;
-		const connection = player?.connection as any;
-		const binding = player ? this.playerBindings.get(player) : undefined;
-		if (!player || !connection || !binding) {
-			throw new Error("voiceExt.attach requires a connected player");
+	attach(playerIdOrClient?: string | any, playerOrOpts?: Player | Partial<SpeechOptions>) {
+		if (typeof playerIdOrClient === "string" && playerOrOpts && typeof (playerOrOpts as Player).bus?.on === "function") {
+			const playerId = playerIdOrClient;
+			const player = playerOrOpts as Player;
+			let binding = this.playerBindings.get(player);
+			if (!binding) {
+				binding = { manager: this.manager, unsubscribers: [] };
+				this.playerBindings.set(player, binding);
+				binding.unsubscribers.push(
+					player.bus.on(
+						"conn.opened",
+						(payload: any) => {
+							if (!payload?.kind || payload.kind === "discord") {
+								this.attachToPlayer(player, binding!);
+							}
+						},
+						{ playerId },
+					),
+					player.bus.on(
+						"conn.closed",
+						(payload: any) => {
+							if (!payload?.kind || payload.kind === "discord") {
+								this.detachSpeakingListener(binding!);
+							}
+						},
+						{ playerId },
+					),
+					player.bus.on("destroyed", () => this.detachPlayer(player), { playerId }),
+				);
+			}
+			binding.manager = this.manager ?? binding.manager;
+			if (player.connection) this.attachToPlayer(player, binding);
+			return;
 		}
 
-		this.handleSpeakingEvent(player, binding);
+		if (playerIdOrClient) this.client = playerIdOrClient;
+		if (playerOrOpts && !("bus" in playerOrOpts)) {
+			this.speechOptions = { ...this.speechOptions, ...playerOrOpts } as SpeechOptions;
+		}
+		// Legacy form attach(client, options): (re)start listening on every attached player that has a connection.
+		const targets = [...this.playerBindings.entries()].filter(([player]) => Boolean(player.connection));
+		if (!targets.length) throw new Error("voiceExt.attach requires a connected player");
+		for (const [player, binding] of targets) this.handleSpeakingEvent(player, binding);
 	}
 
 	private attachToPlayer(player: Player, binding: VoicePlayerBinding): void {
@@ -266,7 +295,6 @@ export class voiceExt extends BaseExtension {
 		for (const unsubscribe of binding.unsubscribers.splice(0)) unsubscribe();
 		this.detachSpeakingListener(binding);
 		this.playerBindings.delete(player);
-		if (this.player === player) this.player = this.playerBindings.keys().next().value ?? null;
 	}
 
 	private detachSpeakingListener(binding: VoicePlayerBinding): void {

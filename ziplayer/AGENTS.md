@@ -8,8 +8,8 @@ For bot or application code, use the exported `PlayerManager` and `Player` API. 
 Bus or controllers. Read the advanced sections only when a task requires changing `core/src/**` internals.
 
 The main public entry points are exported from [`src/index.ts`](src/index.ts). The API implementation is in
-[`src/structures/Player.ts`](src/structures/Player.ts), manager behavior is in
-[`src/structures/PlayerManager.ts`](src/structures/PlayerManager.ts), and public types are in [`src/types/`](src/types/).
+[`src/player/Player.ts`](src/player/Player.ts), manager behavior is in
+[`src/player/PlayerManager.ts`](src/player/PlayerManager.ts), and public types are in [`src/types/`](src/types/).
 
 ## Singleton Access (Recommended)
 
@@ -277,45 +277,35 @@ The Bus contract is defined in [`src/structures/BusContract.ts`](src/structures/
    `controlledSkipThreshold`; below it skip with `ignoreLoop = true`, and at the threshold emit `queueEnd` and schedule leave as
    currently designed.
 
-### Bus Primitives
+### Bus Primitives (`src/bus/` & `src/flows/`)
 
-| Primitive                    | Purpose                                                                             |
-| ---------------------------- | ----------------------------------------------------------------------------------- |
-| `BUS_REQUEST` / `BUS_OUTPUT` | Long-running workflows such as connection changes, preloading, and resource refresh |
-| `PLAYER_ACTION`              | Serialized, priority-queued mutations with an `AbortSignal`                         |
-| `PLAYER_RPC`                 | Player-facing request/response operations, synchronous or asynchronous              |
-| `CONTROLLER_RPC`             | Private controller-to-controller request/response                                   |
-| `PLAYER_QUERY`               | Player state inspection, synchronous or asynchronous                                |
-| `BUS_EVENT`                  | Typed internal events shared across controllers                                     |
+| Primitive / Module | Purpose                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `Bus` (`src/bus/`) | Two primitives only: synchronous `emit`/`on` events and `reg`/`exec` chains with lanes    |
+| `FlowRegistry`     | Declarative flows (`play.request`, `play.start`, `track.end`, `stream.reposition`, etc.)  |
+| `EventBridge`      | Single bridge (`src/player/EventBridge.ts`) translating internal Bus events to public API |
 
-Use an existing contract before adding another. When adding a contract, update `BusContract.ts`, the corresponding types in
-[`src/types/bus.ts`](src/types/bus.ts), its registration/handler, and focused tests.
+### Controller Ownership (`src/controllers/`)
 
-### Controller Ownership
+| Controller             | Owns or coordinates                                                               |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `QueueController`      | Queue, history, loop mode, autoplay, `willNext`, and `next.pick`                  |
+| `PluginController`     | Adapts `SourcePlugin`/`BasePlugin` onto `search.resolve`, `stream.get`, `video.get`, `related.get` |
+| `ResolveController`    | Normalizes `search.resolve` results and runs `trackMiddleware` in `track.load`    |
+| `ConnectionController` | Discord `VoiceConnection` (at most 1) and `WebAudioConnection`s (`conn.*`)        |
+| `PresenceController`   | Voice channel presence watching (`leaveOnEmpty`/`pauseOnEmpty`) and `idle.begin`  |
+| `ForwardController`    | Leader/follower audio forwarding (`forward.subscribe` / `forward.unsubscribe`)    |
+| `StreamController`     | Per-player `StreamInfo`, FFmpeg single-pass Ogg Opus filtering/seeking (`filter.*`) |
+| `AudioController`      | `AudioPlayer`, `AudioResource` creation, volume/loudness, `audio.idle` -> `track.end` |
+| `FadeController`       | `fade.in`, `fade.out`, `fade.watch`, and crossfade/smartTransition timing         |
+| `PlayController`       | `input.normalize`, `play.pause`, `play.resume`, `play.stop`, `remote.exit`        |
+| `FlowController`       | `session.validate`, `skip`, and `previous`                                        |
+| `RecoveryController`   | Stall watching (`recovery.watch`) and bounded `recovery.run` in lane `recovery`   |
+| `PreloadController`    | Upcoming-track preload (`preload.run` / `preload.cancel`)                         |
+| `TTSController`        | `tts.play` and `tts.stop` in lane `tts` (`queue` policy)                          |
+| `SaveController`       | `save.audio` and `save.video` via `stream.get` / `video.get`                      |
 
-| Controller                                 | Owns or coordinates                                                                |
-| ------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `ConnectionController`                     | Discord voice connections, joining, reconnecting, and connection status            |
-| `QueueController`                          | Queue, history, current track, loop mode, autoplay, and queue events               |
-| `FilterController`                         | Filter engines, FFmpeg processes, and filter rollback                              |
-| `PlaybackController`                       | Audio players, audio resources, buffering/idle/playing state, fades and crossfades |
-| `PlaybackPlayController`                   | `play()` workflow, search, play hooks, and TTS query handling                      |
-| `PlaybackStartController`                  | Playback session startup, failure count, controlled skip, and `trackStarted`       |
-| `PlaybackSkipController`                   | Skip, transition lock, fadeout, and autoplay fallback                              |
-| `PlaybackSeekController`                   | Seek validation, timeouts, stream recreation, and pipe seeking                     |
-| `PlaybackPreparationController`            | Related-track selection, `willNext`, `willPlay`, and preload preparation           |
-| `TrackLoader` / `TrackResolver`            | Stream resolution and recovery through plugins, extensions, and stream managers    |
-| `PreloadManager`                           | Upcoming-track preloads, promotion, and broken-stream cleanup                      |
-| `AntiStuckController`                      | Stalled buffering detection, recovery, and skip fallback                           |
-| `TransitionController`                     | Transition timing, genre-aware duration, and beat alignment                        |
-| `VolumeController`                         | Volume range/scaling and loudness normalization                                    |
-| `ForwardController`                        | Leader/follower stream mirroring and follower health                               |
-| `LifecycleController`                      | Inactivity timers and leave scheduling                                             |
-| `SearchController`                         | Extension/plugin search and LRU cache                                              |
-| `PluginController` / `ExtensionController` | Plugin registration and extension lifecycle hooks                                  |
-| `SaveController`                           | Track audio saving with filter and seek options                                    |
-| `PlayerEventBridge`                        | Mapping internal Bus events to public player/manager events                        |
-| `PlayerEventTrace`                         | Structured event telemetry and latency tracing                                     |
+See [`docs/FLOWS.md`](../docs/FLOWS.md) (generated via `node scripts/generate-flows-doc.mjs`) for the full flow graphs and registered handlers.
 
 ### Playback and Recovery Flow
 

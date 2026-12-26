@@ -5,21 +5,25 @@ import { YouTubePlugin } from "./src";
 
 const plugin = new YouTubePlugin({
 	debug: console.log,
+	preferYoutubei: false,
 });
 
 const track = {
-	id: "J1X6LEa1hYA",
-	url: `https://www.youtube.com/watch?v=${"J1X6LEa1hYA"}`,
+	id: "aKyih5XKJzE",
+	url: `https://www.youtube.com/watch?v=${"aKyih5XKJzE"}`,
 	title: "test",
 	metadata: {},
 } as any;
 
 async function main() {
-	const video = await plugin?.getVideo?.(track);
-	await pipeline(video.stream!, createWriteStream("./test-video.mp4"));
+	// const video = await plugin?.getVideo?.(track);
+	// await pipeline(video.stream!, createWriteStream("./test-video.mp4"));
 	const audio = await plugin?.getStream?.(track);
 	await pipeline(audio.stream!, createWriteStream("./test-audio.opus"));
 	console.log("Done");
+	const seekAudio = await audio?.recreate?.(1000);
+	if (!seekAudio) throw new Error("Failed to seek audio");
+	await pipeline(seekAudio, createWriteStream("./test-audio-seek.opus"));
 }
 
 main().catch(console.error);

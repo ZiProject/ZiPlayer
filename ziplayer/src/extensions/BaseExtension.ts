@@ -9,18 +9,21 @@ import type {
 	StreamInfo,
 	ExtensionSearchRequest,
 	PlayerDebugLevel,
-	PlayerEvent,
-	PlayerEventType,
 } from "../types";
-import type { Player } from "../structures/Player";
+import type { Bus } from "../bus";
+import type { Player } from "../player/Player";
+type PlayerEvent = any;
+type PlayerEventType = string;
 import { EventEmitter } from "events";
 
 export abstract class BaseExtension extends EventEmitter implements SourceExtension {
 	abstract name: string;
 	abstract version: string;
 	priority?: number; // Higher = run first
-	abstract player: Player | null;
-	abstract active(alas: any): boolean | Promise<boolean>;
+	abstract active(busOrContext: any, manager?: any): boolean | Promise<boolean>;
+	attach?(playerId: string, player: Player): void | Promise<void>;
+	detach?(playerId: string): void | Promise<void>;
+	dispose?(): void | Promise<void>;
 	private readonly busUnsubscribers = new Map<Player, Set<() => void>>();
 
 	/**
@@ -30,13 +33,13 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 	protected subscribeBus<K extends PlayerEventType>(
 		type: K,
 		listener: (event: Extract<PlayerEvent, { type: K }>) => void,
-		player: Player | null = this.player,
+		player: Player,
 	): () => void {
-		if (!player || player.destroyed) {
+		if (!player || player.isDestroyed) {
 			throw new Error(`Cannot subscribe ${this.name} to Bus events without an attached player`);
 		}
 
-		const unsubscribe = player.bus.subscribe(player.playerId, type, listener);
+		const unsubscribe = player.bus.on(type, listener as any, { playerId: player.playerId });
 		let playerUnsubscribers = this.busUnsubscribers.get(player);
 		if (!playerUnsubscribers) {
 			playerUnsubscribers = new Set();
@@ -61,22 +64,28 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 		}
 	}
 
+	private hostBus?: Bus;
+
+	/** @internal Called by the manager before `active()` so `debug()` can log without any player. */
+	bindBus(bus: Bus): void {
+		this.hostBus = bus;
+	}
+
 	// Player event forwarders
-	protected forwardToPlayer(event: string, ...args: any[]): void {
-		if (this.player && !this.player.destroyed) {
-			this.player.emit(event as any, ...args);
+	protected forwardToPlayer(player: Player | null | undefined, event: string, ...args: any[]): void {
+		if (player && !player.isDestroyed) {
+			player.emit(event as any, ...args);
 		}
 	}
 
 	/**
-	 * Priority-aware debug logger for extensions. Routes through the owning
-	 * player's central {@link PlayerEventDebug} tracer (so it obeys the same
-	 * `debugLevel` PRIORITY threshold as everything else), tagged with the
-	 * extension's name, and - only once the level clears the threshold -
-	 * forwards a `debug` event on the player for backward-compatible listeners.
+	 * Priority-aware debug logger for extensions. Tagged with the extension's name and written to the manager's
+	 * `debug` channel (the extension keeps no player of its own, so there is no player to forward to).
 	 */
 	protected debugLog(level: PlayerDebugLevel, message?: any, ...args: any[]): void {
-		this.forwardToPlayer("debug", `[${this.name}] ${message ?? ""}`.trimEnd(), ...args);
+		const text = `[${this.name}] ${message ?? ""}`.trimEnd();
+		const mapped = level === "error" ? "error" : level === "warn" ? "warn" : "debug";
+		this.hostBus?.logLine(mapped, text, args.length ? { args } : undefined);
 	}
 
 	/** Convenience default-level (`debug`) shorthand for {@link debugLog}. */
@@ -84,23 +93,22 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 		this.debugLog("debug", message, ...args);
 	}
 
-	// Direct player control methods
-	protected async playerPlayNext(): Promise<void> {
-		if (this.player && !this.player.destroyed) {
-			await (this.player as any).playNext();
+	// Direct player control methods (the player is always passed in: one extension serves many players)
+	protected async playerPlayNext(player: Player): Promise<void> {
+		if (player && !player.isDestroyed) {
+			await (player as any).playNext();
 		}
 	}
 
-	protected async playerSkip(): Promise<void> {
-		if (this.player && !this.player.destroyed) {
-			(this.player as any).skip();
+	protected async playerSkip(player: Player): Promise<void> {
+		if (player && !player.isDestroyed) {
+			(player as any).skip();
 		}
 	}
 
-	protected updatePlayerState(state: Partial<{ playing: boolean; paused: boolean; track: any }>): void {
-		if (this.player && !this.player.destroyed) {
-			// Update internal player state if needed
-			if (state.track !== undefined) this.player.setCurrentTrack(state.track);
+	protected updatePlayerState(player: Player, state: Partial<{ playing: boolean; paused: boolean; track: any }>): void {
+		if (player && !player.isDestroyed && state.track !== undefined) {
+			(player.queue as any).currentTrack = state.track;
 		}
 	}
 

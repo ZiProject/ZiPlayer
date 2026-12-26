@@ -1,6 +1,6 @@
 import { Readable } from "stream";
-import { Player } from "../structures/Player";
-import type { PlayerManager } from "../structures/PlayerManager";
+import type { Player } from "../player/Player";
+import type { PlayerManager } from "../player/PlayerManager";
 import type { AudioFilter } from "./filter";
 import type { SourcePluginLike } from "./plugin";
 import type { AudioResource, StreamType } from "@discordjs/voice";
@@ -74,6 +74,10 @@ export interface RawStreamInfo {
 	 */
 	cacheable?: boolean;
 	remote?: boolean;
+	/** True when this stream was produced by StreamController's FFmpeg pipeline. */
+	ffmpegManaged?: boolean;
+	/** Runtime volume setter for FFmpeg-managed streams when `inlineVolume: false`. */
+	setVolume?: (gain: number) => Promise<void> | void;
 	handle?: {
 		play(): Promise<void>;
 		stop(): Promise<void>;
@@ -111,11 +115,24 @@ export function inferStreamType(info: Partial<RawStreamInfo>): StreamType {
 	return "arbitrary" as StreamType;
 }
 
+const guardedStreams = new WeakSet<object>();
+
+/**
+ * A stream may fail while nobody is consuming it yet (e.g. a preloaded track). Without an 'error' listener that would
+ * crash the process. Consumers still receive the error through their own listeners / pipeline.
+ */
+function guardStreamErrors(stream: unknown): void {
+	if (!stream || typeof (stream as NodeJS.EventEmitter).on !== "function" || guardedStreams.has(stream as object)) return;
+	guardedStreams.add(stream as object);
+	(stream as NodeJS.EventEmitter).on("error", () => {});
+}
+
 export function normalizeStreamInfo(requestedTrack: Track, info: RawStreamInfo): StreamInfo {
 	const streamType = info.streamType ?? info.inputType ?? (info.type as StreamType) ?? inferStreamType(info);
-	if (String(streamType).toLowerCase() === "raw") {
+	if (String(streamType).toLowerCase() === "raw" && !info.ffmpegManaged) {
 		throw new TypeError("Raw audio input is unsupported; provide encoded audio");
 	}
+	guardStreamErrors(info.stream);
 	const defaultDestroy = () => {
 		if (info.stream && !info.stream.destroyed && typeof info.stream.destroy === "function") {
 			try {
@@ -414,6 +431,7 @@ export interface ManagerEvents {
 	filterApplied: [player: Player, filter: AudioFilter];
 	filterRemoved: [player: Player, filter: AudioFilter];
 	filtersCleared: [player: Player];
+	filtersApplied: [player: Player, payload: { filters: AudioFilter[]; position: number }];
 	lyricsCreate: [player: Player, track: Track, lyrics: any];
 	lyricsChange: [player: Player, track: Track, lyrics: any];
 	voiceCreate: [player: Player, evt: any];

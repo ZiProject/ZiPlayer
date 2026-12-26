@@ -1,7 +1,4 @@
 import type { SearchResult, StreamInfo, Track } from ".";
-import type { StreamManager } from "../structures/StreamManager";
-import type { PluginManager } from "../plugins";
-import type { ExtensionManager } from "../extensions";
 import type { DebugLogger } from "./debug";
 
 export type PluginManagerOptions = {
@@ -22,9 +19,9 @@ export interface TrackResolveContext {
 
 /** Per-player resources handed to the shared `TrackResolver` via `attach(playerId, options)`. */
 export interface TrackResolverOptions {
-	streamManager: StreamManager;
-	pluginManager: PluginManager;
-	extensionManager: ExtensionManager;
+	streamManager: any;
+	pluginManager: any;
+	extensionManager: any;
 	isDestroyed?: () => boolean;
 }
 

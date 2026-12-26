@@ -1,5 +1,5 @@
-import type { Player } from "../structures/Player";
-import type { PlayerManager } from "../structures/PlayerManager";
+import type { Player } from "../player/Player";
+import type { PlayerManager } from "../player/PlayerManager";
 import type {
 	ExtensionSearchRequest,
 	ExtensionMethod,
@@ -114,8 +114,6 @@ export class ExtensionManager {
 		}
 		this.disabledExtensions.delete(extension.name);
 
-		extension.player = this.player;
-
 		// Set default priority if not set
 		extension.priority ??= 0;
 
@@ -169,7 +167,6 @@ export class ExtensionManager {
 			this.extensionMetadata.delete(name);
 			this.invokeExtensionLifecycle(extension, "onDestroy");
 			extension.releaseBusSubscriptions?.(this.player);
-			if (!this.player || extension.player === this.player) extension.player = null;
 			this.debug(`Unregistered extension: ${name}`);
 		}
 		return result;

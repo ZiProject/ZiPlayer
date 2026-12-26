@@ -52,3 +52,366 @@ test("PlayerManager stats snapshot aggregates from runtime controllers", async (
 	assert.equal(stats.totalPlayers, 1);
 	assert.equal(stats.totalTracksInQueue, stats.queues.totalTracks);
 });
+
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { Readable } = require("node:stream");
+const { BasePlugin } = require("../ziplayer/dist/plugins/BasePlugin");
+
+const pTrack = (n, title = `T${n}`) => ({
+	id: String(n),
+	title,
+	url: `https://example.com/t/${n}`,
+	duration: 300_000,
+	source: "mock",
+	requestedBy: "u",
+});
+
+function mockPlayerPlugin(calls = { recreate: [] }) {
+	return {
+		name: "mock",
+		version: "1.0.0",
+		priority: 10,
+		canHandle: () => true,
+		search: async (query) => {
+			const n = (String(query).match(/\d+/) || ["1"])[0];
+			return { tracks: [{ ...pTrack(n), isLive: /live/.test(query) }], query, source: "mock" };
+		},
+		getStream: async (t) => ({
+			stream: new Readable({ read() {} }),
+			streamType: "ogg/opus",
+			track: t,
+			recreate: async (position) => (calls.recreate.push(position), new Readable({ read() {} })),
+		}),
+		getRelatedTracks: async () => [],
+	};
+}
+
+async function withPlayer(fn, managerOptions = {}) {
+	const calls = { recreate: [] };
+	const manager = new PlayerManager({ plugins: [mockPlayerPlugin(calls)], extractorTimeout: 5000, ...managerOptions });
+	const player = await manager.create("g1");
+	try {
+		await fn({ manager, player, calls });
+	} finally {
+		await player.destroy();
+		manager.destroy?.();
+	}
+}
+
+test("M4: PlayerManager + Player thin facade play -> skip -> previous -> pause/resume -> destroy", async () => {
+	const manager = new PlayerManager({ plugins: [mockPlayerPlugin()], extractorTimeout: 5000 });
+	const seenEvents = [];
+	manager.on("trackStart", (_p, track) => seenEvents.push(`trackStart:${track.id}`));
+	manager.on("playerPause", () => seenEvents.push("playerPause"));
+	manager.on("playerResume", () => seenEvents.push("playerResume"));
+	manager.on("playerDestroy", () => seenEvents.push("playerDestroy"));
+
+	const player = await manager.create("guild-cutover");
+	try {
+		const ok = await player.play("mock 1", "user-1");
+		assert.ok(ok);
+		assert.equal(player.queue.currentTrack.title, "T1");
+		assert.ok(seenEvents.includes("trackStart:1"));
+
+		await player.pause();
+		assert.equal(player.isPaused, true);
+		assert.ok(seenEvents.includes("playerPause"));
+
+		await player.resume();
+		assert.equal(player.isPaused, false);
+		assert.ok(seenEvents.includes("playerResume"));
+
+		await player.queue.add(pTrack("2", "Second Track"));
+		const next = await player.skip();
+		assert.equal(next.id, "2");
+		assert.equal(player.queue.currentTrack.id, "2");
+
+		const prev = await player.previous();
+		assert.equal(prev.id, "1");
+		assert.equal(player.queue.currentTrack.id, "1");
+
+		await player.setVolume(75);
+		assert.equal(player.volume, 75);
+
+		await player.destroy();
+		assert.equal(player.isDestroyed, true);
+		assert.ok(seenEvents.includes("playerDestroy"));
+		assert.equal(manager.has("guild-cutover"), false);
+	} finally {
+		await manager.dispose();
+	}
+});
+
+test("M4: PlayerManager flows patch option customizes flow at creation", async () => {
+	let patchedCalled = false;
+	const manager = new PlayerManager({
+		plugins: [mockPlayerPlugin()],
+		flows: {
+			"play.start": (f) => {
+				f.insertBefore("track.load", {
+					kind: "code",
+					id: "custom.hook",
+					opts: {
+						run: () => {
+							patchedCalled = true;
+						},
+					},
+				});
+			},
+		},
+	});
+
+	const player = await manager.create("guild-patch");
+	try {
+		await player.play("mock 1", "user-1");
+		assert.equal(patchedCalled, true);
+	} finally {
+		await manager.dispose();
+	}
+});
+
+test("playNext() without arguments advances to the next queued track and returns track: null on empty queue", async () => {
+	await withPlayer(async ({ player }) => {
+		await player.play("mock 1", "u");
+		await player.play("mock 2", "u");
+		await player.play("mock 3", "u");
+		assert.equal(player.queue.currentTrack.title, "T1");
+		const r1 = await player.playNext();
+		assert.equal(r1.track?.title, "T2");
+		assert.equal(player.queue.currentTrack.title, "T2");
+		const r2 = await player.playNext();
+		assert.equal(r2.track?.title, "T3");
+		assert.equal(player.queue.currentTrack.title, "T3");
+		const r3 = await player.playNext();
+		assert.equal(r3.track, null, "queue is empty");
+		assert.deepEqual(r3.tracks, []);
+	});
+});
+
+test("playNext(query) searches and puts the track at the front without restarting playback", async () => {
+	await withPlayer(async ({ player }) => {
+		await player.play("mock 1", "u");
+		await player.play("mock 2", "u");
+		const result = await player.playNext("mock 9", "u");
+		assert.equal(result.track.title, "T9");
+		assert.equal(result.requestedBy, "u");
+		assert.equal(player.queue.currentTrack.title, "T1", "current track keeps playing");
+		assert.deepEqual(
+			player.queue.tracks.map((t) => t.title),
+			["T9", "T2"],
+		);
+	});
+});
+
+test("player.filter has queue-like methods and runs the filter.apply flow", async () => {
+	await withPlayer(async ({ player, calls }) => {
+		assert.equal(player.filter.isEmpty, true);
+		assert.ok(player.filter.available().includes("bassboost"));
+
+		await player.filter.add("bassboost");
+		assert.equal(player.filter.has("bassboost"), true);
+		assert.equal(player.filter.size, 1);
+		assert.match(player.filter.string, /bass/);
+		assert.deepEqual(calls.recreate, []);
+
+		await player.play("mock 1", "u");
+		const filtersAtStart = calls.recreate.length;
+
+		await player.filter.add("nightcore");
+		assert.equal(calls.recreate.length, filtersAtStart + 1);
+		await player.filter.add("nightcore");
+		await player.filter.remove("bassboost", { apply: false });
+		assert.equal(calls.recreate.length, filtersAtStart + 1);
+		assert.equal(player.filter.has("bassboost"), false);
+
+		await player.filter.toggle("nightcore");
+		assert.equal(player.filter.isEmpty, true);
+		assert.equal(calls.recreate.length, filtersAtStart + 2);
+		await player.filter.set(["bassboost", "nightcore"]);
+		assert.deepEqual(player.filter.active.map((f) => f.name).sort(), ["bassboost", "nightcore"]);
+		await player.filter.clear();
+		assert.equal(player.filter.size, 0);
+		assert.equal(calls.recreate.length, filtersAtStart + 4);
+		assert.equal((await player.filter.clear()).length, 0);
+		assert.equal(calls.recreate.length, filtersAtStart + 4);
+	});
+});
+
+test("player.seek runs the seek flow: recreate at the position, time continues from there, bad input is refused", async () => {
+	await withPlayer(async ({ player, calls }) => {
+		assert.equal(await player.seek(5000), false, "nothing is playing");
+		await player.play("mock 1", "u");
+		assert.equal(await player.seek(5000), true);
+		assert.equal(calls.recreate.at(-1), 5000);
+		assert.ok(player.getTime().current >= 5000);
+		assert.equal(await player.seek(Number.NaN), false);
+		assert.equal(await player.seek(-100), true);
+		assert.equal(calls.recreate.at(-1), 0);
+		assert.equal(await player.seek(999_999), true);
+		assert.equal(calls.recreate.at(-1), 300_000);
+	});
+});
+
+test("seek and filter.apply bridge internal events to public seek and filtersApplied events", async () => {
+	await withPlayer(async ({ manager, player }) => {
+		const playerEvents = [];
+		const managerEvents = [];
+		player.on("seek", (payload) => playerEvents.push(["seek", payload]));
+		player.on("filtersApplied", (payload) => playerEvents.push(["filtersApplied", payload]));
+		manager.on("seek", (_p, payload) => managerEvents.push(["seek", payload]));
+		manager.on("filtersApplied", (_p, payload) => managerEvents.push(["filtersApplied", payload]));
+
+		await player.play("mock 1", "u");
+		await player.seek(12_000);
+		await player.filter.add("bassboost");
+
+		assert.equal(playerEvents[0][0], "seek");
+		assert.equal(playerEvents[0][1].track.title, "T1");
+		assert.equal(playerEvents[0][1].position, 12_000);
+		assert.equal(playerEvents[1][0], "filtersApplied");
+		assert.deepEqual(
+			playerEvents[1][1].filters.map((f) => f.name),
+			["bassboost"],
+		);
+		assert.equal(typeof playerEvents[1][1].position, "number");
+		assert.deepEqual(managerEvents, playerEvents);
+	});
+});
+
+test("seek and filter are refused / skipped for live tracks", async () => {
+	await withPlayer(async ({ player, calls }) => {
+		await player.play("mock 7 live", "u");
+		assert.equal(player.queue.currentTrack.isLive, true);
+		assert.equal(await player.seek(5000), false);
+		const before = calls.recreate.length;
+		await player.filter.add("bassboost");
+		assert.equal(calls.recreate.length, before);
+	});
+});
+
+test("player.filter.add while playing runs stream.filter in stream.reposition (live PlayerHandle.hasFilters)", async () => {
+	const debug = [];
+	await withPlayer(
+		async ({ manager, player }) => {
+			manager.on("debug", (msg) => debug.push(String(msg)));
+
+			await player.play("mock 1", "u");
+			assert.equal(
+				debug.some((m) => m.includes("stream.filter spawning ffmpeg")),
+				false,
+			);
+
+			await player.filter.add("bassboost");
+			assert.equal(
+				debug.some((m) => m.includes("stream.filter spawning ffmpeg")),
+				true,
+			);
+
+			const beforeClear = debug.length;
+			await player.filter.clear();
+			assert.equal(
+				debug.slice(beforeClear).some((m) => m.includes("SKIP stream.reposition step=stream.filter")),
+				true,
+			);
+		},
+		{ debug: true, debugLevel: "debug" },
+	);
+});
+
+test("deprecated getters write to the manager's debug channel instead of console.warn", async () => {
+	const warnings = [];
+	const originalWarn = console.warn;
+	console.warn = (...args) => warnings.push(args.join(" "));
+	try {
+		await withPlayer(
+			async ({ manager, player }) => {
+				const debug = [];
+				manager.on("debug", (message) => debug.push(String(message)));
+				void player.destroyed;
+				assert.ok(debug.some((m) => /Deprecated: Player\.destroyed/.test(m)));
+				void player.filters;
+				assert.ok(debug.some((m) => /Deprecated: Player\.filters/.test(m)));
+			},
+			{ debug: true, debugLevel: "warn" },
+		);
+	} finally {
+		console.warn = originalWarn;
+	}
+	assert.deepEqual(warnings, []);
+});
+
+test("Player and Track preserve requestedBy user objects while search plugins receive the ID", async (t) => {
+	class RequesterPlugin extends BasePlugin {
+		constructor() {
+			super();
+			this.name = "requester";
+			this.version = "1.0.0";
+			this.searchedBy = [];
+		}
+		async search(query, requestedBy) {
+			this.searchedBy.push(requestedBy);
+			return {
+				tracks: [
+					{
+						id: "requested-track",
+						title: query,
+						url: "https://example.com/requested-track",
+						duration: 1,
+						requestedBy,
+						source: this.name,
+					},
+				],
+			};
+		}
+		async getStream() {
+			return { stream: Readable.from([Buffer.from("audio")]), type: "arbitrary" };
+		}
+	}
+
+	const plugin = new RequesterPlugin();
+	const manager = new PlayerManager({ plugins: [plugin], autoCleanup: false });
+	t.after(() => manager.destroy());
+
+	const player = await manager.create("requested-by-object");
+	const firstUser = { id: "661968947327008768", username: "__ziji" };
+	const firstResult = await player.search("object request", firstUser);
+	assert.equal(plugin.searchedBy[0], firstUser.id);
+	assert.strictEqual(firstResult.tracks[0].requestedBy, firstUser);
+
+	const secondUser = { id: "second-user", username: "second" };
+	const cachedResult = await player.search("object request", { requestedBy: secondUser });
+	assert.equal(plugin.searchedBy.length, 1);
+	assert.strictEqual(cachedResult.tracks[0].requestedBy, secondUser);
+	assert.strictEqual(firstResult.tracks[0].requestedBy, firstUser);
+
+	const playbackUser = { id: "playback-user", username: "playback" };
+	const playResult = await player.play(firstResult.tracks[0], playbackUser);
+	assert.ok(playResult);
+	assert.strictEqual(playResult.track.requestedBy, playbackUser);
+});
+
+test("a PlayerManager created and never destroyed does not keep the process alive", async () => {
+	const childScript = `
+const { PlayerManager } = require(${JSON.stringify(path.join(__dirname, "..", "ziplayer", "dist"))});
+new PlayerManager({ autoCleanup: true });
+console.log("created");
+`;
+	const child = spawn(process.execPath, ["-e", childScript], { stdio: ["ignore", "pipe", "pipe"] });
+	let stdout = "";
+	child.stdout.on("data", (chunk) => {
+		stdout += chunk;
+	});
+	const exitedOnItsOwn = await new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			child.kill();
+			resolve(false);
+		}, 3000);
+		child.once("exit", () => {
+			clearTimeout(timer);
+			resolve(true);
+		});
+	});
+	assert.ok(stdout.includes("created"));
+	assert.equal(exitedOnItsOwn, true);
+});

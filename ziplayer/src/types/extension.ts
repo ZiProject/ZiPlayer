@@ -1,6 +1,6 @@
 import type { VoiceConnection } from "@discordjs/voice";
-import type { Player } from "../structures/Player";
-import type { PlayerManager } from "../structures/PlayerManager";
+import type { Player } from "../player/Player";
+import type { PlayerManager } from "../player/PlayerManager";
 import type { Track, SearchResult, StreamInfo } from ".";
 
 /**
@@ -16,8 +16,10 @@ export interface SourceExtension {
 	name: string;
 	version: string;
 	connection?: VoiceConnection;
-	player: Player | null;
-	active(alas: any): boolean | Promise<boolean>;
+	active(busOrContext: any, manager?: PlayerManager): boolean | Promise<boolean>;
+	attach?(playerId: string, player: Player): void | Promise<void>;
+	detach?(playerId: string): void | Promise<void>;
+	dispose?(): void | Promise<void>;
 	onRegister?(context: ExtensionContext): void | Promise<void>;
 	onDestroy?(context: ExtensionContext): void | Promise<void>;
 	beforePlay?(
@@ -37,7 +39,7 @@ export interface SourceExtension {
 
 export type ExtensionMethod = "beforePlay" | "afterPlay" | "provideSearch" | "provideStream";
 
-import type { Bus } from "../structures/Bus";
+import type { Bus } from "../bus";
 import type { TrackRequester } from "./ziplayer";
 
 /**
@@ -54,7 +56,7 @@ export interface ExtensionContext {
 	player?: Player | null;
 	/** @deprecated Use bus or playerId */
 	manager?: PlayerManager | null;
-	playNext?: () => Promise<void>;
+	playNext?: () => Promise<unknown>;
 	skip?: () => void;
 	emit?: (event: string, ...args: any[]) => void;
 }
