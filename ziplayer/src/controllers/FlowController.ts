@@ -47,6 +47,7 @@ export class FlowController {
 			this.bus.abortLane(playerId, "play", reason);
 			this.bus.abortLane(playerId, "stream", reason);
 			this.bus.abortLane(playerId, "seek", reason);
+			this.bus.abortLane(playerId, "related", reason);
 			await ctx.exec("play.clearPause", { playerId });
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
@@ -74,6 +75,7 @@ export class FlowController {
 			this.bus.abortLane(playerId, "play", reason);
 			this.bus.abortLane(playerId, "stream", reason);
 			this.bus.abortLane(playerId, "seek", reason);
+			this.bus.abortLane(playerId, "related", reason);
 			await ctx.exec("play.clearPause", { playerId });
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });

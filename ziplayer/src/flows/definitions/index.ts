@@ -4,6 +4,7 @@ import { connConnectFlow } from "./connConnect";
 import { filterApplyFlow } from "./filterApply";
 import { playerDestroyFlow } from "./playerDestroy";
 import { playNextFlow } from "./playNext";
+import { playRelatedFlow } from "./playRelated";
 import { playRequestFlow } from "./playRequest";
 import { seekFlow } from "./seek";
 import { playStartFlow } from "./playStart";
@@ -13,6 +14,7 @@ import { trackEndFlow } from "./trackEnd";
 export const DEFAULT_FLOWS: FlowDef[] = [
 	playRequestFlow,
 	playNextFlow,
+	playRelatedFlow,
 	playStartFlow,
 	trackEndFlow,
 	streamRepositionFlow,
@@ -29,4 +31,15 @@ export function registerDefaultFlows(registry: FlowRegistry): string[] {
 	return DEFAULT_FLOWS.map((d) => d.name);
 }
 
-export { connConnectFlow, filterApplyFlow, seekFlow, playerDestroyFlow, playNextFlow, playRequestFlow, playStartFlow, streamRepositionFlow, trackEndFlow };
+export {
+	connConnectFlow,
+	filterApplyFlow,
+	seekFlow,
+	playerDestroyFlow,
+	playNextFlow,
+	playRelatedFlow,
+	playRequestFlow,
+	playStartFlow,
+	streamRepositionFlow,
+	trackEndFlow,
+};

@@ -386,6 +386,7 @@ export class AudioController {
 			});
 			this.bus.abortLane(playerId, "stream", reason);
 			this.bus.abortLane(playerId, "seek", reason);
+			this.bus.abortLane(playerId, "related", reason);
 			const slot = this.ensure(playerId);
 			slot.sessionId++;
 			const mySession = slot.sessionId;

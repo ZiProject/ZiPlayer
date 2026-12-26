@@ -275,7 +275,8 @@ async function handleCommand(message) {
 				return message.channel.send(result.track ? `Playing/queued ${formatTrack(result.track)}` : `No result for **${query}**`);
 			}
 			case "playnext":
-				return message.channel.send((await player.playNext()) ? "Started the next track." : "No track to play.");
+				const res = await player.playNext();
+				return message.channel.send(res.track ? "Started the next track." : "No track to play.");
 			case "pause":
 				return message.channel.send((await player.pause()) ? "Paused." : "Already paused.");
 			case "resume":

@@ -221,8 +221,11 @@ async function runPar(node: ParNode, run: Run): Promise<void> {
 		}
 	});
 
+	const requiredIndices = node.branches.map((b, i) => (required.has(b.id) ? i : -1)).filter((i) => i >= 0);
+	const joinMode = opts.join ?? "all";
+	let completed = false;
 	try {
-		if ((opts.join ?? "all") === "race") {
+		if (joinMode === "race") {
 			const firstSuccess = new Promise<void>((resolve, reject) => {
 				let left = branches.length;
 				if (!left) resolve();
@@ -240,9 +243,15 @@ async function runPar(node: ParNode, run: Run): Promise<void> {
 				}
 			});
 			await Promise.race([firstSuccess, fatal]);
+		} else if (joinMode === "required") {
+			const reqBranches = requiredIndices.map((i) => branches[i]);
+			if (reqBranches.length > 0) {
+				await Promise.race([Promise.all(reqBranches), fatal]);
+			}
 		} else {
 			await Promise.race([Promise.all(branches), fatal]);
 		}
+		completed = true;
 	} catch (error) {
 		throwIfAborted(run.signal);
 		if (opts.optional) {
@@ -253,7 +262,7 @@ async function runPar(node: ParNode, run: Run): Promise<void> {
 	} finally {
 		if (timer) clearTimeout(timer);
 		run.signal.removeEventListener("abort", onParentAbort);
-		if (!group.signal.aborted)
+		if ((!completed || joinMode !== "required") && !group.signal.aborted)
 			group.abort(new BusExecError("ABORTED", `group "${node.id}" finished`, { execName: `${run.flow}:${node.id}` }));
 	}
 }

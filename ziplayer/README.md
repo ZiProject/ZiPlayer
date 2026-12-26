@@ -96,7 +96,8 @@ npm install @discordjs/opus ffmpeg-static @ziplayer/plugin
 ### One-Line Play with `manager.play()`
 
 The fastest way to start playing is `manager.play(voiceChannel, query, options)`. It validates the voice channel, creates or
-reuses a `Player` (using `options.id ?? voiceChannel.id` as the player ID), joins the channel if needed, and starts playback:
+reuses a `Player` (using `options.id ?? voiceChannel.guild?.id ?? voiceChannel.id` as the player ID), joins the channel if needed,
+and starts playback:
 
 ```ts
 import { Client, GatewayIntentBits } from "discord.js";
@@ -127,7 +128,7 @@ client.on("messageCreate", async (message) => {
 
 	const result = await manager.play(voiceChannel, query, {
 		requestedBy: message.author,
-		// id: message.guildId, // Optional: override playerId (defaults to voiceChannel.id)
+		// id: message.guildId, // Optional: override playerId (defaults to voiceChannel.guild?.id ?? voiceChannel.id)
 		// playerOptions: { volume: 80, leaveOnEnd: true },
 	});
 
@@ -332,13 +333,15 @@ const unregister = manager.bus.reg(
 	{ stage: "before", priority: 10 },
 );
 
-// Listen to internal bus events (supports wildcards)
-manager.bus.listen("track.*", (payload, meta) => {
-	console.log(`Event ${meta.event} for player ${meta.playerId}`, payload);
+// Listen to internal bus events (exact event type or "*" for all events)
+manager.bus.on("track.started", (payload, meta) => {
+	console.log(`Event ${meta.type} for player ${meta.playerId}`, payload);
 });
 
-// Enable execution tracing for debugging/profiling
-manager.bus.setTrace(true);
+// Subscribe to execution trace records (or inspect buffered traces via manager.bus.recent())
+const untrace = manager.bus.onTrace((record) => {
+	console.log(`[${record.kind}] ${record.name} status=${record.status} (${record.durationMs.toFixed(2)}ms)`);
+});
 ```
 
 ### Default Flows Overview
@@ -347,13 +350,20 @@ Built-in flows registered on `manager.flows`:
 
 - `play.request`: `input.normalize` → (`search.resolve`) → `queue.add` → emit `queued` → (`conn.connect`) → (`play.start`)
 - `play.next`: `input.normalize` → (`search.resolve`) → `queue.addNext` → emit `queued` → (`conn.connect`) → (`play.start`)
-- `play.start` _(lane `play`, policy `replace`)_: `idle.cancel` → `track.load` → parallel `playback`:
-  - `main` _(required)_: `stream.get` → `stream.commit` → `stream.filter` → `resource.create` → `audio.play` → `fade.in` →
-    `fade.watch` → `recovery.watch`
-  - `related`: `related.get` → `queue.addRelated` → `next.compute` → `preload.run`
-- `track.end`: `session.validate` → `stream.destroy` → `next.pick` → `play.start` (or `idle.begin` + emit `queue.ended`)
-- `stream.reposition` _(lane `stream`, policy `replace`)_: `stream.recreate` / fallback `stream.get` → `stream.filter` →
-  `resource.create` → `audio.play` → `fade.in`
+- `play.related` _(lane `related`, policy `replace`)_: `related.get` → `queue.addRelated` → `next.compute` → `preload.run`
+- `play.start` _(lane `play`, policy `replace`)_: `session.begin` → `idle.cancel` → `track.load` → parallel `playback`:
+  - `main` _(required)_: `stream.get` → `session.validate` → `seek.syncPending` → `stream.commit` → `stream.filter` →
+    `resource.create` → `audio.play` → `fade.in` → `fade.watch` → `recovery.watch`
+  - `related`: `play.related`
+- `track.end`: `session.validate` → `stream.destroy` → `next.pick` → `track.advance` (`play.start` or `idle.begin` + emit
+  `queue.ended`)
+- `stream.reposition` _(lane `stream`, policy `replace`)_: `audio.suppressEnd` → `stream.recreate` / fallback (`stream.destroy` →
+  `stream.get` → `session.validate` → `stream.commit`) → `session.validate:afterGet` → `stream.filter` → `resource.create` →
+  `audio.play` → `fade.in`
+- `seek` _(lane `seek`, policy `replace`)_: `playback.position` → `seek.validate` → (`seek.pending` or `stream.reposition`) → emit
+  `track.seeked`
+- `filter.apply` _(lane `filter`, policy `queue`)_: `filter.get` → `filter.set`/`add`/`remove`/`clear` → `filter.diff` →
+  (`playback.position` → `stream.reposition` → emit `filter.applied`)
 - `conn.connect`: `conn.create` → `conn.subscribe` → `presence.watch`
 - `player.destroy`: `play.stop` → `conn.destroy` → `preload.cancel` → `extension.detach` → emit `destroyed`
 
@@ -374,12 +384,11 @@ const manager = new PlayerManager({
 			// Run custom logic before track.load
 			f.insertBefore(
 				"track.load",
-				code(
-					(ctx) => {
+				code("custom.beforeLoad", {
+					run: (ctx) => {
 						console.log("About to load:", ctx.state.track?.title);
 					},
-					{ id: "custom.beforeLoad" },
-				),
+				}),
 			);
 
 			// Add an optional webhook step after audio.play
@@ -399,21 +408,21 @@ manager.bus.reg("custom.audit", async (ctx) => {
 	console.log("Queued track URL:", ctx.input?.track?.url);
 });
 
-manager.flows.patch("play.request", (f) => {
+const unpatch = manager.flows.patch("play.request", (f) => {
 	f.insertAfter("queue.add", exec("custom.audit", { optional: true }));
 });
 
 // Inspect the patched flow structure
 console.log(manager.flows.describe("play.request"));
 
-// Revert a single flow or reset all flows to defaults
-manager.flows.unpatch("play.request");
-// manager.flows.reset();
+// Revert this patch or reset all patches on a flow
+unpatch();
+// manager.flows.reset("play.request");
 ```
 
 ### Building & Running Custom Flows (`flow(...)`)
 
-Define new flows with the `flow(name)` DSL (`.lane()`, `.exec()`, `.code()`, `.emit()`, `.if()`, `.par()`, `.timeout()`) and
+Define new flows with the `flow(name)` DSL (`.lane()`, `.exec()`, `.code()`, `.emit()`, `.if()`, `.par()`, `.timeoutMs()`) and
 register them on `manager.flows`:
 
 ```ts
@@ -421,6 +430,7 @@ import { flow } from "ziplayer";
 
 const playWithAnnouncementFlow = flow("custom.playWithAnnouncement")
 	.lane({ key: "announce", policy: "queue" })
+	.timeoutMs(15_000)
 	.exec("custom.announce", { optional: true, timeoutMs: 5_000 })
 	.exec("play.request", { require: true })
 	.emit("custom.announced", (state) => ({ query: state.query }))
@@ -430,7 +440,7 @@ manager.bus.reg("custom.announce", async (ctx) => {
 	console.log(`Preparing playback for: ${ctx.input?.query}`);
 });
 
-manager.flows.register(playWithAnnouncementFlow);
+manager.flows.define(playWithAnnouncementFlow);
 
 await manager.flows.run(
 	"custom.playWithAnnouncement",
@@ -455,36 +465,37 @@ for cluster setup.
 
 Listen to events on `PlayerManager` (`manager.on(event, ...)`):
 
-| Event                                 | Arguments                            | Description                                        |
-| ------------------------------------- | ------------------------------------ | -------------------------------------------------- |
-| `trackStart`                          | `(player, track)`                    | Fired when a track begins playing                  |
-| `trackEnd`                            | `(player, track)`                    | Fired when a track finishes playing                |
-| `willPlay`                            | `(player, track, relatedTracks)`     | Fired when the next autoplay track is predicted    |
-| `queueEnd`                            | `(player)`                           | Fired when the queue and autoplay are exhausted    |
-| `queueAdd`                            | `(player, track)`                    | Fired when a single track is added to the queue    |
-| `queueAddList`                        | `(player, tracks)`                   | Fired when multiple tracks / playlists are queued  |
-| `queueRemove`                         | `(player, track, index)`             | Fired when a track is removed from the queue       |
-| `playerPause`                         | `(player, track)`                    | Fired when playback is paused                      |
-| `playerResume`                        | `(player, track)`                    | Fired when playback is resumed                     |
-| `playerStop`                          | `(player)`                           | Fired when playback stops                          |
-| `playerDestroy`                       | `(player)`                           | Fired when a player is destroyed                   |
-| `playerIdChange`                      | `(player, newPlayerId, oldPlayerId)` | Fired when `player.changePlayerId()` updates an ID |
-| `volumeChange`                        | `(player, oldVolume, newVolume)`     | Fired when volume changes                          |
-| `seek`                                | `(player, { track, position })`      | Fired when a track is seeked                       |
-| `trackStuck`                          | `(player, track)`                    | Fired when anti-stuck recovery detects a stall     |
-| `playerError`                         | `(player, error, track?)`            | Fired when a player-level error occurs             |
-| `connectionError`                     | `(player, error)`                    | Fired when a Discord voice connection errors       |
-| `streamError`                         | `(player, error, track)`             | Fired when stream resolution/reading errors        |
-| `filterApplied`                       | `(player, filter)`                   | Fired when an audio filter is added                |
-| `filterRemoved`                       | `(player, filter)`                   | Fired when an audio filter is removed              |
-| `filtersCleared`                      | `(player)`                           | Fired when all audio filters are cleared           |
-| `filtersApplied`                      | `(player, { filters, position })`    | Fired when active filters are applied to playback  |
-| `ttsStart` / `ttsEnd`                 | `(player, payload?)` / `(player)`    | Fired when TTS playback starts or ends             |
-| `forwardModeStart` / `forwardModeEnd` | `(player, leader, reason?)`          | Fired when forward mode starts or ends             |
-| `lyricsCreate` / `lyricsChange`       | `(player, track, lyrics)`            | Fired by lyrics extensions                         |
-| `voiceCreate`                         | `(player, evt)`                      | Fired by voice extensions                          |
-| `stats`                               | `(stats)`                            | Periodic manager stats snapshot                    |
-| `debug`                               | `(message, ...args)`                 | Debug log output                                   |
+| Event                           | Arguments                            | Description                                        |
+| ------------------------------- | ------------------------------------ | -------------------------------------------------- |
+| `trackStart`                    | `(player, track)`                    | Fired when a track begins playing                  |
+| `trackEnd`                      | `(player, track)`                    | Fired when a track finishes playing                |
+| `willPlay`                      | `(player, track, relatedTracks)`     | Fired when the next autoplay track is predicted    |
+| `queueEnd`                      | `(player)`                           | Fired when the queue and autoplay are exhausted    |
+| `queueAdd`                      | `(player, track)`                    | Fired when a single track is added to the queue    |
+| `queueAddList`                  | `(player, tracks)`                   | Fired when multiple tracks / playlists are queued  |
+| `queueRemove`                   | `(player, track, index)`             | Fired when a track is removed from the queue       |
+| `playerPause`                   | `(player, track)`                    | Fired when playback is paused                      |
+| `playerResume`                  | `(player, track)`                    | Fired when playback is resumed                     |
+| `playerStop`                    | `(player)`                           | Fired when playback stops                          |
+| `playerDestroy`                 | `(player)`                           | Fired when a player is destroyed                   |
+| `playerIdChange`                | `(player, newPlayerId, oldPlayerId)` | Fired when `player.changePlayerId()` updates an ID |
+| `volumeChange`                  | `(player, oldVolume, newVolume)`     | Fired when volume changes                          |
+| `seek`                          | `(player, { track, position })`      | Fired when a track is seeked                       |
+| `trackStuck`                    | `(player, track)`                    | Fired when anti-stuck recovery detects a stall     |
+| `playerError`                   | `(player, error, track?)`            | Fired when a player-level error occurs             |
+| `connectionError`               | `(player, error)`                    | Fired when a Discord voice connection errors       |
+| `streamError`                   | `(player, error, track)`             | Fired when stream resolution/reading errors        |
+| `filterApplied`                 | `(player, filter)`                   | Fired when an audio filter is added                |
+| `filterRemoved`                 | `(player, filter)`                   | Fired when an audio filter is removed              |
+| `filtersCleared`                | `(player)`                           | Fired when all audio filters are cleared           |
+| `filtersApplied`                | `(player, { filters, position })`    | Fired when active filters are applied to playback  |
+| `ttsStart` / `ttsEnd`           | `(player, payload?)` / `(player)`    | Fired when TTS playback starts or ends             |
+| `forwardModeStart`              | `(player, leader)`                   | Fired when forward mode starts                     |
+| `forwardModeEnd`                | `(player, leader, reason?)`          | Fired when forward mode ends                       |
+| `lyricsCreate` / `lyricsChange` | `(player, track, lyrics)`            | Fired by lyrics extensions                         |
+| `voiceCreate`                   | `(player, evt)`                      | Fired by voice extensions                          |
+| `stats`                         | `(stats)`                            | Periodic manager stats snapshot                    |
+| `debug`                         | `(message, ...args)`                 | Debug log output                                   |
 
 ---
 
@@ -492,18 +503,18 @@ Listen to events on `PlayerManager` (`manager.on(event, ...)`):
 
 ### `PlayerManagerOptions`
 
-| Option                  | Type                                       | Default | Description                                      |
-| ----------------------- | ------------------------------------------ | ------- | ------------------------------------------------ |
-| `plugins`               | `SourcePluginLike[]`                       | `[]`    | Source/search plugins registered globally        |
-| `extensions`            | `any[]`                                    | `[]`    | Extensions activated on manager startup          |
-| `extractorTimeout`      | `number`                                   | `50000` | Timeout (ms) for plugin search/stream extraction |
-| `autoCleanup`           | `boolean`                                  | `false` | Periodically clean up inactive players           |
-| `cleanupInterval`       | `number`                                   | —       | Interval (ms) for `autoCleanup`                  |
-| `enableSearchCache`     | `boolean`                                  | `false` | Enable in-memory search result caching           |
-| `enableStatsCollection` | `boolean`                                  | `false` | Emit periodic `stats` events                     |
-| `trackMiddleware`       | `TrackMiddleware \| TrackMiddleware[]`     | —       | Global middleware applied to resolved tracks     |
-| `debugLevel`            | `"off" \| "error" \| "warn" \| "debug"`    | —       | Debug verbosity level                            |
-| `flows`                 | `Record<string, (f: FlowPatcher) => void>` | —       | Patch built-in flows during manager construction |
+| Option                  | Type                                                                     | Default | Description                                      |
+| ----------------------- | ------------------------------------------------------------------------ | ------- | ------------------------------------------------ |
+| `plugins`               | `SourcePluginLike[]`                                                     | `[]`    | Source/search plugins registered globally        |
+| `extensions`            | `any[]`                                                                  | `[]`    | Extensions activated on manager startup          |
+| `extractorTimeout`      | `number`                                                                 | `50000` | Timeout (ms) for plugin search/stream extraction |
+| `autoCleanup`           | `boolean`                                                                | `false` | Periodically clean up inactive players           |
+| `cleanupInterval`       | `number`                                                                 | —       | Interval (ms) for `autoCleanup`                  |
+| `enableSearchCache`     | `boolean`                                                                | `false` | Enable in-memory search result caching           |
+| `enableStatsCollection` | `boolean`                                                                | `false` | Emit periodic `stats` events                     |
+| `trackMiddleware`       | `TrackMiddleware \| TrackMiddleware[]`                                   | —       | Global middleware applied to resolved tracks     |
+| `debugLevel`            | `"off" \| "error" \| "warn" \| "info" \| "debug" \| "verbose" \| "time"` | —       | Debug verbosity level                            |
+| `flows`                 | `Record<string, (f: FlowPatcher) => void>`                               | —       | Patch built-in flows during manager construction |
 
 ### `PlayerOptions`
 

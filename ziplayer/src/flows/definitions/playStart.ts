@@ -32,14 +32,9 @@ export const playStartFlow: FlowDef = flow("play.start")
 					.exec("fade.in", { optional: true, timeoutMs: 0 })
 					.exec("fade.watch", { optional: true, timeoutMs: 0 })
 					.exec("recovery.watch", { optional: true }),
-			related: (b) =>
-				b
-					.exec("related.get", { mode: "parallel", out: "related" })
-					.exec("queue.addRelated")
-					.exec("next.compute", { out: "next" })
-					.exec("preload.run", { timeoutMs: 30_000, optional: true }),
+			related: (b) => b.exec("play.related", { optional: true }),
 		},
-		{ required: ["main"], join: "all", timeoutMs: 120_000 },
+		{ required: ["main"], join: "required", timeoutMs: 120_000 },
 	)
 	.exec("analytics.track", { optional: true })
 	.build();

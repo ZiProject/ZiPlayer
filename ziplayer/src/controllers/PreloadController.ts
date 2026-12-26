@@ -101,7 +101,12 @@ export class PreloadController {
 				this.detach(playerId);
 				this.b.debug(`preload.run fetching "${target.title}" (player=${playerId})`);
 				const res = await ctx.try<StreamInfo>("stream.get", { playerId, track: target, usePreload: false }, { mode: "first" });
-				if (ctx.signal?.aborted) {
+				const sourceTrack = ctx.input?.track;
+				const current = this.queue.get(playerId)?.currentTrack;
+				const sameTrack =
+					!sourceTrack ||
+					(current !== null && current !== undefined && (current.id === sourceTrack.id || current.url === sourceTrack.url));
+				if (ctx.signal?.aborted || !sameTrack) {
 					if (res.ok && res.value) {
 						try {
 							void res.value.destroy?.();

@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { AudioPlayer, AudioResource, VoiceConnection } from "@discordjs/voice";
-import type { Bus } from "../bus";
+import { isBusExecError, type Bus } from "../bus";
 import type { ControllerSet, PlayerHandle } from "../controllers";
 import type { FlowRegistry } from "../flows";
 import type { WebAudioConnection } from "../output/WebAudioConnection";
@@ -543,36 +543,35 @@ export class Player extends EventEmitter {
 		return this.runEnqueueFlow("play.request", query as string | Track | Track[], optionsOrRequestedBy);
 	}
 
-	public async playNext(): Promise<boolean>;
 	public async playNext(
-		query: string | Track | Track[],
+		query?: string | Track | Track[] | null,
 		optionsOrRequestedBy?: PlayOptions | TrackRequester,
 	): Promise<{
 		track: Track | null;
 		tracks: Track[];
-		query: string | Track | Track[];
+		query: string | Track | Track[] | null;
 		requestedBy?: TrackRequester;
 		player: Player;
-	}>;
-	public async playNext(
-		query?: string | Track | Track[],
-		optionsOrRequestedBy?: PlayOptions | TrackRequester,
-	): Promise<
-		| boolean
-		| {
-				track: Track | null;
-				tracks: Track[];
-				query: string | Track | Track[];
-				requestedBy?: TrackRequester;
-				player: Player;
-		  }
-	> {
-		if (query === undefined) {
+	}> {
+		if (query === undefined || query === null) {
+			const options = this.resolvePlayOptions(optionsOrRequestedBy);
 			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id });
-			if (!next) return false;
+			if (!next) {
+				return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
+			}
 			await this.host.bus.exec("play.clearPause", { playerId: this._id });
-			await this.host.flows.run("play.start", { playerId: this._id, player: this.handle(), track: next }, { playerId: this._id });
-			return true;
+			await this.host.flows.run(
+				"play.start",
+				{ playerId: this._id, player: this.handle(), track: next },
+				{ playerId: this._id, signal: options.signal },
+			);
+			return {
+				track: next,
+				tracks: [next],
+				query: null,
+				requestedBy: options.requestedBy ?? next.requestedBy,
+				player: this,
+			};
 		}
 		return this.runEnqueueFlow("play.next", query, optionsOrRequestedBy);
 	}
@@ -625,12 +624,17 @@ export class Player extends EventEmitter {
 
 	public async seek(position: number): Promise<boolean> {
 		if (this._destroyed) return false;
-		const state = await this.host.flows.run(
-			"seek",
-			{ playerId: this._id, player: this.handle(), position },
-			{ playerId: this._id },
-		);
-		return Boolean(state?.ok);
+		try {
+			const state = await this.host.flows.run(
+				"seek",
+				{ playerId: this._id, player: this.handle(), position },
+				{ playerId: this._id },
+			);
+			return Boolean(state?.ok);
+		} catch (err) {
+			if (isBusExecError(err) && (err.code === "LANE_REPLACED" || err.code === "ABORTED")) return false;
+			throw err;
+		}
 	}
 
 	public setVolume(volume: number): boolean {

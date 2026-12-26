@@ -236,9 +236,15 @@ test("PreloadController caches next track and stream.get consumes it without fet
 	t.after(() => mgr.destroy());
 	const player = await mgr.create("g-preload");
 
+	const preloadReady = new Promise((resolve) => {
+		const off = mgr.bus.on("preload.ready", () => {
+			off();
+			resolve();
+		});
+	});
 	await player.play([makeTrack("1"), makeTrack("2")]);
-	// Wait briefly for parallel preload.run
-	await new Promise((r) => setTimeout(r, 40));
+	// Wait for background play.related -> preload.run to finish caching
+	await preloadReady;
 	assert.equal(fetchCounts.get("2"), 1);
 
 	await player.skip();
@@ -824,8 +830,8 @@ test("pause() then playNext() unpauses for the new track just like skip()", asyn
 	await player.pause();
 	assert.equal(player.isPaused, true);
 
-	const ok = await player.playNext();
-	assert.equal(ok, true);
+	const res = await player.playNext();
+	assert.equal(res.track?.id, "b");
 	assert.equal(player.isPaused, false);
 	assert.equal(player.queue.currentTrack?.id, "b");
 });
@@ -853,4 +859,215 @@ test("loadingTrack is cleared when play.start fails so seek() and pause() return
 	await player.destroy();
 	assert.equal(await player.seek(10_000), false);
 	assert.equal(await player.pause(), false);
+});
+
+test("play() and skip() do not wait for slow related + preload background work", async (t) => {
+	let relatedFinished = false;
+	let releaseRelated;
+	const relatedGate = new Promise((resolve) => {
+		releaseRelated = resolve;
+	});
+	const plugin = {
+		name: "slow-related",
+		version: "1.0.0",
+		canHandle: () => true,
+		search: async (q) => ({ tracks: [makeTrack(String(q))], playlist: null }),
+		getStream: async () => ({ stream: makeSilentOpusStream(), streamType: "arbitrary" }),
+		getRelatedTracks: async () => {
+			await relatedGate;
+			relatedFinished = true;
+			return [makeTrack("rel-1")];
+		},
+	};
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => {
+		releaseRelated?.();
+		return mgr.destroy();
+	});
+	const player = await mgr.create("g-fast-play-skip", { leaveOnEnd: false });
+
+	const t0 = Date.now();
+	await player.play([makeTrack("a"), makeTrack("b")]);
+	assert.equal(relatedFinished, false, "play() must resolve before slow related.get finishes");
+	assert.ok(Date.now() - t0 < 500, "play() should not block on related/preload");
+
+	const skipped = await player.skip();
+	assert.equal(skipped?.id, "b");
+	assert.equal(relatedFinished, false, "skip() must also resolve without waiting for related/preload");
+});
+
+test("background preload.run aborts on skip/stop and never overwrites cache from a stale session", async (t) => {
+	let preloadAborted = false;
+	let releasePreload;
+	const preloadGate = new Promise((resolve) => {
+		releasePreload = resolve;
+	});
+	const staleStream = makeSilentOpusStream();
+	let staleStreamDestroyed = false;
+	staleStream.destroy = () => {
+		staleStreamDestroyed = true;
+		return staleStream;
+	};
+	let bCalls = 0;
+	const plugin = {
+		name: "stale-preload",
+		version: "1.0.0",
+		canHandle: () => true,
+		search: async (q) => ({ tracks: [makeTrack(String(q))], playlist: null }),
+		getStream: async (track, opts) => {
+			if (track.id === "b" && ++bCalls === 1) {
+				const sig = opts?.signal ?? opts;
+				sig?.addEventListener?.("abort", () => {
+					preloadAborted = true;
+				});
+				await preloadGate;
+				return { stream: staleStream, streamType: "arbitrary" };
+			}
+			return { stream: makeSilentOpusStream(), streamType: "arbitrary" };
+		},
+	};
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => {
+		releasePreload?.();
+		return mgr.destroy();
+	});
+	const player = await mgr.create("g-stale-preload", { leaveOnEnd: false });
+
+	await player.play([makeTrack("a"), makeTrack("b"), makeTrack("c")]);
+	await new Promise((r) => setTimeout(r, 30));
+	await player.skip();
+	assert.equal(preloadAborted, true, "skip() should abort previous background play.related/preload");
+
+	releasePreload();
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(staleStreamDestroyed, true, "stale preloaded stream must be destroyed");
+	assert.equal(mgr.controllers.preload.take("g-stale-preload", makeTrack("b")), null);
+});
+
+test("concurrent seek() and skip() do not reject with LANE_REPLACED or ABORTED", async (t) => {
+	const plugin = makeMockPlugin({
+		onGetStream: async (_track, opts) => {
+			await new Promise((r) => setTimeout(r, 30));
+			if (opts?.signal?.aborted) throw new Error("aborted");
+			return { stream: makeSilentOpusStream(), streamType: "arbitrary" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+	const player = await mgr.create("g-seek-replace", { preload: { enabled: false }, leaveOnEnd: false });
+
+	await player.play([makeTrack("a"), makeTrack("b")]);
+	const results = await Promise.all([player.seek(1000), player.seek(2000), player.seek(3000), player.skip()]);
+	assert.equal(results[3]?.id, "b");
+	assert.ok(results.slice(0, 3).every((v) => typeof v === "boolean"));
+});
+
+const { FlowRegistry, registerDefaultFlows } = require("../ziplayer/dist/flows/index.js");
+const { createControllers } = require("../ziplayer/dist/controllers/index.js");
+
+const reviewMkTrack = (id) => ({
+	id,
+	title: `T${id}`,
+	url: `https://example.com/t/${id}`,
+	duration: 600_000,
+	source: "mock",
+	requestedBy: "u",
+});
+
+function reviewSetup() {
+	const bus = new Bus({ defaultTimeoutMs: 5000 });
+	const flows = new FlowRegistry(bus);
+	registerDefaultFlows(flows);
+	const c = createControllers(bus);
+	const calls = { getStream: 0, recreate: [] };
+	c.plugins.addPlugin({
+		name: "mock",
+		version: "1",
+		priority: 10,
+		canHandle: (q) => q.startsWith("https://example.com") || q.includes("mock"),
+		search: async (q) => ({ tracks: [reviewMkTrack("1")], query: q, source: "mock" }),
+		getStream: async (track) => {
+			calls.getStream++;
+			return {
+				stream: new Readable({ read() {} }),
+				streamType: "ogg/opus",
+				track,
+				recreate: async (pos) => (calls.recreate.push(pos), new Readable({ read() {} })),
+			};
+		},
+		getRelatedTracks: async () => [],
+	});
+	const id = "g1";
+	c.audio.ensure(id, { volume: 80 });
+	const player = { id, options: { extractorTimeout: 5000 }, hasFilters: false };
+	const cleanup = () => {
+		c.detachPlayer(id);
+		c.dispose();
+		bus.dispose();
+	};
+	return { bus, flows, c, calls, id, player, cleanup };
+}
+
+test("bus mode first: after-stage handlers still run once a value was found", async () => {
+	const bus = new Bus();
+	const ran = [];
+	bus.reg("x", () => (ran.push("main1"), "A"));
+	bus.reg("x", () => (ran.push("main2"), "B"));
+	bus.reg("x", (ctx) => (ran.push(`after:${ctx.results.join(",")}`), undefined), { stage: "after" });
+	const out = await bus.exec("x", null, { mode: "first" });
+	assert.deepEqual(ran, ["main1", "after:A"]);
+	assert.deepEqual(out, ["A", undefined]);
+	assert.equal(bus.recent({ kind: "exec", name: "x" })[0].status, "ok", "first-mode early exit is not a ctx.stop()");
+	bus.dispose();
+});
+
+test("play.start commits the winning StreamInfo to the stream slot (stream.get after-stage ran)", async () => {
+	const { flows, c, id, player, cleanup } = reviewSetup();
+	await flows.run("play.request", { playerId: id, query: "mock song", requestedBy: "u", player }, { playerId: id });
+	assert.ok(c.stream.get(id)?.current, "slot.current must be the playing stream");
+	cleanup();
+});
+
+test("a stale track.end (session changed) does not advance the queue", async () => {
+	const { bus, flows, c, id, player, cleanup } = reviewSetup();
+	await flows.run("play.request", { playerId: id, query: "mock song", requestedBy: "u", player }, { playerId: id });
+	const slot = c.audio.get(id);
+	const before = bus.recent({ kind: "exec", name: "next.pick" }).length;
+	const r = await bus.try(
+		"track.end",
+		{ playerId: id, player, track: slot.activeTrack, sessionId: slot.sessionId - 1, reason: "end" },
+		{ playerId: id },
+	);
+	assert.ok(r.ok);
+	assert.equal(bus.recent({ kind: "exec", name: "next.pick" }).length, before);
+	cleanup();
+});
+
+test("natural track end keeps the player's filters (AudioController hands the player handle to track.end)", async () => {
+	const { bus, flows, c, id, player, cleanup } = reviewSetup();
+	player.hasFilters = true;
+	c.audio.playerResolver = () => player;
+	await bus.exec("filter.set", { playerId: id, filters: ["bass"] }, { playerId: id });
+	await flows.run("play.request", { playerId: id, query: "mock one", requestedBy: "u", player }, { playerId: id });
+	await bus.exec("queue.add", { playerId: id, tracks: [reviewMkTrack("2")], track: reviewMkTrack("2") }, { playerId: id });
+	const mark = bus.recent().length;
+	c.audio.get(id).audioPlayer.stop(true);
+	await new Promise((r) => setTimeout(r, 800));
+	const names = bus
+		.recent()
+		.slice(mark)
+		.filter((r) => r.kind === "exec")
+		.map((r) => r.name);
+	assert.ok(names.includes("stream.filter"), `stream.filter missing from ${names.join(",")}`);
+	cleanup();
+});
+
+test("preload / TTS / save calling stream.get never replace the stream that is playing", async () => {
+	const { bus, flows, c, id, player, cleanup } = reviewSetup();
+	await flows.run("play.request", { playerId: id, query: "mock one", requestedBy: "u", player }, { playerId: id });
+	const playing = c.stream.get(id).current;
+	assert.ok(playing);
+	await bus.exec("stream.get", { playerId: id, track: reviewMkTrack("9") }, { playerId: id, mode: "first" });
+	assert.equal(c.stream.get(id).current, playing);
+	cleanup();
 });

@@ -52,8 +52,8 @@ export interface CodeOptions {
 export interface ParOptions {
 	/** Branch ids whose failure fails the flow (and aborts the other branches). Other branches are optional. */
 	required?: string[];
-	/** `all` (default) waits for every branch; `race` resolves when the first branch succeeds and aborts the rest. */
-	join?: "all" | "race";
+	/** `all` (default) waits for every branch; `race` resolves when the first branch succeeds and aborts the rest; `required` resolves when every `required` branch succeeds and lets optional branches finish in the background. */
+	join?: "all" | "race" | "required";
 	timeoutMs?: number | ((s: FlowState) => number | undefined);
 	optional?: boolean;
 	when?: (s: FlowState) => boolean;

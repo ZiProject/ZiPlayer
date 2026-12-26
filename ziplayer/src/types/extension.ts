@@ -56,7 +56,7 @@ export interface ExtensionContext {
 	player?: Player | null;
 	/** @deprecated Use bus or playerId */
 	manager?: PlayerManager | null;
-	playNext?: () => Promise<void>;
+	playNext?: () => Promise<unknown>;
 	skip?: () => void;
 	emit?: (event: string, ...args: any[]) => void;
 }

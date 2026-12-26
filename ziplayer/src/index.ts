@@ -51,6 +51,7 @@ export {
 	connConnectFlow,
 	playerDestroyFlow,
 	playNextFlow,
+	playRelatedFlow,
 	playRequestFlow,
 	playStartFlow,
 	streamRepositionFlow,
