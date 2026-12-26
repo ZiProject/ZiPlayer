@@ -3,6 +3,7 @@ import type { FlowDef } from "../types";
 
 export const streamRepositionFlow: FlowDef = flow("stream.reposition")
 	.lane({ key: "stream", policy: "replace" })
+	.exec("recovery.disarm", { optional: true })
 	.exec("audio.suppressEnd", { optional: true })
 	// Try to recreate the stream at `position` first: it needs the current StreamInfo, which `stream.destroy` would drop.
 	.exec("stream.recreate", { out: "stream", optional: true })
@@ -33,4 +34,5 @@ export const streamRepositionFlow: FlowDef = flow("stream.reposition")
 	.exec("resource.create", { require: true, out: "resource" })
 	.exec("audio.play", { require: true })
 	.exec("fade.in", { in: (s) => ({ ...s, fadeMs: 150 }), optional: true, timeoutMs: 0 })
+	.exec("recovery.watch", { optional: true })
 	.build();

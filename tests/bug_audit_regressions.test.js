@@ -1071,3 +1071,65 @@ test("preload / TTS / save calling stream.get never replace the stream that is p
 	assert.equal(c.stream.get(id).current, playing);
 	cleanup();
 });
+
+test("stream.reposition disarms stale recovery.watch timer so it does not trigger LANE_REPLACED", async (t) => {
+	let getStreamCalls = 0;
+	const plugin = makeMockPlugin({
+		onGetStream: async () => {
+			getStreamCalls++;
+			if (getStreamCalls >= 2) {
+				await new Promise((r) => setTimeout(r, 80));
+			}
+			return { stream: makeSilentOpusStream(), streamType: "ogg/opus" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+
+	const player = await mgr.create("g-recovery-disarm", {
+		preload: { enabled: false },
+		leaveOnEnd: false,
+		antiStuck: { enabled: true, stuckTimeoutMs: 40 },
+	});
+
+	let recoveryStarted = 0;
+	mgr.bus.on("recovery.started", () => {
+		recoveryStarted++;
+	});
+
+	await player.play([makeTrack("a")]);
+	await new Promise((r) => setTimeout(r, 20));
+	// Toggling filter while the initial recovery.watch timer is armed must disarm it
+	// instead of letting recovery.run replace stream.reposition with LANE_REPLACED.
+	await player.filter.toggle("nightcore");
+
+	assert.equal(recoveryStarted, 0);
+	assert.equal(player.filter.has("nightcore"), true);
+});
+
+test("concurrent filter.toggle() and seek() do not reject with LANE_REPLACED or ABORTED", async (t) => {
+	const plugin = makeMockPlugin({
+		onGetStream: async (_track, opts) => {
+			await new Promise((r) => setTimeout(r, 30));
+			if (opts?.signal?.aborted) throw new Error("aborted");
+			return { stream: makeSilentOpusStream(), streamType: "arbitrary" };
+		},
+	});
+	const mgr = new PlayerManager({ plugins: [plugin] });
+	t.after(() => mgr.destroy());
+
+	const player = await mgr.create("g-filter-seek-replace", {
+		preload: { enabled: false },
+		leaveOnEnd: false,
+		antiStuck: { enabled: false },
+	});
+
+	await player.play([makeTrack("a")]);
+	const filterPromise = player.filter.toggle("nightcore");
+	await new Promise((r) => setTimeout(r, 10));
+	const seekPromise = player.seek(5000);
+
+	const [filters, seekOk] = await Promise.all([filterPromise, seekPromise]);
+	assert.ok(Array.isArray(filters));
+	assert.equal(typeof seekOk, "boolean");
+});

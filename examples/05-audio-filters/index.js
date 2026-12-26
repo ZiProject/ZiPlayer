@@ -105,11 +105,11 @@ client.on("messageCreate", async (message) => {
 					return message.reply(response);
 				}
 
-				const success = player.filter.applyFilter(filterName);
-				if (success) {
+				await player.filter.toggle(filterName);
+				if (player.filter.has(filterName)) {
 					message.reply(`✅ Đã áp dụng filter: **${filterName}**`);
 				} else {
-					message.reply(`❌ Không thể áp dụng filter: **${filterName}**`);
+					message.reply(`✅ Đã gỡ filter: **${filterName}**`);
 				}
 				break;
 

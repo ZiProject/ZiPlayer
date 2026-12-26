@@ -262,6 +262,65 @@ export class Player extends EventEmitter {
 		const id = this._id;
 		const entry = () => qCtrl.ensure(id);
 		const bus = this.host.bus;
+		const warn = this.warnDeprecated.bind(this);
+		const MAX_QUEUE_SIZE = 1000;
+		const MAX_HISTORY_SIZE = 200;
+		const bump = (e = entry(), clearWillNext = true) => {
+			e.version++;
+			if (clearWillNext && e.tracks.length > 0 && e.willNext) {
+				e.willNext = null;
+			}
+			bus.emit(id, "queue.changed", {
+				size: e.tracks.length,
+				currentTrack: e.currentTrack,
+				loopMode: e.loopMode,
+				autoPlay: e.autoPlay,
+				version: e.version,
+			});
+		};
+		const pushHistory = (e: ReturnType<typeof entry>, track: Track | null) => {
+			if (!track) return;
+			e.history.push(track);
+			if (e.history.length > MAX_HISTORY_SIZE) {
+				e.history.splice(0, e.history.length - MAX_HISTORY_SIZE);
+			}
+		};
+		const normalizeLoopMode = (mode: LoopMode | number): LoopMode => {
+			if (typeof mode === "number") {
+				switch (mode) {
+					case 0:
+						return "off";
+					case 1:
+						return "track";
+					case 2:
+						return "queue";
+					default:
+						return "off";
+				}
+			}
+			return mode === "track" || mode === "queue" ? mode : "off";
+		};
+		const applyLoop = (mode: LoopMode | number): LoopMode => {
+			const e = entry();
+			const normalized = normalizeLoopMode(mode);
+			if (normalized !== e.loopMode) {
+				e.loopMode = normalized;
+				e.willNext = null;
+				bump(e);
+			}
+			return e.loopMode;
+		};
+		const findIndex = (identifier: string | Track): number => {
+			const tracks = entry().tracks;
+			if (typeof identifier === "string") {
+				return tracks.findIndex((track) => track.id === identifier || track.url === identifier);
+			}
+			return tracks.findIndex(
+				(track) =>
+					(track.id !== undefined && identifier.id !== undefined && track.id === identifier.id) ||
+					(track.url !== undefined && identifier.url !== undefined && track.url === identifier.url),
+			);
+		};
 		return {
 			get tracks() {
 				return entry().tracks;
@@ -302,6 +361,355 @@ export class Player extends EventEmitter {
 			clear: () => bus.exec("queue.clear", { playerId: id }),
 			shuffle: () => bus.exec("queue.shuffle", { playerId: id }),
 			autoPlayEnabled: () => entry().autoPlay,
+
+			/** @deprecated Use `player.queue.previousTracks` instead. */
+			get history(): Track[] {
+				warn("player.queue.history", "Use player.queue.previousTracks instead.");
+				return entry().history.slice();
+			},
+			/** @deprecated Use `player.queue.relatedTracks` instead. */
+			get related(): Track[] {
+				warn("player.queue.related", "Use player.queue.relatedTracks instead.");
+				return entry().related.slice();
+			},
+			/** @deprecated Use `player.queue.loopMode === "track" ? player.queue.currentTrack : player.queue.tracks[0] ?? null` instead. */
+			get nextTrack(): Track | null {
+				warn(
+					"player.queue.nextTrack",
+					'Use player.queue.loopMode === "track" ? player.queue.currentTrack : player.queue.tracks[0] ?? null instead.',
+				);
+				const e = entry();
+				if (e.loopMode === "track" && e.currentTrack) return e.currentTrack;
+				return e.tracks[0] ?? null;
+			},
+			/** @deprecated Use `player.queue.previousTracks.length` instead. */
+			get previousTracksCount(): number {
+				warn("player.queue.previousTracksCount", "Use player.queue.previousTracks.length instead.");
+				return entry().history.length;
+			},
+			/** @deprecated Use `player.queue.tracks.slice()` instead. */
+			get tracksList(): Track[] {
+				warn("player.queue.tracksList", "Use player.queue.tracks.slice() instead.");
+				return entry().tracks.slice();
+			},
+			/** @deprecated Use `player.queue.tracks.at(-1) ?? null` instead. */
+			get lastTrack(): Track | null {
+				warn("player.queue.lastTrack", "Use player.queue.tracks.at(-1) ?? null instead.");
+				return entry().tracks.at(-1) ?? null;
+			},
+			/** @deprecated Use `player.play(tracks)` or `player.queue.add(track)` instead. */
+			addMultiple: (tracks: Track[]): number => {
+				warn("player.queue.addMultiple()", "Use player.play(tracks) or player.queue.add(track) instead.");
+				const e = entry();
+				if (e.tracks.length + tracks.length > MAX_QUEUE_SIZE) {
+					throw new Error(`Adding ${tracks.length} tracks would exceed queue size limit (${MAX_QUEUE_SIZE})`);
+				}
+				e.tracks.push(...tracks);
+				bump(e);
+				if (tracks.length > 0) bus.emit(id, "queue.addList", { tracks });
+				return e.tracks.length;
+			},
+			/** @deprecated Use `player.insertTracks(tracks, index)` instead. */
+			insertMultiple: (tracks: Track[], index?: number): number => {
+				warn("player.queue.insertMultiple()", "Use player.insertTracks(tracks, index) instead.");
+				const e = entry();
+				if (!Array.isArray(tracks) || tracks.length === 0) return e.tracks.length;
+				if (e.tracks.length + tracks.length > MAX_QUEUE_SIZE) {
+					throw new Error(`Inserting ${tracks.length} tracks would exceed queue size limit (${MAX_QUEUE_SIZE})`);
+				}
+				const rawIdx = index ?? e.tracks.length;
+				const position = Number.isFinite(rawIdx) ? Math.max(0, Math.min(Math.floor(rawIdx), e.tracks.length)) : e.tracks.length;
+				e.tracks.splice(position, 0, ...tracks);
+				bump(e);
+				bus.emit(id, "queue.addList", { tracks });
+				return e.tracks.length;
+			},
+			/** @deprecated Use `player.queue.remove(index)` instead. */
+			removeMultiple: (indices: number[]): Track[] => {
+				warn("player.queue.removeMultiple()", "Use player.queue.remove(index) instead.");
+				const e = entry();
+				const sorted = [...new Set(indices)].sort((a, b) => b - a);
+				const removed: Track[] = [];
+				for (const index of sorted) {
+					if (Number.isInteger(index) && index >= 0 && index < e.tracks.length) {
+						const [track] = e.tracks.splice(index, 1);
+						if (track) {
+							removed.unshift(track);
+							bus.emit(id, "queue.remove", { track, index });
+						}
+					}
+				}
+				if (removed.length) bump(e);
+				return removed;
+			},
+			/** @deprecated Use `player.queue.remove(index)` instead. */
+			removeWhere: (predicate: (track: Track, index: number) => boolean): Track[] => {
+				warn("player.queue.removeWhere()", "Use player.queue.remove(index) instead.");
+				const e = entry();
+				const removed: Track[] = [];
+				for (let i = e.tracks.length - 1; i >= 0; i--) {
+					if (predicate(e.tracks[i], i)) {
+						const [track] = e.tracks.splice(i, 1);
+						if (track) removed.unshift(track);
+					}
+				}
+				if (removed.length) bump(e);
+				return removed;
+			},
+			/** @deprecated Use `player.skip()` or `player.playNext()` instead. */
+			next: (ignoreLoop = false): Track | null => {
+				warn("player.queue.next()", "Use player.skip() or player.playNext() instead.");
+				const e = entry();
+				if (e.currentTrack && e.loopMode === "track" && !ignoreLoop) {
+					bump(e);
+					return e.currentTrack;
+				}
+				pushHistory(e, e.currentTrack);
+				let next = e.tracks.shift() ?? null;
+				if (!next && e.loopMode === "queue" && !ignoreLoop) {
+					next = e.history.shift() ?? null;
+				}
+				if (!next && e.loopMode === "track" && ignoreLoop) {
+					e.currentTrack = null;
+					bump(e);
+					return null;
+				}
+				e.currentTrack = next;
+				bump(e);
+				return next;
+			},
+			/** @deprecated Internal queue rollback helper; no longer needed. */
+			restoreNext: (previousCurrent: Track | null, nextTrack: Track | null): void => {
+				warn("player.queue.restoreNext()", "Internal queue rollback helper is no longer needed.");
+				const e = entry();
+				if (e.currentTrack === previousCurrent) return;
+				if (e.currentTrack !== nextTrack) return;
+				if (nextTrack) e.tracks.unshift(nextTrack);
+				e.currentTrack = previousCurrent;
+				if (previousCurrent && e.history.at(-1) === previousCurrent) e.history.pop();
+				bump(e);
+			},
+			/** @deprecated Use `player.previous()` instead. */
+			previous: (): Track | null => {
+				warn("player.queue.previous()", "Use player.previous() instead.");
+				const e = entry();
+				const previous = e.history.pop() ?? null;
+				if (!previous) return null;
+				if (e.currentTrack) e.tracks.unshift(e.currentTrack);
+				e.currentTrack = previous;
+				bump(e);
+				return previous;
+			},
+			/** @deprecated Use `player.previous()` instead. */
+			jumpToHistory: (stepsBack: number): Track | null => {
+				warn("player.queue.jumpToHistory()", "Use player.previous() instead.");
+				const e = entry();
+				if (stepsBack <= 0 || stepsBack > e.history.length) return null;
+				const targetIndex = e.history.length - stepsBack;
+				if (e.currentTrack) e.tracks.unshift(e.currentTrack);
+				const tracksAfterTarget = e.history.splice(targetIndex + 1);
+				e.currentTrack = e.history.pop() ?? null;
+				for (let i = tracksAfterTarget.length - 1; i >= 0; i--) e.tracks.unshift(tracksAfterTarget[i]);
+				bump(e);
+				return e.currentTrack;
+			},
+			/** @deprecated Use `player.setLoop(mode)` instead. */
+			setLoop: (mode: LoopMode | number): LoopMode => {
+				warn("player.queue.setLoop()", "Use player.setLoop(mode) instead.");
+				return applyLoop(mode);
+			},
+			/** @deprecated Use `player.setLoop(mode)` or `player.queue.loopMode` instead. */
+			loop: (mode?: LoopMode | number): LoopMode => {
+				warn("player.queue.loop()", "Use player.setLoop(mode) or player.queue.loopMode instead.");
+				return mode === undefined ? entry().loopMode : applyLoop(mode);
+			},
+			/** @deprecated Use `player.queue.loopMode !== "off"` instead. */
+			isLooping: (): boolean => {
+				warn("player.queue.isLooping()", 'Use player.queue.loopMode !== "off" instead.');
+				return entry().loopMode !== "off";
+			},
+			/** @deprecated Use `player.queue.loopMode` instead. */
+			getLoopMode: (): LoopMode => {
+				warn("player.queue.getLoopMode()", "Use player.queue.loopMode instead.");
+				return entry().loopMode;
+			},
+			/** @deprecated Use `player.queue.autoPlay = enabled` or `player.setAutoPlay(enabled)` instead. */
+			setAutoPlay: (enabled: boolean): boolean => {
+				warn("player.queue.setAutoPlay()", "Use player.queue.autoPlay = enabled or player.setAutoPlay(enabled) instead.");
+				return qCtrl.setAutoPlay(id, enabled);
+			},
+			/** @deprecated Manipulate `player.queue.tracks` or use `remove`/`insert` instead. */
+			move: (fromIndex: number, toIndex: number): boolean => {
+				warn("player.queue.move()", "Use player.queue.remove() and player.queue.insert() instead.");
+				const e = entry();
+				if (fromIndex < 0 || fromIndex >= e.tracks.length || toIndex < 0 || toIndex >= e.tracks.length) return false;
+				if (fromIndex === toIndex) return true;
+				const [track] = e.tracks.splice(fromIndex, 1);
+				e.tracks.splice(toIndex, 0, track);
+				bump(e);
+				return true;
+			},
+			/** @deprecated Manipulate `player.queue.tracks` or use `remove`/`insert` instead. */
+			swap: (indexA: number, indexB: number): boolean => {
+				warn("player.queue.swap()", "Use player.queue.tracks or remove/insert instead.");
+				const e = entry();
+				if (indexA < 0 || indexA >= e.tracks.length || indexB < 0 || indexB >= e.tracks.length) return false;
+				if (indexA === indexB) return true;
+				[e.tracks[indexA], e.tracks[indexB]] = [e.tracks[indexB], e.tracks[indexA]];
+				bump(e);
+				return true;
+			},
+			/** @deprecated History is managed automatically by `QueueController`. */
+			clearHistory: (): void => {
+				warn("player.queue.clearHistory()", "History is managed automatically by QueueController.");
+				const e = entry();
+				e.history.length = 0;
+				bump(e);
+			},
+			/** @deprecated Use `player.queue.clear()` or `player.stop()` instead. */
+			reset: (): void => {
+				warn("player.queue.reset()", "Use player.queue.clear() or player.stop() instead.");
+				const e = entry();
+				e.tracks.length = 0;
+				e.history.length = 0;
+				e.currentTrack = null;
+				e.willNext = null;
+				e.related.length = 0;
+				e.loopMode = "off";
+				e.autoPlay = false;
+				bump(e);
+			},
+			/** @deprecated Use `player.queue.tracks.slice()` instead. */
+			snapshot: (): Track[] => {
+				warn("player.queue.snapshot()", "Use player.queue.tracks.slice() instead.");
+				return entry().tracks.slice();
+			},
+			/** @deprecated Use `player.queue.tracks.slice()` instead. */
+			getTracks: (): Track[] => {
+				warn("player.queue.getTracks()", "Use player.queue.tracks.slice() instead.");
+				return entry().tracks.slice();
+			},
+			/** @deprecated Use `player.queue.tracks[index] ?? null` instead. */
+			getTrack: (index: number): Track | null => {
+				warn("player.queue.getTrack()", "Use player.queue.tracks[index] ?? null instead.");
+				return entry().tracks[index] ?? null;
+			},
+			/** @deprecated Use `player.queue.tracks.filter(predicate)` instead. */
+			findTracks: (predicate: (track: Track) => boolean): Track[] => {
+				warn("player.queue.findTracks()", "Use player.queue.tracks.filter(predicate) instead.");
+				return entry().tracks.filter(predicate);
+			},
+			/** @deprecated Use `player.queue.tracks.findIndex(...)` instead. */
+			indexOf: (identifier: string | Track): number => {
+				warn("player.queue.indexOf()", "Use player.queue.tracks.findIndex(...) instead.");
+				return findIndex(identifier);
+			},
+			/** @deprecated Use `player.queue.tracks.some(...)` instead. */
+			has: (identifier: string | Track): boolean => {
+				warn("player.queue.has()", "Use player.queue.tracks.some(...) instead.");
+				return findIndex(identifier) !== -1;
+			},
+			/** @deprecated Managed automatically by playback flows. */
+			setCurrent: (track: Track | null): void => {
+				warn("player.queue.setCurrent()", "Current track is managed automatically by playback flows.");
+				const e = entry();
+				e.currentTrack = track;
+				bump(e);
+			},
+			/** @deprecated Managed automatically by playback flows. */
+			setCurrentTrack: (track: Track | null): void => {
+				warn("player.queue.setCurrentTrack()", "Current track is managed automatically by playback flows.");
+				const e = entry();
+				e.currentTrack = track;
+				bump(e);
+			},
+			/** @deprecated Use `player.setWillNext(track)` instead. */
+			setWillNext: (track: Track | null): void => {
+				warn("player.queue.setWillNext()", "Use player.setWillNext(track) instead.");
+				const e = entry();
+				e.willNext = track;
+				bump(e, false);
+			},
+			/** @deprecated Use `player.setWillNext(null)` instead. */
+			clearWillNext: (): void => {
+				warn("player.queue.clearWillNext()", "Use player.setWillNext(null) instead.");
+				const e = entry();
+				e.willNext = null;
+				bump(e, false);
+			},
+			/** @deprecated Use `player.queue.willNext` or `player.setWillNext(track)` instead. */
+			willNextTrack: (track?: Track): Track | null => {
+				warn("player.queue.willNextTrack()", "Use player.queue.willNext or player.setWillNext(track) instead.");
+				const e = entry();
+				if (track !== undefined) {
+					e.willNext = track;
+					bump(e, false);
+				}
+				return e.willNext;
+			},
+			/** @deprecated Managed via `queue.addRelated` bus operation. */
+			setRelated: (tracks: Track[]): void => {
+				warn("player.queue.setRelated()", "Related tracks are managed via queue.addRelated.");
+				const e = entry();
+				e.related = tracks.slice();
+				bump(e);
+			},
+			/** @deprecated Use `player.queue.relatedTracks` instead. */
+			relatedTracksState: (tracks?: Track[]): Track[] => {
+				warn("player.queue.relatedTracksState()", "Use player.queue.relatedTracks instead.");
+				const e = entry();
+				if (tracks !== undefined) {
+					e.related = tracks.slice();
+					bump(e);
+				}
+				return e.related.slice();
+			},
+			/** @deprecated Use `player.getSerializableState()` instead. */
+			toJSON: (): object => {
+				warn("player.queue.toJSON()", "Use player.getSerializableState() instead.");
+				const e = entry();
+				return {
+					tracks: e.tracks.slice(),
+					current: e.currentTrack,
+					history: e.history.slice(),
+					size: e.tracks.length,
+					loopMode: e.loopMode,
+					autoPlay: e.autoPlay,
+					willNext: e.willNext,
+					relatedTracks: e.related.slice(),
+				};
+			},
+			/** @deprecated Use `player.restoreState(session)` instead. */
+			fromJSON: (state: any): void => {
+				warn("player.queue.fromJSON()", "Use player.restoreState(session) instead.");
+				if (!state || typeof state !== "object") throw new TypeError("Invalid queue state");
+				const e = entry();
+				const tracks =
+					Array.isArray(state.tracks) ?
+						state.tracks.filter((track: unknown): track is Track => !!track && typeof track === "object")
+					:	[];
+				const history =
+					Array.isArray(state.history) ?
+						state.history.filter((track: unknown): track is Track => !!track && typeof track === "object")
+					:	[];
+				e.tracks = tracks.slice(0, MAX_QUEUE_SIZE);
+				e.history = history.slice(-MAX_HISTORY_SIZE);
+				e.currentTrack =
+					state.current && typeof state.current === "object" ? state.current
+					: state.currentTrack && typeof state.currentTrack === "object" ? state.currentTrack
+					: null;
+				e.willNext = state.willNext && typeof state.willNext === "object" ? state.willNext : null;
+				e.related =
+					Array.isArray(state.relatedTracks) ?
+						state.relatedTracks
+							.filter((track: unknown): track is Track => !!track && typeof track === "object")
+							.slice(0, MAX_QUEUE_SIZE)
+					:	[];
+				e.loopMode =
+					state.loopMode === "off" || state.loopMode === "track" || state.loopMode === "queue" ? state.loopMode : "off";
+				e.autoPlay = state.autoPlay === true;
+				bump(e);
+			},
 		};
 	}
 
@@ -312,18 +720,26 @@ export class Player extends EventEmitter {
 	public get filter() {
 		const stream = this.host.controllers.stream;
 		const id = this._id;
+		const warn = this.warnDeprecated.bind(this);
 		const run = async (
 			action: "add" | "remove" | "set" | "clear",
 			extra: Record<string, unknown> = {},
 			apply = true,
 		): Promise<AudioFilter[]> => {
 			if (this._destroyed) throw new Error("Player has been destroyed");
-			const state = await this.host.flows.run(
-				"filter.apply",
-				{ playerId: id, player: this.handle(), action, reposition: apply, ...extra },
-				{ playerId: id },
-			);
-			return (state?.filters as AudioFilter[] | undefined) ?? stream.getFilters(id);
+			try {
+				const state = await this.host.flows.run(
+					"filter.apply",
+					{ playerId: id, player: this.handle(), action, reposition: apply, ...extra },
+					{ playerId: id },
+				);
+				return (state?.filters as AudioFilter[] | undefined) ?? stream.getFilters(id);
+			} catch (err) {
+				if (isBusExecError(err) && (err.code === "LANE_REPLACED" || err.code === "ABORTED")) {
+					return stream.getFilters(id);
+				}
+				throw err;
+			}
 		};
 		return {
 			get active(): AudioFilter[] {
@@ -355,9 +771,51 @@ export class Player extends EventEmitter {
 						run("remove", { name }, options.apply !== false)
 					:	run("add", { filter }, options.apply !== false);
 			},
-			/** @deprecated old interface */
-			getAvailableFilters: (): AudioFilter[] => Object.values(PREDEFINED_FILTERS),
-			getActiveFilters: (name: string): AudioFilter[] => stream.getFilters(id),
+
+			/** @deprecated Use `player.filter.string` instead. */
+			getFilterString: (): string => {
+				warn("player.filter.getFilterString()", "Use player.filter.string instead.");
+				return stream.getFilterString(id);
+			},
+			/** @deprecated Use `player.filter.active` instead. */
+			getActiveFilters: (): AudioFilter[] => {
+				warn("player.filter.getActiveFilters()", "Use player.filter.active instead.");
+				return stream.getFilters(id);
+			},
+			/** @deprecated Use `player.filter.has(name)` instead. */
+			hasFilter: (filterName: string): boolean => {
+				warn("player.filter.hasFilter()", "Use player.filter.has(name) instead.");
+				return stream.getFilters(id).some((f) => f.name === filterName);
+			},
+			/** @deprecated Use `player.filter.available()` or `PREDEFINED_FILTERS` instead. */
+			getAvailableFilters: (): AudioFilter[] => {
+				warn("player.filter.getAvailableFilters()", "Use player.filter.available() or PREDEFINED_FILTERS instead.");
+				return Object.values(PREDEFINED_FILTERS);
+			},
+			/** @deprecated Filter `Object.values(PREDEFINED_FILTERS)` by `category` instead. */
+			getFiltersByCategory: (category: string): AudioFilter[] => {
+				warn("player.filter.getFiltersByCategory()", "Filter Object.values(PREDEFINED_FILTERS) by category instead.");
+				return Object.values(PREDEFINED_FILTERS).filter((filter) => filter.category === category);
+			},
+			/** @deprecated Use `player.filter.remove(name)` instead. */
+			removeFilter: async (filterName: string): Promise<boolean> => {
+				warn("player.filter.removeFilter()", "Use player.filter.remove(name) instead.");
+				if (!stream.getFilters(id).some((f) => f.name === filterName)) return false;
+				await run("remove", { name: filterName }, true);
+				return true;
+			},
+			/** @deprecated Use `player.filter.clear()` instead. */
+			clearAll: async (): Promise<boolean> => {
+				warn("player.filter.clearAll()", "Use player.filter.clear() instead.");
+				await run("clear", {}, true);
+				return true;
+			},
+			/** @deprecated Use `player.filter.clear()` instead. */
+			clearFilters: async (): Promise<boolean> => {
+				warn("player.filter.clearFilters()", "Use player.filter.clear() instead.");
+				await run("clear", {}, true);
+				return true;
+			},
 		};
 	}
 

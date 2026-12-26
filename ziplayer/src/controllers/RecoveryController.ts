@@ -53,6 +53,20 @@ export class RecoveryController {
 
 	private register(): void {
 		this.b.reg(
+			"recovery.disarm",
+			(ctx: ExecContext<PlayFlowState>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				if (!playerId) return;
+				const slot = this.slots.get(playerId);
+				if (slot?.watchTimer) {
+					clearTimeout(slot.watchTimer);
+					slot.watchTimer = null;
+				}
+			},
+			{ optional: true },
+		);
+
+		this.b.reg(
 			"recovery.watch",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -75,12 +89,13 @@ export class RecoveryController {
 
 				const audioSlot = this.audio.get(playerId);
 				if (!audioSlot) return;
+				const armedSessionId = audioSlot.sessionId;
 
 				this.b.debug(`recovery.watch armed (player=${playerId}, timeoutMs=${timeoutMs})`);
 				slot.watchTimer = setTimeout(() => {
 					slot.watchTimer = null;
 					const cur = this.audio.get(playerId);
-					if (!cur || cur.disposed) return;
+					if (!cur || cur.disposed || cur.sessionId !== armedSessionId) return;
 					if (cur.audioPlayer.state.status === AudioPlayerStatus.Buffering) {
 						this.b.warn(
 							`track stuck in Buffering after ${timeoutMs}ms (player=${playerId}, track="${cur.activeTrack?.title ?? "unknown"}")`,

@@ -205,7 +205,7 @@ async function main() {
 					if (!available) {
 						throw Object.assign(new Error(`Unknown filter: ${body.filterName}`), { statusCode: 400 });
 					}
-					return body.enabled ? player.filter.applyFilter(body.filterName) : player.filter.removeFilter(body.filterName);
+					return body.enabled ? player.filter.toggle(body.filterName) : player.filter.removeFilter(body.filterName);
 				}
 				case "filter-clear":
 					return player.filter.clearFilters();

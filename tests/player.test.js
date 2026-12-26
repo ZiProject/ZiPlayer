@@ -415,3 +415,127 @@ console.log("created");
 	assert.ok(stdout.includes("created"));
 	assert.equal(exitedOnItsOwn, true);
 });
+
+test("deprecated player.queue methods and getters work and emit deprecation warnings", async () => {
+	await withPlayer(
+		async ({ manager, player }) => {
+			const debug = [];
+			manager.on("debug", (message) => debug.push(String(message)));
+
+			const t1 = pTrack("1", "Track 1");
+			const t2 = pTrack("2", "Track 2");
+			const t3 = pTrack("3", "Track 3");
+			const t4 = pTrack("4", "Track 4");
+
+			assert.equal(player.queue.addMultiple([t1, t2]), 2);
+			assert.equal(player.queue.insertMultiple([t3, t4], 1), 4);
+			assert.deepEqual(
+				player.queue.tracksList.map((t) => t.id),
+				["1", "3", "4", "2"],
+			);
+			assert.equal(player.queue.lastTrack?.id, "2");
+			assert.equal(player.queue.getTrack(1)?.id, "3");
+			assert.equal(player.queue.indexOf("4"), 2);
+			assert.equal(player.queue.has(t4), true);
+			assert.equal(player.queue.findTracks((t) => t.id === "3").length, 1);
+			assert.equal(player.queue.snapshot().length, 4);
+			assert.equal(player.queue.getTracks().length, 4);
+
+			assert.equal(player.queue.move(0, 2), true);
+			assert.equal(player.queue.swap(0, 1), true);
+			assert.deepEqual(
+				player.queue.tracks.map((t) => t.id),
+				["4", "3", "1", "2"],
+			);
+
+			assert.equal(player.queue.removeMultiple([1, 3]).length, 2);
+			assert.deepEqual(
+				player.queue.tracks.map((t) => t.id),
+				["4", "1"],
+			);
+
+			assert.equal(player.queue.removeWhere((t) => t.id === "4").length, 1);
+			assert.deepEqual(
+				player.queue.tracks.map((t) => t.id),
+				["1"],
+			);
+
+			player.queue.setCurrent(t2);
+			assert.equal(player.queue.currentTrack?.id, "2");
+			assert.equal(player.queue.nextTrack?.id, "1");
+
+			assert.equal(player.queue.setLoop(1), "track");
+			assert.equal(player.queue.isLooping(), true);
+			assert.equal(player.queue.getLoopMode(), "track");
+			assert.equal(player.queue.nextTrack?.id, "2");
+			assert.equal(player.queue.loop(), "track");
+			assert.equal(player.queue.loop("off"), "off");
+
+			assert.equal(player.queue.next()?.id, "1");
+			assert.equal(player.queue.previousTracksCount, 1);
+			assert.equal(player.queue.history.length, 1);
+			assert.equal(player.queue.previous()?.id, "2");
+			assert.equal(player.queue.next()?.id, "1");
+			assert.equal(player.queue.jumpToHistory(1)?.id, "2");
+
+			player.queue.restoreNext(t2, t1);
+			assert.equal(player.queue.setAutoPlay(true), true);
+			player.queue.setWillNext(t3);
+			assert.equal(player.queue.willNextTrack()?.id, "3");
+			player.queue.clearWillNext();
+			assert.equal(player.queue.willNext, null);
+
+			player.queue.setRelated([t4]);
+			assert.equal(player.queue.related.length, 1);
+			assert.equal(player.queue.relatedTracksState().length, 1);
+
+			const json = player.queue.toJSON();
+			player.queue.clearHistory();
+			assert.equal(player.queue.previousTracksCount, 0);
+			player.queue.reset();
+			assert.equal(player.queue.size, 0);
+			assert.equal(player.queue.currentTrack, null);
+			player.queue.fromJSON(json);
+			assert.equal(player.queue.currentTrack?.id, "2");
+
+			assert.ok(debug.some((m) => /Deprecated: player\.queue\.addMultiple\(\)/.test(m)));
+			assert.ok(debug.some((m) => /Deprecated: player\.queue\.toJSON\(\)/.test(m)));
+		},
+		{ debug: true, debugLevel: "warn" },
+	);
+});
+
+test("deprecated player.filter methods work and emit deprecation warnings", async () => {
+	await withPlayer(
+		async ({ manager, player }) => {
+			const debug = [];
+			manager.on("debug", (message) => debug.push(String(message)));
+
+			assert.ok(player.filter.getAvailableFilters().some((f) => f.name === "bassboost"));
+			assert.ok(player.filter.getFiltersByCategory("eq").some((f) => f.name === "bassboost"));
+
+			await player.filter.add("bassboost", { apply: false });
+			assert.equal(player.filter.hasFilter("bassboost"), true);
+			assert.equal(player.filter.getActiveFilters().length, 1);
+			assert.match(player.filter.getFilterString(), /bass/);
+
+			assert.equal(await player.filter.removeFilter("nonexistent"), false);
+			assert.equal(await player.filter.removeFilter("bassboost"), true);
+			assert.equal(player.filter.hasFilter("bassboost"), false);
+
+			await player.filter.add("nightcore", { apply: false });
+			assert.equal(await player.filter.clearFilters(), true);
+			assert.equal(player.filter.isEmpty, true);
+
+			await player.filter.add("nightcore", { apply: false });
+			assert.equal(await player.filter.clearAll(), true);
+			assert.equal(player.filter.isEmpty, true);
+
+			assert.ok(debug.some((m) => /Deprecated: player\.filter\.getAvailableFilters\(\)/.test(m)));
+			assert.ok(debug.some((m) => /Deprecated: player\.filter\.getFiltersByCategory\(\)/.test(m)));
+			assert.ok(debug.some((m) => /Deprecated: player\.filter\.removeFilter\(\)/.test(m)));
+			assert.ok(debug.some((m) => /Deprecated: player\.filter\.clearAll\(\)/.test(m)));
+		},
+		{ debug: true, debugLevel: "warn" },
+	);
+});
