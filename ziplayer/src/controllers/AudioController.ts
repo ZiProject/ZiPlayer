@@ -128,6 +128,9 @@ export class AudioController {
 	public getPlaybackDurationMs(playerId: string): number {
 		const slot = this.slots.get(playerId);
 		if (!slot) return 0;
+		if (slot.activeStream?.handle?.getPosition) {
+			return Math.max(0, Number(slot.activeStream.handle.getPosition()) || 0);
+		}
 		let played = slot.activeResource?.playbackDuration ?? 0;
 		if (slot.mixer && slot.mixerSlotId) {
 			const pos = slot.mixer.positionMs(slot.mixerSlotId);
@@ -141,7 +144,9 @@ export class AudioController {
 		const slot = this.ensure(playerId);
 		const oldVolume = slot.volume;
 		slot.volume = Math.round(volume);
-		if (slot.mixer) {
+		if (slot.activeStream?.handle?.setVolume) {
+			void Promise.resolve(slot.activeStream.handle.setVolume(slot.volume)).catch(() => {});
+		} else if (slot.mixer) {
 			slot.mixer.setMasterGain(slot.volume / 100);
 		} else if (slot.activeResource?.volume) {
 			slot.activeResource.volume.setVolume(this.computeTargetVolume(playerId, slot.activeTrack));
@@ -169,6 +174,9 @@ export class AudioController {
 		if (!slot) return;
 		slot.disposed = true;
 		slot.suppressEnd = true;
+		if (slot.activeStream?.handle?.destroy) {
+			void Promise.resolve(slot.activeStream.handle.destroy()).catch(() => {});
+		}
 		this.destroyMixer(slot);
 		try {
 			slot.audioPlayer.stop(true);
@@ -292,14 +300,25 @@ export class AudioController {
 	}
 
 	private register(): void {
+		this.b.on("player.created", (payload: any, meta) => {
+			if (!meta.playerId) return;
+			const slot = this.ensure(meta.playerId, {
+				volume: payload?.options?.volume,
+				loudness: payload?.options?.loudnessNormalization,
+			});
+			if (payload && typeof payload === "object") {
+				payload.audioPlayer = slot.audioPlayer;
+			}
+		});
+
 		this.b.reg("resource.create", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return undefined;
 			const slot = this.ensure(playerId);
 			const streamInfo = ctx.input?.stream as StreamInfo | undefined;
 			const track = ctx.input?.track ?? streamInfo?.track;
+			if (streamInfo?.remote || streamInfo?.handle) return undefined;
 			if (!streamInfo?.stream) {
-				if (streamInfo?.remote || streamInfo?.handle) return undefined;
 				throw new Error("resource.create: streamInfo.stream is required");
 			}
 			const inputType = streamInfo.streamType ?? streamInfo.inputType ?? StreamType.Arbitrary;
@@ -478,13 +497,19 @@ export class AudioController {
 				if (ctx.input?.stream?.handle) {
 					slot.activeTrack = track;
 					slot.activeStream = ctx.input.stream;
+					slot.activeResource = null;
 					slot.sessionId++;
-					void ctx.input.stream.handle.play();
+					if (ctx.input) ctx.input.sessionId = slot.sessionId;
+					slot.startOffsetMs = Math.max(0, Number(ctx.input?.position) || 0);
+					slot.suppressEnd = false;
+					this.b.emit(playerId, "remote.enter", { track });
+					await ctx.input.stream.handle.play();
 					this.b.emit(playerId, "track.started", { track, sessionId: slot.sessionId });
 					return;
 				}
 				throw new Error("audio.play: resource is required");
 			}
+			this.b.emit(playerId, "remote.exit", {});
 			slot.sessionId++;
 			if (ctx.input) ctx.input.sessionId = slot.sessionId;
 			slot.startOffsetMs = Math.max(0, Number(ctx.input?.position) || 0);
@@ -527,21 +552,31 @@ export class AudioController {
 			this.b.emit(playerId, "track.started", { track, sessionId: slot.sessionId });
 		});
 
-		this.b.reg("audio.pause", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.b.reg("audio.pause", async (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const slot = this.slots.get(playerId);
 			if (!slot) return false;
+			if (slot.activeStream?.handle?.pause) {
+				await slot.activeStream.handle.pause();
+				this.b.emit(playerId, "player.paused", { track: slot.activeTrack });
+				return true;
+			}
 			const ok = slot.audioPlayer.pause();
 			if (ok) this.b.emit(playerId, "player.paused", { track: slot.activeTrack });
 			return ok;
 		});
 
-		this.b.reg("audio.resume", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.b.reg("audio.resume", async (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const slot = this.slots.get(playerId);
 			if (!slot) return false;
+			if (slot.activeStream?.handle?.resume) {
+				await slot.activeStream.handle.resume();
+				this.b.emit(playerId, "player.resumed", { track: slot.activeTrack });
+				return true;
+			}
 			const ok = slot.audioPlayer.unpause();
 			if (ok) this.b.emit(playerId, "player.resumed", { track: slot.activeTrack });
 			return ok;
@@ -571,12 +606,58 @@ export class AudioController {
 				slot.mixerSlotId = null;
 				if (ctx.input?.force !== false) this.destroyMixer(slot);
 			}
+			if (slot.activeStream?.handle?.stop) {
+				void Promise.resolve(slot.activeStream.handle.stop()).catch(() => {});
+			}
 			const ok = slot.audioPlayer.stop(ctx.input?.force ?? true);
 			slot.activeTrack = null;
 			slot.activeResource = null;
 			slot.activeStream = null;
 			return ok;
 		});
+
+		this.b.reg("remote.seek", async (ctx: ExecContext<{ playerId?: string; position?: number }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			const slot = this.slots.get(playerId);
+			if (!slot?.activeStream?.handle?.seek) return false;
+			const position = Math.max(0, Number(ctx.input?.position) || 0);
+			await slot.activeStream.handle.seek(position);
+			slot.startOffsetMs = position;
+			return true;
+		});
+
+		this.b.reg(
+			"remote.end",
+			async (ctx: ExecContext<{ playerId?: string; player?: any; track?: Track | null; reason?: string }>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				if (!playerId) return;
+				const slot = this.slots.get(playerId);
+				if (!slot || slot.disposed) return;
+				if (!slot.activeStream?.remote && !slot.activeStream?.handle) return;
+				const finishedTrack = ctx.input?.track ?? slot.activeTrack;
+				const sessionId = slot.sessionId;
+				slot.activeTrack = null;
+				slot.activeResource = null;
+				slot.activeStream = null;
+				if (slot.suppressEnd) {
+					slot.suppressEnd = false;
+					return;
+				}
+				this.b.emit(playerId, "audio.idle", { track: finishedTrack });
+				await this.b.try(
+					"track.end",
+					{
+						playerId,
+						player: ctx.input?.player ?? this.playerResolver?.(playerId),
+						track: finishedTrack,
+						sessionId,
+						reason: ctx.input?.reason ?? "end",
+					},
+					{ playerId },
+				);
+			},
+		);
 
 		this.b.reg("volume.set", (ctx: ExecContext<{ playerId?: string; volume: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;

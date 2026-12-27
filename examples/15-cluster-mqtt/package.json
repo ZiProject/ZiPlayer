@@ -7,6 +7,11 @@
 		"keys": "node test-cluster.js --keys"
 	},
 	"dependencies": {
-		"discord.js": "^14.16.0"
+		"@discordjs/voice": "^0.19.2",
+		"@ziplayer/net": "file:../../net",
+		"@ziplayer/plugin": "file:../../plugins",
+		"discord.js": "^14.22.1",
+		"dotenv": "^17.2.2",
+		"ziplayer": "file:../../ziplayer"
 	}
 }

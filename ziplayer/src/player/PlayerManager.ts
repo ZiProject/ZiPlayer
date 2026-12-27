@@ -11,6 +11,8 @@ import {
 	type SearchOptions,
 	type SearchResult,
 	type SourcePluginLike,
+	type StreamInfo,
+	type Track,
 	type TrackRequester,
 	type VoiceChannel,
 } from "../types";
@@ -238,6 +240,18 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 			{ mode: "first", signal: options.signal },
 		);
 		return res ?? { tracks: [], query };
+	}
+
+	public async resolveStream(
+		track: Track,
+		options?: { fresh?: boolean; signal?: AbortSignal; playerId?: string },
+	): Promise<StreamInfo | null> {
+		const info = await this.bus.value<StreamInfo>(
+			"stream.get",
+			{ playerId: options?.playerId, track, usePreload: options?.fresh ? false : undefined },
+			{ mode: "first", signal: options?.signal, playerId: options?.playerId },
+		);
+		return info ?? null;
 	}
 
 	public async destroy(guildOrId?: string | { id: string } | { guildId: string }): Promise<void> {

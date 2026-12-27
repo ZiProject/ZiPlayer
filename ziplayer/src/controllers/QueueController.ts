@@ -169,6 +169,10 @@ export class QueueController {
 	}
 
 	private register(): void {
+		this.b.on("player.created", (_payload, meta) => {
+			if (meta.playerId) this.ensure(meta.playerId);
+		});
+
 		this.b.reg("queue.add", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;

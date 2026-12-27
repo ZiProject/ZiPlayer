@@ -4,17 +4,15 @@ A real `discord.js` bot (commands arrive through `messageCreate`) plus provider 
 plugins**, linked over an MQTT broker. Use it to try stream transfer, relay, voice hand-off and failover with real audio.
 
 ```
-Discord ── messageCreate ──► bot-1 (soundcloud)  ◄──── MQTT (Mosquitto) ────►  yt-1 (youtube)
-                              owns the gateway                                  tts-1 (tts, attachments)
+Discord ── messageCreate ──► bot-1 (no plugins) ◄──── MQTT (Mosquitto) ────► yt-1 (youtube, relay)
+                              owns the gateway                           └─ sc-1 (soundcloud, voice transfer)
 ```
 
 ## 1. Install and build
 
 ```bash
-npm install --prefix core    && npm run build --prefix core
-npm install --prefix plugins && npm run build --prefix plugins
-npm install --prefix net     && npm run build --prefix net
-npm install --prefix examples/15-cluster-mqtt            # discord.js
+npm run setup                                  # build ziplayer, plugins, extensions, and net
+npm install --prefix examples/15-cluster-mqtt
 ```
 
 ## 2. Mosquitto
@@ -101,8 +99,9 @@ default. The log file is ignored by git.
 | `!kill <node>`                       | Crash a node (`ALLOW_REMOTE_KILL=1`) and watch the bot take the voice back                     |
 | `!stop` `!skip` `!leave`             | Housekeeping                                                                                   |
 
-Change `NODES` to give nodes different plugins and see the router choose differently, for example
-`NODES=bot-1:soundcloud+youtube,yt-1:youtube,tts-1:tts` makes YouTube local to the bot.
+Change `NODES` to give nodes different plugins and see the router choose differently; by default
+`NODES=bot-1:,yt-1:youtube,sc-1:soundcloud` runs 3 processes (`bot-1` with no plugins, `yt-1` with YouTube using audio relay, and
+`sc-1` with SoundCloud using voice transfer).
 
 ## Notes
 

@@ -1,14 +1,7 @@
 import { BaseExtension, Bus, BusOwner, Player, PlayerManager, Track, SearchResult, TrackRequester } from "ziplayer";
 import axios from "axios";
 
-import type {
-	ExtensionContext,
-	ExtensionPlayRequest,
-	ExtensionPlayResponse,
-	ExtensionSearchRequest,
-	ExtensionStreamRequest,
-	StreamInfo,
-} from "ziplayer";
+import type { ExtensionContext, ExtensionSearchRequest, ExtensionStreamRequest, StreamInfo } from "ziplayer";
 
 import type { Client } from "discord.js";
 import type {
@@ -901,7 +894,7 @@ export class TrackResolver {
 		};
 	}
 
-	mapToTrack(raw: LavalinkRawTrack, requestedBy: TrackRequester): Track {
+	mapToTrack(raw: LavalinkRawTrack, requestedBy: TrackRequester, nodeIdentifier?: string | null): Track {
 		const track: Track = {
 			id: raw.info.identifier,
 			title: raw.info.title,
@@ -915,7 +908,7 @@ export class TrackResolver {
 					encoded: raw.encoded,
 					info: raw.info,
 					pluginInfo: raw.pluginInfo ?? {},
-					node: null,
+					node: nodeIdentifier ?? null,
 				},
 			},
 		};
@@ -950,22 +943,48 @@ export class TrackResolver {
 		};
 	}
 
+	private getCandidateNodes(nodeManager: any): InternalNode[] {
+		const primary = nodeManager.selectNode() as InternalNode | null;
+		const all = (typeof nodeManager.getAllNodes === "function" ? nodeManager.getAllNodes() : []) as InternalNode[];
+		const connected = all.filter((n) => n.connected && n.wsConnected && n.sessionId);
+		if (!primary) return connected;
+		return [primary, ...connected.filter((n) => n !== primary)];
+	}
+
+	private async loadTracksWithFallback(nodeManager: any, identifier: string): Promise<{ node: InternalNode; response: any }> {
+		const candidates = this.getCandidateNodes(nodeManager);
+		if (candidates.length === 0) throw new Error("No Lavalink nodes connected");
+
+		let lastError: Error | null = null;
+		for (const node of candidates) {
+			try {
+				const response = await nodeManager.loadTracks(node, identifier);
+				if (!response) {
+					lastError = new Error("Invalid response from Lavalink");
+					continue;
+				}
+				if (response.loadType === "error") {
+					const data = response.data as { message?: string; severity?: string } | null;
+					lastError = new Error(data?.message ?? "Lavalink error");
+					continue;
+				}
+				return { node, response };
+			} catch (err) {
+				lastError = err instanceof Error ? err : new Error(String(err));
+			}
+		}
+		throw lastError ?? new Error("All Lavalink nodes failed to load tracks");
+	}
+
 	async ensureTrackEncoded(player: any, track: Track, requestedBy: TrackRequester, nodeManager: any): Promise<void> {
 		if (getEncoded(track)) return;
-		const node = nodeManager.selectNode();
-		if (!node) throw new Error("No Lavalink nodes available");
 
 		const identifier = track.url && isUrl(track.url) ? track.url : track.id || track.title;
 		if (!identifier) throw new Error("Cannot resolve track identifier for Lavalink");
 
 		this.debug(`Ensuring track encoded with identifier: ${identifier} (isUrl: ${isUrl(identifier)})`);
 
-		const response = await nodeManager.loadTracks(node, identifier);
-
-		if (response.loadType === "error") {
-			const errorData = response.data as { message?: string; severity?: string } | null;
-			throw new Error(errorData?.message ?? "Lavalink error");
-		}
+		const { node, response } = await this.loadTracksWithFallback(nodeManager, identifier);
 
 		if (response.loadType === "empty") {
 			throw new Error("Track not found on Lavalink");
@@ -987,38 +1006,8 @@ export class TrackResolver {
 
 		if (!raw) throw new Error("Track not found on Lavalink");
 
-		const mapped = this.mapToTrack(raw, requestedBy);
+		const mapped = this.mapToTrack(raw, requestedBy, node.identifier);
 		track.metadata = mapped.metadata;
-	}
-
-	async resolvePlayRequest(
-		player: any,
-		query: string | Track,
-		requestedBy: TrackRequester,
-		nodeManager: any,
-		searchPrefix: string = "ytsearch",
-	): Promise<{ tracks: Track[]; isPlaylist: boolean }> {
-		if (typeof query === "string") {
-			const result = await this.searchLavalink(query, requestedBy, nodeManager, searchPrefix);
-			const mapped = result.tracks.map((track) => ({
-				...track,
-				requestedBy,
-			}));
-			return { tracks: mapped, isPlaylist: !!result.playlist };
-		}
-
-		// Handle Track object
-		if (query && typeof query === "object" && typeof query.title === "string") {
-			const clone: Track = {
-				...query,
-				requestedBy: query.requestedBy ?? requestedBy,
-				metadata: { ...(query.metadata ?? {}) },
-			};
-			await this.ensureTrackEncoded(player, clone, requestedBy, nodeManager);
-			return { tracks: [clone], isPlaylist: false };
-		}
-
-		throw new Error("Invalid play request");
 	}
 
 	async searchLavalink(
@@ -1027,15 +1016,11 @@ export class TrackResolver {
 		nodeManager: any,
 		searchPrefix: string = "ytsearch",
 	): Promise<SearchResult> {
-		const node = nodeManager.selectNode();
-		if (!node) throw new Error("No Lavalink nodes connected");
-
-		const identifier = isUrl(query) ? query : `${searchPrefix}:${query}`;
+		const hasPrefix = /^[a-z]{2,10}search:/i.test(query);
+		const identifier = isUrl(query) || hasPrefix ? query : `${searchPrefix}:${query}`;
 		this.debug(`Searching with identifier: ${identifier} (isUrl: ${isUrl(query)})`);
 
-		const response = await nodeManager.loadTracks(node, identifier);
-
-		if (!response) throw new Error("Invalid response from Lavalink");
+		const { node, response } = await this.loadTracksWithFallback(nodeManager, identifier);
 
 		switch (response.loadType) {
 			case "error": {
@@ -1046,7 +1031,7 @@ export class TrackResolver {
 				throw new Error("No tracks found");
 			case "playlist": {
 				const playlist = response.data as LavalinkPlaylistData;
-				const tracks = playlist.tracks.map((raw) => this.mapToTrack(raw, requestedBy));
+				const tracks = playlist.tracks.map((raw) => this.mapToTrack(raw, requestedBy, node.identifier));
 				return {
 					tracks,
 					playlist: {
@@ -1059,12 +1044,12 @@ export class TrackResolver {
 			case "track": {
 				const raw = response.data as LavalinkRawTrack;
 				if (!raw) throw new Error("No track data received");
-				return { tracks: [this.mapToTrack(raw, requestedBy)] };
+				return { tracks: [this.mapToTrack(raw, requestedBy, node.identifier)] };
 			}
 			case "search":
 			default: {
 				const list = Array.isArray(response.data) ? (response.data as LavalinkRawTrack[]) : [];
-				const tracks = list.map((raw) => this.mapToTrack(raw, requestedBy));
+				const tracks = list.map((raw) => this.mapToTrack(raw, requestedBy, node.identifier));
 				return { tracks };
 			}
 		}
@@ -1095,31 +1080,6 @@ export class VoiceHandler {
 		await node.rest.patch(`/v4/sessions/${node.sessionId}/players/${guildId}`, payload);
 	}
 
-	async connect(
-		player: Player,
-		channel: any,
-		sendGatewayPayload?: (guildId: string, payload: any) => Promise<void> | void,
-	): Promise<any> {
-		const channelId: string | null = channel?.id ?? channel ?? null;
-		if (!channelId) throw new Error("Invalid channel provided to connect");
-		const guildId = player.guildId;
-
-		if (sendGatewayPayload) {
-			await sendGatewayPayload(guildId, {
-				op: 4,
-				d: {
-					guild_id: guildId,
-					channel_id: channelId,
-					self_deaf: player.options.selfDeaf ?? true,
-					self_mute: player.options.selfMute ?? false,
-				},
-			});
-			return null;
-		}
-
-		throw new Error("sendGatewayPayload is required for voice connection");
-	}
-
 	handleRawEvent(packet: any, userId: string, playerStateManager: any, nodeManager: any): void {
 		if (!packet || typeof packet !== "object") return;
 		const t = packet.t as string | undefined;
@@ -1142,6 +1102,10 @@ export class VoiceHandler {
 			playerStateManager.handleVoiceServerUpdate(guildId, data);
 		} else if (t === "VOICE_STATE_UPDATE") {
 			playerStateManager.handleVoiceStateUpdate(guildId, data, userId);
+			if (!state.channelId) {
+				state.voiceUpdateSent = false;
+				state.voiceServer = undefined;
+			}
 		}
 
 		// Only send voice update if voice state actually changed and we have a node assigned
@@ -1150,20 +1114,16 @@ export class VoiceHandler {
 			prevVoiceServer?.token !== state.voiceServer?.token ||
 			prevVoiceServer?.endpoint !== state.voiceServer?.endpoint;
 
-		if (
-			voiceStateChanged &&
-			state.voiceState?.sessionId &&
-			state.voiceServer?.token &&
-			state.voiceServer?.endpoint &&
-			state.node
-		) {
+		if (voiceStateChanged && state.voiceState?.sessionId && state.voiceServer?.token && state.voiceServer?.endpoint) {
 			playerStateManager.resolveVoiceWaiter(guildId);
-			// Only send to the assigned node, not all nodes
-			this.sendVoiceUpdate(state.node, guildId, state).catch((error) =>
-				this.debug(`Failed to send voiceUpdate for ${guildId} to ${state.node.identifier}`, error),
-			);
-			// Mark voice update as sent
-			state.voiceUpdateSent = true;
+			if (state.node) {
+				// Only send to the assigned node, not all nodes
+				this.sendVoiceUpdate(state.node, guildId, state).catch((error) =>
+					this.debug(`Failed to send voiceUpdate for ${guildId} to ${state.node.identifier}`, error),
+				);
+				// Mark voice update as sent
+				state.voiceUpdateSent = true;
+			}
 		}
 	}
 }
@@ -1172,24 +1132,9 @@ export const isTrack = (value: any): value is Track => value && typeof value ===
 
 export const isUrl = (value: string): boolean => {
 	if (!/^(https?:\/\/|wss?:\/\/)/i.test(value)) return false;
-
 	try {
-		const musicDomains = [
-			"youtube.com",
-			"youtu.be",
-			"m.youtube.com",
-			"soundcloud.com",
-			"m.soundcloud.com",
-			"spotify.com",
-			"open.spotify.com",
-			"bandcamp.com",
-			"music.apple.com",
-			"twitch.tv",
-			"vimeo.com",
-		];
-
-		const url = new URL(value);
-		return musicDomains.some((domain) => url.hostname === domain || url.hostname.endsWith("." + domain));
+		new URL(value);
+		return true;
 	} catch {
 		return false;
 	}
@@ -1230,18 +1175,6 @@ export class lavalinkExt extends BaseExtension {
 	private readonly options: LavalinkExtOptions;
 	private userId?: string;
 	private rawListener?: (packet: any) => void;
-	private readonly originalMethods = new WeakMap<
-		Player,
-		{
-			play: Player["play"];
-			skip: Player["skip"];
-			stop: Player["stop"];
-			pause: Player["pause"];
-			resume: Player["resume"];
-			setVolume: Player["setVolume"];
-			connect: Player["connect"];
-		}
-	>();
 	private isReady = false;
 	private updateTimer?: NodeJS.Timeout;
 	private lavalinkDebug: (message: string, ...optional: any[]) => void = () => {};
@@ -1346,8 +1279,144 @@ export class lavalinkExt extends BaseExtension {
 		this.nodeManager.closeAllConnections();
 	}
 
+	private readonly guildGatewaySenders = new Map<string, (payload: any) => Promise<void> | void>();
+
+	private resolveGatewaySender(player: Player, channel?: any): ((payload: any) => Promise<void> | void) | null {
+		if (this.options.sendGatewayPayload) {
+			return (payload) => this.options.sendGatewayPayload!(player.guildId, payload);
+		}
+		if (typeof channel?.guild?.shard?.send === "function") {
+			const sender = (payload: any) => channel.guild.shard.send(payload);
+			this.guildGatewaySenders.set(player.guildId, sender);
+			return sender;
+		}
+		const guild = (this.client as any)?.guilds?.cache?.get?.(player.guildId);
+		if (typeof guild?.shard?.send === "function") {
+			const sender = (payload: any) => guild.shard.send(payload);
+			this.guildGatewaySenders.set(player.guildId, sender);
+			return sender;
+		}
+		const shardId = channel?.guild?.shardId ?? guild?.shardId ?? 0;
+		const shard = (this.client as any)?.ws?.shards?.get?.(shardId);
+		if (typeof shard?.send === "function") {
+			const sender = (payload: any) => shard.send(payload);
+			this.guildGatewaySenders.set(player.guildId, sender);
+			return sender;
+		}
+		return this.guildGatewaySenders.get(player.guildId) ?? null;
+	}
+
+	private isPlayerAttached(playerId?: string): boolean {
+		if (!playerId) return false;
+		return Boolean(this.playerStateManager.getAllPlayers().find((p) => p.playerId === playerId));
+	}
+
 	private registerBusHandlers(owner: BusOwner): void {
 		const prio = (this.priority ?? 0) * 1000;
+
+		owner.reg(
+			"conn.create",
+			async (ctx) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				const player = playerId ? this.manager?.get(playerId) : undefined;
+				if (!player) return undefined;
+
+				const channel = ctx.input?.channel;
+				const channelId: string | null = channel?.id ?? (typeof channel === "string" ? channel : null);
+				if (!channelId) return undefined;
+
+				const sender = this.resolveGatewaySender(player, channel);
+				if (!sender) return undefined;
+
+				this.attachToPlayer(player);
+				await this.initializeNodes();
+
+				const state = this.playerStateManager.getState(player);
+				if (state) {
+					state.channelId = channelId;
+					state.voiceUpdateSent = false;
+				}
+
+				await sender({
+					op: 4,
+					d: {
+						guild_id: player.guildId,
+						channel_id: channelId,
+						self_deaf: ctx.input?.options?.selfDeaf ?? player.options.selfDeaf ?? true,
+						self_mute: ctx.input?.options?.selfMute ?? player.options.selfMute ?? false,
+					},
+				});
+
+				await this.playerStateManager.waitForVoice(player, this.options.requestTimeoutMs);
+
+				const remoteConnection = {
+					state: { status: "ready" },
+					joinConfig: { channelId },
+					destroy: () => {
+						void this.destroyLavalinkPlayer(player);
+						const leaveSender = this.resolveGatewaySender(player, channel);
+						if (leaveSender) {
+							void Promise.resolve(
+								leaveSender({
+									op: 4,
+									d: { guild_id: player.guildId, channel_id: null, self_deaf: false, self_mute: false },
+								}),
+							).catch(() => {});
+						}
+					},
+				};
+				if (ctx.input) ctx.input.connection = remoteConnection;
+				this.bus?.emit(playerId!, "conn.opened", { kind: "discord", channelId, remote: true });
+				return remoteConnection;
+			},
+			{
+				id: `${this.name}:conn.create`,
+				stage: "main",
+				priority: prio + 100,
+				when: (ctx) => {
+					const playerId = ctx.playerId ?? ctx.input?.playerId;
+					const target = ctx.input?.channel ?? ctx.input?.connection;
+					const isWeb = ctx.input?.kind === "webaudio" || Boolean(target && typeof target.attachSocket === "function");
+					return !isWeb && this.isPlayerAttached(playerId);
+				},
+			},
+		);
+
+		owner.reg(
+			"conn.destroy",
+			async (ctx) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				const player = playerId ? this.manager?.get(playerId) : undefined;
+				if (!player) return;
+				await this.destroyLavalinkPlayer(player);
+				const sender = this.resolveGatewaySender(player);
+				if (sender) {
+					await Promise.resolve(
+						sender({
+							op: 4,
+							d: { guild_id: player.guildId, channel_id: null, self_deaf: false, self_mute: false },
+						}),
+					).catch(() => {});
+				}
+				const state = this.playerStateManager.getState(player);
+				if (state) {
+					state.channelId = null;
+					state.voiceState = undefined;
+					state.voiceServer = undefined;
+					state.voiceUpdateSent = false;
+				}
+			},
+			{
+				id: `${this.name}:conn.destroy`,
+				stage: "main",
+				priority: prio + 100,
+				when: (ctx) => {
+					const playerId = ctx.playerId ?? ctx.input?.playerId;
+					return !ctx.input?.id && ctx.input?.kind !== "webaudio" && this.isPlayerAttached(playerId);
+				},
+			},
+		);
+
 		owner.reg(
 			"search.resolve",
 			async (ctx) => {
@@ -1377,10 +1446,10 @@ export class lavalinkExt extends BaseExtension {
 						(this.manager?.get(playerId) ?? this.playerStateManager.getAllPlayers().find((p) => p.playerId === playerId))
 					:	undefined;
 				if (!player || !track) return undefined;
-				const stream = await this.provideStream(
-					{ playerId: player.playerId, bus: this.bus!, player, manager: this.manager },
-					{ track },
-				);
+				const stream = await this.provideStream({ playerId: player.playerId, bus: this.bus!, player, manager: this.manager }, {
+					track,
+					position: ctx.input?.position,
+				} as any);
 				return stream ?? undefined;
 			},
 			{ id: `${this.name}:stream`, stage: "main", priority: prio, optional: true },
@@ -1510,21 +1579,32 @@ export class lavalinkExt extends BaseExtension {
 		const state = this.playerStateManager.getState(player);
 		if (!state || state.node !== node) return;
 
-		const track = state.track;
-		if (track) player.emit("trackEnd", track);
+		const reason = String(message.reason ?? "").toLowerCase();
+		this.lavalinkDebug(`[WS] TrackEnd for ${player.guildId} on ${node.identifier}: reason=${message.reason}`);
 
+		const track = state.track;
 		state.track = null;
 		state.playing = false;
 
-		if (message.reason === "finished" || message.reason === "loadFailed") {
-			if (!state.skipNext) {
-				// Let Player drive the queue — provideStream will be called again
-				void (player as any)
-					.playNext()
-					.catch((err: Error) => this.lavalinkDebug(`playNext error for ${player.guildId}: ${err.message}`));
+		if (reason === "finished" || reason === "loadfailed") {
+			if (this.bus) {
+				void this.bus
+					.try(
+						"remote.end",
+						{ playerId: player.playerId, player: player.handle(), track, reason: message.reason },
+						{ playerId: player.playerId },
+					)
+					.catch((err: Error) => this.lavalinkDebug(`remote.end error for ${player.guildId}: ${err.message}`));
+			} else {
+				if (track) player.emit("trackEnd", track);
+				if (!state.skipNext) {
+					void (player as any)
+						.playNext()
+						.catch((err: Error) => this.lavalinkDebug(`playNext error for ${player.guildId}: ${err.message}`));
+				}
 			}
 			state.skipNext = false;
-		} else if (message.reason === "stopped" || message.reason === "replaced" || message.reason === "cleanup") {
+		} else if (reason === "stopped" || reason === "replaced" || reason === "cleanup") {
 			state.paused = false;
 		}
 	}
@@ -1537,7 +1617,11 @@ export class lavalinkExt extends BaseExtension {
 		if (!state || state.node !== node) return;
 
 		const error = new Error(message.exception?.message || "Track exception occurred");
-		player.emit("playerError", error, state.track);
+		if (this.bus) {
+			this.bus.emit(player.playerId, "track.error", { error, track: state.track });
+		} else {
+			player.emit("playerError", error, state.track);
+		}
 		this.lavalinkDebug(`WebSocket track exception for guild ${message.guildId}:`, message.exception);
 	}
 
@@ -1548,7 +1632,12 @@ export class lavalinkExt extends BaseExtension {
 		const state = this.playerStateManager.getState(player);
 		if (!state || state.node !== node) return;
 
-		player.emit("playerError", new Error(`Track stuck: threshold exceeded ${message.thresholdMs}ms`), state.track);
+		const error = new Error(`Track stuck: threshold exceeded ${message.thresholdMs}ms`);
+		if (this.bus) {
+			this.bus.emit(player.playerId, "track.error", { error, track: state.track });
+		} else {
+			player.emit("playerError", error, state.track);
+		}
 		this.lavalinkDebug(`WebSocket track stuck for guild ${message.guildId}: threshold=${message.thresholdMs}ms`);
 	}
 
@@ -1559,7 +1648,12 @@ export class lavalinkExt extends BaseExtension {
 		const state = this.playerStateManager.getState(player);
 		if (!state || state.node !== node) return;
 
-		player.emit("playerError", new Error(`WebSocket closed: ${message.code} ${message.reason}`), state.track);
+		const error = new Error(`WebSocket closed: ${message.code} ${message.reason}`);
+		if (this.bus) {
+			this.bus.emit(player.playerId, "track.error", { error, track: state.track });
+		} else {
+			player.emit("playerError", error, state.track);
+		}
 		this.lavalinkDebug(`WebSocket closed for guild ${message.guildId}: ${message.code} ${message.reason}`);
 	}
 
@@ -1630,14 +1724,6 @@ export class lavalinkExt extends BaseExtension {
 		if (!this.manager) {
 			this.manager = (player as any).manager as PlayerManager | undefined;
 		}
-
-		if (this.options.sendGatewayPayload && !(player as any).__lavalinkConnectWrapped) {
-			(player as any).__lavalinkConnectWrapped = true;
-			(player as any).__originalConnect = player.connect.bind(player);
-			const wrappedConnect = (channel: any) => this.connect(player, channel);
-			(player as any).__lavalinkWrappedConnect = wrappedConnect;
-			player.connect = wrappedConnect;
-		}
 	}
 
 	private async detachFromPlayer(player: Player): Promise<void> {
@@ -1646,46 +1732,9 @@ export class lavalinkExt extends BaseExtension {
 			await this.destroyLavalinkPlayer(player);
 		}
 		this.playerStateManager.detachPlayer(player);
-		const wrappedConnect = (player as any).__lavalinkWrappedConnect;
-		const originalConnect = (player as any).__originalConnect;
-		if (wrappedConnect && originalConnect && player.connect === wrappedConnect) {
-			player.connect = originalConnect;
-			delete (player as any).__lavalinkWrappedConnect;
-			delete (player as any).__originalConnect;
-			(player as any).__lavalinkConnectWrapped = false;
-		}
+		this.guildGatewaySenders.delete(player.guildId);
 		// Signal Player to leave REMOTE mode and restore preload
 		(player as any).exitRemoteMode?.();
-	}
-
-	async beforePlay(context: ExtensionContext, payload: ExtensionPlayRequest): Promise<ExtensionPlayResponse> {
-		const player = context.player;
-		if (!player) return { handled: false };
-		this.attachToPlayer(player);
-		await this.initializeNodes();
-
-		const requestedBy = payload.requestedBy ?? { id: "Unknown", username: "Unknown" };
-		try {
-			const { tracks, isPlaylist } = await this.trackResolver.resolvePlayRequest(
-				player,
-				payload.query,
-				requestedBy,
-				this.nodeManager,
-				this.options.searchPrefix,
-			);
-
-			if (tracks.length === 0) return { handled: false };
-
-			// Return the Lavalink-resolved tracks; Player will queue them and call
-			// playNext() → startTrack() → getStream() → provideStream() (our handle)
-			return {
-				handled: false, // let Player's normal flow continue
-				tracks,
-				isPlaylist,
-			};
-		} catch (error) {
-			return { handled: false, success: false, error: error as Error };
-		}
 	}
 
 	async provideSearch(_context: ExtensionContext, payload: ExtensionSearchRequest): Promise<SearchResult | null> {
@@ -1710,9 +1759,10 @@ export class lavalinkExt extends BaseExtension {
 		this.attachToPlayer(player);
 		await this.initializeNodes();
 
+		const preferredNodeId = (track as any)?.metadata?.lavalink?.node as string | null | undefined;
 		let node: InternalNode;
 		try {
-			node = await this.ensureNodeForPlayer(player);
+			node = await this.ensureNodeForPlayer(player, preferredNodeId);
 		} catch {
 			return null; // no Lavalink nodes — fall through to normal plugins
 		}
@@ -1728,20 +1778,20 @@ export class lavalinkExt extends BaseExtension {
 		const encoded = getEncoded(track);
 		if (!encoded) return null;
 
-		const state = this.playerStateManager.getState(player)!;
-		this.playerStateManager.setPlayerNode(player, node);
-
 		// Capture node ref in closure (node may be reassigned later)
 		const boundNode = node;
+		const initialPosition =
+			typeof (payload as any)?.position === "number" && (payload as any).position > 0 ?
+				Math.floor((payload as any).position)
+			:	undefined;
 
 		// ── Build the remote handle ────────────────────────────────────
 		const handle: NonNullable<StreamInfo["handle"]> = {
 			play: async () => {
-				// Send voice connection to Lavalink if not yet done
 				const s = this.playerStateManager.getState(player);
 				if (!s) return;
 
-				if (s.voiceState?.sessionId && s.voiceServer?.token && s.voiceServer?.endpoint) {
+				if (!s.voiceUpdateSent && s.voiceState?.sessionId && s.voiceServer?.token && s.voiceServer?.endpoint) {
 					await this.nodeManager.updatePlayer(boundNode, player.guildId, {
 						voice: {
 							token: s.voiceServer.token,
@@ -1758,11 +1808,13 @@ export class lavalinkExt extends BaseExtension {
 					track: { encoded },
 					paused: false,
 					volume: player.volume ?? 100,
+					...(initialPosition !== undefined ? { position: initialPosition } : {}),
 				});
 
 				s.playing = true;
 				s.paused = false;
 				s.track = track;
+				s.lastPosition = initialPosition ?? 0;
 			},
 
 			pause: async () => {
@@ -1780,6 +1832,13 @@ export class lavalinkExt extends BaseExtension {
 			},
 
 			stop: async () => {
+				const s = this.playerStateManager.getState(player);
+				if (s) {
+					s.playing = false;
+					s.paused = false;
+					s.track = null;
+					s.lastPosition = 0;
+				}
 				await this.nodeManager.updatePlayer(boundNode, player.guildId, {
 					track: { encoded: null },
 					paused: false,
@@ -1790,35 +1849,48 @@ export class lavalinkExt extends BaseExtension {
 			seek: async (position: number) => {
 				const s = this.playerStateManager.getState(player);
 				if (!s?.node) return;
+				s.lastPosition = position;
 				await this.nodeManager.updatePlayer(s.node, player.guildId, { position }).catch(() => {});
 			},
 
 			setVolume: async (volume: number) => {
 				const s = this.playerStateManager.getState(player);
 				if (!s?.node) return;
+				s.volume = volume;
 				await this.nodeManager.updatePlayer(s.node, player.guildId, { volume }).catch(() => {});
 			},
 
 			destroy: async () => {
 				await this.destroyLavalinkPlayer(player).catch(() => {});
 			},
+
+			getPosition: () => this.playerStateManager.getState(player)?.lastPosition ?? 0,
 		};
 
-		// Dummy readable — Player will detect remote:true and skip the audio pipeline
-		const { PassThrough } = require("stream");
-		const dummy = new PassThrough();
-		dummy.end(); // immediately drain so no memory leak
-
-		return { stream: dummy, track, streamType: "arbitrary" as StreamInfo["streamType"], type: "arbitrary", remote: true, handle };
+		return { track, streamType: "arbitrary" as StreamInfo["streamType"], type: "arbitrary", remote: true, handle };
 	}
 
-	private async ensureNodeForPlayer(player: Player): Promise<any> {
+	private async ensureNodeForPlayer(player: Player, preferredNodeId?: string | null): Promise<any> {
 		let state = this.playerStateManager.getState(player);
 		if (!state) {
 			this.attachToPlayer(player);
 			state = this.playerStateManager.getState(player);
 		}
 		if (!state) throw new Error("Missing player state");
+
+		if (preferredNodeId) {
+			const preferred = this.nodeManager.getNode(preferredNodeId);
+			if (preferred && preferred.connected && preferred.wsConnected && preferred.sessionId) {
+				if (state.node && state.node !== preferred) {
+					await this.destroyLavalinkPlayer(player).catch(() => {});
+				}
+				if (state.node !== preferred) {
+					this.playerStateManager.setPlayerNode(player, preferred);
+					this.lavalinkDebug(`Assigned preferred node ${preferred.identifier} to guild ${player.guildId}`);
+				}
+				return preferred;
+			}
+		}
 
 		let node = state.node;
 		const needsNewNode = !node || !node.connected || !node.wsConnected || !node.sessionId;
@@ -1832,34 +1904,6 @@ export class lavalinkExt extends BaseExtension {
 		}
 
 		return node;
-	}
-
-	private async connect(player: Player, channel: any): Promise<any> {
-		if (!this.options.sendGatewayPayload) {
-			// Standard path: use the original Player.connect() unchanged
-			// The raw event listener (already set up via bindClient) will pick up
-			// VOICE_STATE_UPDATE + VOICE_SERVER_UPDATE automatically.
-			return (player as any).__originalConnect(channel);
-		}
-
-		// Serverless / proxy path: send gateway payload manually
-		const channelId = channel?.id ?? channel;
-		if (!channelId) throw new Error("Invalid channel");
-		const state = this.playerStateManager.getState(player);
-		if (state) state.channelId = channelId;
-
-		await this.options.sendGatewayPayload(player.guildId, {
-			op: 4,
-			d: {
-				guild_id: player.guildId,
-				channel_id: channelId,
-				self_deaf: player.options.selfDeaf ?? true,
-				self_mute: player.options.selfMute ?? false,
-			},
-		});
-
-		await this.playerStateManager.waitForVoice(player, this.options.requestTimeoutMs);
-		return null;
 	}
 
 	private async destroyLavalinkPlayer(player: Player): Promise<void> {

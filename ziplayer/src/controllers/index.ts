@@ -60,11 +60,11 @@ export function createControllers(bus: Bus): ControllerSet {
 	const queue = new QueueController(bus);
 	const plugins = new PluginController(bus);
 	const resolve = new ResolveController(bus);
+	const audio = new AudioController(bus);
 	const connections = new ConnectionController(bus);
 	const presence = new PresenceController(bus);
 	const forward = new ForwardController(bus, connections);
 	const stream = new StreamController(bus);
-	const audio = new AudioController(bus);
 	const fade = new FadeController(bus, audio);
 	const play = new PlayController(bus, queue, audio, forward);
 	const flow = new FlowController(bus, audio);

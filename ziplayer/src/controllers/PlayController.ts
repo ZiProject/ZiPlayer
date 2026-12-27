@@ -70,6 +70,10 @@ export class PlayController {
 	}
 
 	private register(): void {
+		this.b.on("player.created", (_payload, meta) => {
+			if (meta.playerId) this.ensure(meta.playerId);
+		});
+
 		const pauseIfFlagged = (_payload: unknown, meta: { playerId?: string }) => {
 			const playerId = meta.playerId;
 			if (!playerId) return;
@@ -78,6 +82,20 @@ export class PlayController {
 				this.audio.getAudioPlayer(playerId)?.pause();
 			}
 		};
+		this.b.on("remote.enter", (_payload, meta) => {
+			if (!meta.playerId) return;
+			const slot = this.ensure(meta.playerId);
+			if (!this.forward.isForwarding(meta.playerId)) {
+				slot.mode = PlaybackMode.REMOTE;
+			}
+		});
+		this.b.on("remote.exit", (_payload, meta) => {
+			if (!meta.playerId) return;
+			const slot = this.ensure(meta.playerId);
+			if (slot.mode === PlaybackMode.REMOTE) {
+				slot.mode = PlaybackMode.NATIVE;
+			}
+		});
 		this.b.on("track.started", pauseIfFlagged);
 		this.b.on("audio.playing", pauseIfFlagged);
 
@@ -128,13 +146,13 @@ export class PlayController {
 			const audioSlot = this.audio.get(playerId);
 			const qEntry = this.queue.get(playerId);
 			const track = audioSlot?.activeTrack ?? audioSlot?.loadingTrack ?? qEntry?.currentTrack ?? null;
-			if (!audioSlot?.activeResource && !track) return false;
+			if (!audioSlot?.activeResource && !audioSlot?.activeStream?.handle && !track) return false;
 			const slot = this.ensure(playerId);
 			const wasPaused = slot.paused;
 			slot.paused = true;
 			const vals = await ctx.exec("audio.pause", { playerId });
 			const ok = Boolean(vals.at(-1));
-			if (!ok && !wasPaused && (audioSlot?.activeResource || track)) {
+			if (!ok && !wasPaused && (audioSlot?.activeResource || audioSlot?.activeStream?.handle || track)) {
 				this.b.emit(playerId, "player.paused", { track });
 				return true;
 			}
@@ -150,7 +168,7 @@ export class PlayController {
 			const vals = await ctx.exec("audio.resume", { playerId });
 			const ok = Boolean(vals.at(-1));
 			const audioSlot = this.audio.get(playerId);
-			if (!ok && wasPaused && audioSlot?.activeResource) {
+			if (!ok && wasPaused && (audioSlot?.activeResource || audioSlot?.activeStream?.handle)) {
 				this.b.emit(playerId, "player.resumed", { track: audioSlot.activeTrack });
 				return true;
 			}

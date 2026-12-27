@@ -43,7 +43,11 @@ export class ConnectionController {
 
 	public attach(
 		playerId: string,
-		opts: { audioPlayer?: AudioPlayer; options?: Pick<PlayerOptions, "selfDeaf" | "selfMute" | "group">; readyTimeoutMs?: number } = {},
+		opts: {
+			audioPlayer?: AudioPlayer;
+			options?: Pick<PlayerOptions, "selfDeaf" | "selfMute" | "group">;
+			readyTimeoutMs?: number;
+		} = {},
 	): ConnectionSlot {
 		let slot = this.slots.get(playerId);
 		if (!slot) {
@@ -100,7 +104,7 @@ export class ConnectionController {
 		}
 	}
 
-	private destroyDiscord(playerId: string, slot: ConnectionSlot): void {
+	private destroyDiscord(playerId: string, slot: ConnectionSlot, silent = false): void {
 		if (slot.discordSub) {
 			try {
 				slot.discordSub.unsubscribe();
@@ -111,17 +115,17 @@ export class ConnectionController {
 			const conn = slot.discord;
 			slot.discord = null;
 			try {
-				if (conn.state.status !== VoiceConnectionStatus.Destroyed) conn.destroy();
+				if (conn.state.status !== VoiceConnectionStatus.Destroyed) conn.destroy(!silent);
 			} catch {}
 			this.b.emit(playerId, "conn.closed", { kind: "discord" });
 		}
 		slot.channel = null;
 	}
 
-	private destroyAll(playerId: string): void {
+	private destroyAll(playerId: string, silent = false): void {
 		const slot = this.slots.get(playerId);
 		if (!slot) return;
-		this.destroyDiscord(playerId, slot);
+		this.destroyDiscord(playerId, slot, silent);
 		for (const [id, wa] of slot.webAudio.entries()) {
 			try {
 				wa.destroy();
@@ -133,11 +137,20 @@ export class ConnectionController {
 
 	private ensureDiscordSubscribed(slot: ConnectionSlot): void {
 		if (!slot.discord || !slot.audioPlayer) return;
+		if (typeof (slot.discord as any).subscribe !== "function") return;
 		if (slot.discordSub) return;
 		slot.discordSub = slot.discord.subscribe(slot.audioPlayer) ?? null;
 	}
 
 	private register(): void {
+		this.b.on("player.created", (payload: any, meta) => {
+			if (!meta.playerId) return;
+			this.attach(meta.playerId, {
+				audioPlayer: payload?.audioPlayer ?? payload?.player?.audioPlayer,
+				options: payload?.options,
+			});
+		});
+
 		// Discord voice connection factory
 		this.b.reg(
 			"conn.create",
@@ -213,7 +226,9 @@ export class ConnectionController {
 			},
 			{
 				id: "conn.create:discord",
-				when: (ctx) => ctx.input?.kind === "discord" || (!ctx.input?.kind && !isWebAudioConnection(ctx.input?.channel ?? ctx.input?.connection)),
+				when: (ctx) =>
+					ctx.input?.kind === "discord" ||
+					(!ctx.input?.kind && !isWebAudioConnection(ctx.input?.channel ?? ctx.input?.connection)),
 			},
 		);
 
@@ -247,6 +262,25 @@ export class ConnectionController {
 			},
 		);
 
+		// Capture remote Discord connections created by extensions (e.g. lavalinkExt)
+		this.b.reg(
+			"conn.create",
+			(ctx: ExecContext<PlayFlowState>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				if (!playerId) return undefined;
+				const conn = ctx.input?.connection;
+				if (!conn || isWebAudioConnection(conn)) return undefined;
+				const slot = this.attach(playerId);
+				if (slot.discord !== conn) {
+					this.destroyDiscord(playerId, slot);
+					slot.discord = conn;
+					slot.channel = (ctx.input?.channel as VoiceChannel | undefined) ?? null;
+				}
+				return conn;
+			},
+			{ id: "conn.create:remote-after", stage: "after", priority: -100 },
+		);
+
 		this.b.reg("conn.subscribe", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
@@ -261,14 +295,16 @@ export class ConnectionController {
 			for (const wa of slot.webAudio.values()) {
 				wa.subscribe(slot.audioPlayer);
 			}
-			return Boolean(slot.discordSub || slot.webAudio.size > 0);
+			const isRemoteDiscord = Boolean(slot.discord && typeof (slot.discord as any).subscribe !== "function");
+			return Boolean(slot.discordSub || isRemoteDiscord || slot.webAudio.size > 0);
 		});
 
-		this.b.reg("conn.destroy", (ctx: ExecContext<{ playerId?: string; id?: string; kind?: string }>) => {
+		this.b.reg("conn.destroy", (ctx: ExecContext<{ playerId?: string; id?: string; kind?: string; silent?: boolean }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
 			if (!slot) return;
+			const silent = Boolean(ctx.input?.silent);
 			const id = ctx.input?.id;
 			if (id) {
 				const wa = slot.webAudio.get(id);
@@ -282,10 +318,10 @@ export class ConnectionController {
 				return;
 			}
 			if (ctx.input?.kind === "discord") {
-				this.destroyDiscord(playerId, slot);
+				this.destroyDiscord(playerId, slot, silent);
 				return;
 			}
-			this.destroyAll(playerId);
+			this.destroyAll(playerId, silent);
 		});
 	}
 }

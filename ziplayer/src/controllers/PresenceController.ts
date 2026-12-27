@@ -102,6 +102,10 @@ export class PresenceController {
 	}
 
 	private register(): void {
+		this.b.on("player.created", (payload: any, meta) => {
+			if (meta.playerId) this.attach(meta.playerId, payload?.options);
+		});
+
 		const clearPausedByEmpty = (_payload: unknown, meta: { playerId?: string }) => {
 			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
 			if (slot) slot.pausedByEmpty = false;

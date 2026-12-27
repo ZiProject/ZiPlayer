@@ -83,10 +83,10 @@ npm install ziplayer @discordjs/voice discord.js
 Recommended audio & plugin packages:
 
 ```bash
-npm install @discordjs/opus ffmpeg-static @ziplayer/plugin
+npm install opusscript ffmpeg-static @ziplayer/plugin
 ```
 
-> **Note**: An Opus library (such as `@discordjs/opus` or `opusscript`) is required by `@discordjs/voice`. **FFmpeg** is only
+> **Note**: An Opus library (such as `opusscript` or `@discordjs/opus`) is required by `@discordjs/voice`. **FFmpeg** is only
 > required at runtime when applying audio filters or seeking on non-seekable streams.
 
 ---

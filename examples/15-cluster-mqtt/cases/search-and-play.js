@@ -26,6 +26,23 @@ module.exports = function createSearchAndPlayCases({ id, net, zi, st, findTracks
 			const alreadyActive = player.isPlaying || player.isPaused || player.isBuffering;
 			const since = Date.now();
 			const bytes0 = st.bytesIn;
+			if (!alreadyActive && node !== id) {
+				const currentDelegation = zi.delegationFor(message.guildId);
+				if (track.source === "soundcloud") {
+					// SoundCloud: transfer Discord voice session to the sc provider node
+					if (currentDelegation && currentDelegation.executor !== node) {
+						await zi.reclaimVoice(player);
+					}
+					if (!zi.delegationFor(message.guildId)) {
+						await zi.delegateVoice(player, node);
+					}
+				} else if (track.source === "youtube") {
+					// YouTube: keep voice on the bot and relay audio from the yt provider node
+					if (currentDelegation) {
+						await zi.reclaimVoice(player);
+					}
+				}
+			}
 			const result = await player.play(track, { requestedBy: message.author.id });
 			if (!result) throw new Error(`Could not queue or play "${track.title}"`);
 			const delegation = zi.delegationFor(message.guildId);

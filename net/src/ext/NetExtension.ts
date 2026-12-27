@@ -18,7 +18,10 @@ export class NetExtension extends BaseExtension {
 		this.player = player;
 	}
 
-	active(): boolean {
+	active(busOrContext?: any): boolean {
+		if (busOrContext && typeof busOrContext.owner === "function") {
+			(this.net as any).attachBus?.(busOrContext);
+		}
 		return true;
 	}
 

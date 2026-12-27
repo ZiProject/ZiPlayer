@@ -116,23 +116,17 @@ export class Player extends EventEmitter {
 		this.userdata = { ...(options.userdata ?? {}) };
 		this.trackMiddlewares = normalizeTrackMiddleware(options.trackMiddleware);
 
-		const c = this.host.controllers;
-		c.queue.ensure(this._id);
-		c.resolve.attach(this._id, this.trackMiddlewares);
-		const audioSlot = c.audio.ensure(this._id, {
-			volume: this.options.volume,
-			loudness: this.options.loudnessNormalization,
-		});
-		c.connections.attach(this._id, {
-			audioPlayer: audioSlot.audioPlayer,
-			options: this.options,
-		});
-		c.presence.attach(this._id, this.options);
-		c.stream.ensure(this._id, {
-			ffmpegPath: this.options.ffmpegPath,
-			initialFilters: this.options.filters,
-		});
-		c.play.ensure(this._id);
+		this.host.bus.emit(
+			this._id,
+			"player.created",
+			{
+				playerId: this._id,
+				player: this,
+				options: this.options,
+				trackMiddlewares: this.trackMiddlewares,
+			},
+			"Player",
+		);
 	}
 
 	private warnDeprecated(api: string, replacement: string): void {
@@ -1176,8 +1170,8 @@ export class Player extends EventEmitter {
 		return state.connection as VoiceConnection;
 	}
 
-	public async disconnect(): Promise<void> {
-		await this.host.bus.exec("conn.destroy", { playerId: this._id });
+	public async disconnect(options?: { silent?: boolean }): Promise<void> {
+		await this.host.bus.exec("conn.destroy", { playerId: this._id, silent: options?.silent });
 	}
 
 	public async disconnectWebAudio(id: string): Promise<boolean> {

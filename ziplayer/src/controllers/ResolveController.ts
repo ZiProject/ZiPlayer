@@ -10,7 +10,10 @@ export class ResolveController {
 	private readonly middlewares = new Map<string, TrackMiddleware[]>();
 	private managerMiddlewares: TrackMiddleware[] = [];
 
-	public constructor(private readonly bus: Bus, managerMiddlewares: TrackMiddleware[] = []) {
+	public constructor(
+		private readonly bus: Bus,
+		managerMiddlewares: TrackMiddleware[] = [],
+	) {
 		this.b = bus.owner("ResolveController");
 		this.managerMiddlewares = managerMiddlewares;
 		this.register();
@@ -41,7 +44,7 @@ export class ResolveController {
 	}
 
 	private async applyMiddleware(track: Track, playerId?: string): Promise<Track> {
-		const list = [...this.managerMiddlewares, ...(playerId ? this.middlewares.get(playerId) ?? [] : [])];
+		const list = [...this.managerMiddlewares, ...(playerId ? (this.middlewares.get(playerId) ?? []) : [])];
 		let current = track;
 		for (const mw of list) {
 			const updated = await mw(current, { playerId: playerId ?? "" });
@@ -53,6 +56,10 @@ export class ResolveController {
 	}
 
 	private register(): void {
+		this.b.on("player.created", (payload: { trackMiddlewares?: TrackMiddleware[] } | undefined, meta) => {
+			if (meta.playerId) this.attach(meta.playerId, payload?.trackMiddlewares);
+		});
+
 		// Stage "after" on search.resolve: hydrate state.tracks / state.track from the winning SearchResult
 		this.b.reg(
 			"search.resolve",

@@ -89,6 +89,10 @@ export class RecoveryController {
 
 				const audioSlot = this.audio.get(playerId);
 				if (!audioSlot) return;
+				if (audioSlot.activeStream?.remote || audioSlot.activeStream?.handle) {
+					this.b.debug(`recovery.watch skipped (player=${playerId}, remote playback)`);
+					return;
+				}
 				const armedSessionId = audioSlot.sessionId;
 
 				this.b.debug(`recovery.watch armed (player=${playerId}, timeoutMs=${timeoutMs})`);

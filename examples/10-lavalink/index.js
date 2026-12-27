@@ -28,20 +28,20 @@ const client = new Client({
 
 const lavalink = new lavalinkExt(null, {
 	nodes: [
-		{
-			identifier: "testlava",
-			password: "youshallnotpass",
-			host: "5.39.63.207",
-			port: 4722,
-			secure: false,
-		},
 		// {
-		// 	identifier: "Fedot_Compot-main",
-		// 	password: "https://discord.gg/wbhBExpMNj",
-		// 	host: "lavalink.fedotcompot.net",
-		// 	port: 443,
-		// 	secure: true,
+		// 	identifier: "testlava",
+		// 	password: "youshallnotpass",
+		// 	host: "5.39.63.207",
+		// 	port: 4722,
+		// 	secure: false,
 		// },
+		{
+			identifier: "lava-v4.millohost.my.id",
+			password: "https://discord.gg/mjS5J2K3ep",
+			host: "lava-v4.millohost.my.id",
+			port: 443,
+			secure: true,
+		},
 	],
 	client: client,
 	searchPrefix: "scsearch",
@@ -51,6 +51,7 @@ const lavalink = new lavalinkExt(null, {
 const manager = new PlayerManager({
 	// plugins: [new YouTubePlugin(), new SoundCloudPlugin(), new SpotifyPlugin()],
 	extensions: [lavalink],
+	debugLevel: "all",
 });
 
 manager.on("trackStart", (player, track) => {

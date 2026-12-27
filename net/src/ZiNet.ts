@@ -79,6 +79,7 @@ export class ZiNet {
 	private searchProvider?: { allow?: ServeSearchOptions["allow"]; maxResults: number; maxResponseBytes: number };
 	private readonly aliases: Record<string, string>;
 	private allowVoice?: (guildId: string, from: string) => boolean | Promise<boolean>;
+	private busOwner?: { reg: Function; dispose: Function };
 
 	constructor(private readonly options: ZiNetOptions) {
 		this.node = new NetNode(options);
@@ -111,6 +112,32 @@ export class ZiNet {
 			search: Boolean(this.searchProvider),
 		}));
 		this.node.handle("net.search", (body, ctx) => this.onSearch(body, ctx.from), { role: "provide-search" });
+		this.attachBus();
+	}
+
+	attachBus(targetBus?: any): void {
+		const bus = targetBus ?? this.manager?.bus;
+		if (!bus?.owner || this.busOwner) return;
+		const owner = bus.owner("ziplayer:net");
+		this.busOwner = owner;
+		owner.reg(
+			"stream.get",
+			async (ctx: any) => {
+				const track = ctx.input?.track;
+				if (!track) return undefined;
+				const playerId: string | undefined = ctx.playerId ?? ctx.input?.playerId;
+				if (playerId && this.delegations.has(playerId)) {
+					const player = this.manager?.get?.(playerId) ?? { guildId: playerId };
+					return this.buildRemoteStream(player, track) ?? undefined;
+				}
+				const trackOwner = (track.metadata as any)?.net?.owner as string | undefined;
+				if (trackOwner && trackOwner !== this.nodeId) {
+					return await this.openRemoteStream(trackOwner, track, 0, ctx.signal);
+				}
+				return undefined;
+			},
+			{ id: "ziplayer:net:stream", stage: "main", priority: 2_000_000, optional: true },
+		);
 	}
 
 	// ── capabilities & routing ───────────────────────────────────────────────
@@ -193,6 +220,8 @@ export class ZiNet {
 	}
 
 	async stop(): Promise<void> {
+		this.busOwner?.dispose();
+		this.busOwner = undefined;
 		this.provider?.closeAll();
 		this.importer.closeAll();
 		for (const g of [...this.delegations.keys()]) this.dropDelegation(g);
@@ -385,9 +414,21 @@ export class ZiNet {
 		allow?: (track: any, peerId: string) => boolean | Promise<boolean>;
 		chunkBytes?: number;
 	}): StreamProvider {
-		if (!this.manager?.resolveStream) throw new Error("provideStreams() needs a PlayerManager with resolveStream()");
+		const bus = this.manager?.bus;
+		const resolveStream =
+			bus?.value ?
+				(track: any, opts?: { fresh?: boolean }) =>
+					bus.value(
+						"stream.get",
+						{ track, usePreload: opts?.fresh ? false : undefined },
+						{ mode: "first" },
+					) as Promise<ProvidedStreamInfo | null>
+			: this.manager?.resolveStream ?
+				(track: any, opts?: { fresh?: boolean }) => this.manager.resolveStream(track, opts) as Promise<ProvidedStreamInfo | null>
+			:	null;
+		if (!resolveStream) throw new Error("provideStreams() needs a PlayerManager with bus or resolveStream()");
 		this.provider = new StreamProvider(this.node, {
-			resolveStream: (track, opts) => this.manager.resolveStream(track, opts) as Promise<ProvidedStreamInfo | null>,
+			resolveStream,
 			allow: options?.allow,
 			chunkBytes: options?.chunkBytes,
 			debug: this.options.debug,

@@ -86,6 +86,7 @@ export interface RawStreamInfo {
 		seek(position: number): Promise<void>;
 		setVolume(volume: number): Promise<void>;
 		destroy(): Promise<void>;
+		getPosition?: () => number;
 	};
 }
 

@@ -255,6 +255,14 @@ export class StreamController {
 	}
 
 	private register(): void {
+		this.b.on("player.created", (payload: any, meta) => {
+			if (!meta.playerId) return;
+			this.ensure(meta.playerId, {
+				ffmpegPath: payload?.options?.ffmpegPath,
+				initialFilters: payload?.options?.filters,
+			});
+		});
+
 		// Fallback direct HTTP(S) stream if no plugin handled it
 		this.b.reg(
 			"stream.get",

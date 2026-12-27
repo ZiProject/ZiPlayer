@@ -28,16 +28,10 @@ const createRoutingCase = require("./cases/routing");
 const createVoiceHandoffCases = require("./cases/voice-handoff");
 const createSelfTestCase = require("./cases/selftest");
 
-const ROOT = path.resolve(__dirname, "..", "..");
-function load(name, rel) {
-	try {
-		return require(path.join(ROOT, rel));
-	} catch (e) {
-		throw new Error(
-			`Cannot load ${name}: build it first (npm install --prefix ${rel.split("/")[0]} && npm run build --prefix ${rel.split("/")[0]}).\n${e.message}`,
-		);
-	}
-}
+const { PlayerManager } = require("ziplayer");
+const net = require("@ziplayer/net");
+const { YouTubePlugin, SoundCloudPlugin, SpotifyPlugin, TTSPlugin, AttachmentsPlugin } = require("@ziplayer/plugin");
+const discord = require("discord.js");
 
 /* ───────────────────────────── configuration ───────────────────────────── */
 
@@ -69,7 +63,7 @@ function loadConfig(argv = process.argv.slice(2), env = process.env) {
 	const get = (k, d = "") => (env[k] !== undefined && env[k] !== "" ? env[k] : (fileVars[k] ?? d));
 	const flag = (k) => ["1", "true", "yes", "on"].includes(String(get(k, "0")).toLowerCase());
 
-	const nodes = get("NODES", "bot-1:soundcloud,yt-1:youtube,tts-1:tts+attachments")
+	const nodes = get("NODES", "bot-1:,yt-1:youtube,sc-1:soundcloud")
 		.split(",")
 		.map((s) => s.trim())
 		.filter(Boolean)
@@ -125,7 +119,6 @@ const keyFile = (cfg, id) => path.join(cfg.keyDir, `${id}.key`);
 const pubFile = (cfg, id) => `${keyFile(cfg, id)}.pub`;
 
 function ensureKeys(cfg, ids) {
-	const net = load("@ziplayer/net", "net/dist");
 	fs.mkdirSync(cfg.keyDir, { recursive: true });
 	for (const id of ids) {
 		const r = net.loadOrCreateIdentity(keyFile(cfg, id));
@@ -183,8 +176,6 @@ async function startNode(id, cfg, hooks = {}) {
 	const spec = cfg.nodes.find((n) => n.id === id);
 	if (!spec) throw new Error(`"${id}" is not in NODES`);
 	const isBot = id === cfg.discordNode;
-	const { PlayerManager } = load("ziplayer", "core/dist");
-	const net = load("@ziplayer/net", "net/dist");
 
 	const log = (...a) => console.log(`[${id}]`, ...a);
 	const st = { resolved: 0, bytesIn: 0 };
@@ -195,13 +186,12 @@ async function startNode(id, cfg, hooks = {}) {
 	// real plugins
 	let plugins = hooks.plugins;
 	if (!plugins) {
-		const p = load("@ziplayer/plugin", "plugins/dist");
 		const classes = {
-			youtube: p.YouTubePlugin,
-			soundcloud: p.SoundCloudPlugin,
-			spotify: p.SpotifyPlugin,
-			tts: p.TTSPlugin,
-			attachments: p.AttachmentsPlugin,
+			youtube: YouTubePlugin,
+			soundcloud: SoundCloudPlugin,
+			spotify: SpotifyPlugin,
+			tts: TTSPlugin,
+			attachments: AttachmentsPlugin,
 		};
 		plugins = spec.sources.map((s) => {
 			if (!classes[s]) throw new Error(`Unknown plugin "${s}" for ${id}`);
@@ -213,8 +203,16 @@ async function startNode(id, cfg, hooks = {}) {
 		manager.debugLevel = "debug";
 		manager.on("debug", (message, ...args) => log("[PlayerManager]", message, ...args));
 	}
-	const origResolve = manager.resolveStream.bind(manager);
-	manager.resolveStream = async (...a) => (st.resolved++, origResolve(...a));
+	manager.bus.onTrace((record) => {
+		if (
+			record.kind === "handler" &&
+			record.name === "stream.get" &&
+			record.status === "ok" &&
+			record.owner?.startsWith("plugin:")
+		) {
+			st.resolved++;
+		}
+	});
 	const origCreate = manager.create.bind(manager);
 	manager.create = async (...a) => {
 		const p = await origCreate(...a);
@@ -231,20 +229,13 @@ async function startNode(id, cfg, hooks = {}) {
 	// real Discord client (bot node only)
 	let client = null;
 	if (isBot) {
-		let discord = hooks.discord;
-		if (!discord) {
-			try {
-				discord = require(require.resolve("discord.js", { paths: [__dirname, ROOT] }));
-			} catch {
-				throw new Error("discord.js is not installed: run `npm install --prefix examples/15-cluster-mqtt`");
-			}
-		}
-		client = new discord.Client({
+		const discordLib = hooks.discord ?? discord;
+		client = new discordLib.Client({
 			intents: [
-				discord.GatewayIntentBits.Guilds,
-				discord.GatewayIntentBits.GuildVoiceStates,
-				discord.GatewayIntentBits.GuildMessages,
-				discord.GatewayIntentBits.MessageContent,
+				discordLib.GatewayIntentBits.Guilds,
+				discordLib.GatewayIntentBits.GuildVoiceStates,
+				discordLib.GatewayIntentBits.GuildMessages,
+				discordLib.GatewayIntentBits.MessageContent,
 			],
 		});
 	}

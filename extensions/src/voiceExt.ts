@@ -388,7 +388,7 @@ export class voiceExt extends BaseExtension {
 				},
 			});
 
-			// Prefer native @discordjs/opus; prism-media will pick it if installed.
+			// Prefer native opusscript; prism-media will pick it if installed.
 			// Add defensive error handling to swallow transient corrupted frames.
 			const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
 			decoder.on("error", (e: any) => {
