@@ -290,6 +290,21 @@ test("seek and filter are refused / skipped for live tracks", async () => {
 	});
 });
 
+test("debugLevel accepts boolean true and false", async () => {
+	await withPlayer(
+		async ({ manager }) => {
+			assert.equal(manager.debugEnabled, true);
+		},
+		{ debugLevel: true },
+	);
+	await withPlayer(
+		async ({ manager }) => {
+			assert.equal(manager.debugEnabled, false);
+		},
+		{ debugLevel: false },
+	);
+});
+
 test("player.filter.add while playing runs stream.filter in stream.reposition (live PlayerHandle.hasFilters)", async () => {
 	const debug = [];
 	await withPlayer(

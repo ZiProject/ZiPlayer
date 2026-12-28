@@ -88,6 +88,7 @@ export class YouTubePlugin extends BasePlugin {
 	private client!: Innertube;
 	private ready: Promise<void>;
 	private player: Player | undefined;
+	private manager: { bus?: { logLine(level: "debug" | "warn" | "error", message: string, meta?: Record<string, unknown>): void } } | undefined;
 	private options: PluginOptions;
 	/** Used only when no `options.player` is bound; see debug(). */
 	private readonly fallbackDebugLogger: (message?: any, ...optionalParams: any[]) => void;
@@ -117,6 +118,13 @@ export class YouTubePlugin extends BasePlugin {
 		this.ready = this.init();
 	}
 
+	/** Binds the shared plugin instance to a manager for routed debug logging. */
+	bindManager(manager: {
+		bus?: { logLine(level: "debug" | "warn" | "error", message: string, meta?: Record<string, unknown>): void };
+	}): void {
+		this.manager = manager;
+	}
+
 	private async init(): Promise<void> {
 		this.client =
 			this.options.client ??
@@ -130,9 +138,21 @@ export class YouTubePlugin extends BasePlugin {
 	}
 
 	private debug(message?: any, ...optionalParams: any[]): void {
-		const tracer = this.player?.manager?.debugTracerInstance;
-		if (tracer) {
-			tracer.log("debug", "YouTubePlugin", message, ...optionalParams);
+		if (typeof this.options.debug === "function") {
+			this.fallbackDebugLogger(message, ...optionalParams);
+			return;
+		}
+		const text =
+			message === undefined ? ""
+			: typeof message === "string" ? message
+			: String(message);
+		const bus = this.manager?.bus ?? this.player?.bus;
+		if (bus) {
+			bus.logLine(
+				"debug",
+				`[YouTubePlugin] ${text}`.trimEnd(),
+				optionalParams.length ? { args: optionalParams } : undefined,
+			);
 			return;
 		}
 		this.fallbackDebugLogger(message, ...optionalParams);

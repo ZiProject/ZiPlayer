@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { Bus } from "../bus";
 import { createControllers, type ControllerSet } from "../controllers";
-import { FlowRegistry, registerDefaultFlows, type FlowPatcher } from "../flows";
+import { FlowRegistry, registerDefaultFlows } from "../flows";
 import {
 	normalizeTrackMiddleware,
 	type PlayerManagerOptions,
@@ -25,11 +25,7 @@ export function getGlobalManager(): PlayerManager | null {
 	return globalManager;
 }
 
-export type FlowPatchFn = (f: FlowPatcher) => void;
 
-export interface ExtendedPlayerManagerOptions extends PlayerManagerOptions {
-	flows?: Record<string, FlowPatchFn>;
-}
 
 function resolveGuildId(guildOrId: string | { id: string } | { guildId: string }): string {
 	if (typeof guildOrId === "string") return guildOrId;
@@ -50,19 +46,24 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 	public readonly controllers: ControllerSet;
 	public readonly players = new Map<string, Player>();
 	public readonly extensions = new Map<string, any>();
+	public readonly cache = new Map<string, unknown>();
 	private readonly lastActivity = new Map<string, number>();
-	private readonly options: ExtendedPlayerManagerOptions;
+	private readonly options: PlayerManagerOptions;
 	private readonly unbridge: () => void;
 	private readonly untrace: () => void;
 	private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-	public constructor(options: ExtendedPlayerManagerOptions = {}) {
+	public constructor(options: PlayerManagerOptions = {}) {
 		super();
 		this.options = {
 			extractorTimeout: 50_000,
 			autoCleanup: false,
 			cleanupInterval: 60_000,
 			...options,
+			debugLevel:
+				options.debugLevel === true ? "debug"
+				: options.debugLevel === false ? "off"
+				: options.debugLevel,
 		};
 
 		this.bus = new Bus({
@@ -89,7 +90,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		}
 
 		for (const plugin of this.options.plugins ?? []) {
-			this.controllers.plugins.addPlugin(plugin);
+			this.addPlugin(plugin);
 		}
 
 		for (const ext of this.options.extensions ?? []) {
@@ -161,7 +162,11 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 	}
 
 	public addPlugin(plugin: SourcePluginLike) {
-		return this.controllers.plugins.addPlugin(plugin);
+		const registered = this.controllers.plugins.addPlugin(plugin);
+		if (typeof (registered as any).bindManager === "function") {
+			(registered as any).bindManager(this);
+		}
+		return registered;
 	}
 
 	public removePlugin(plugin: string | { name: string }) {
@@ -343,6 +348,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		this.bus.dispose();
 		this.players.clear();
 		this.lastActivity.clear();
+		this.cache.clear();
 		if (globalManager === this) globalManager = null;
 	}
 }

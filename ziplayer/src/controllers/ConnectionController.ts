@@ -6,6 +6,7 @@ import {
 	joinVoiceChannel,
 	PlayerSubscription,
 	VoiceConnection,
+	VoiceConnectionDisconnectReason,
 	VoiceConnectionStatus,
 } from "@discordjs/voice";
 import type { Bus, BusOwner, ExecContext } from "../bus";
@@ -23,6 +24,7 @@ export interface ConnectionSlot {
 	selfMute: boolean;
 	group: string;
 	readyTimeoutMs: number;
+	connectRetries: number;
 }
 
 function isWebAudioConnection(value: unknown): value is WebAudioConnection {
@@ -47,6 +49,7 @@ export class ConnectionController {
 			audioPlayer?: AudioPlayer;
 			options?: Pick<PlayerOptions, "selfDeaf" | "selfMute" | "group">;
 			readyTimeoutMs?: number;
+			connectRetries?: number;
 		} = {},
 	): ConnectionSlot {
 		let slot = this.slots.get(playerId);
@@ -61,6 +64,7 @@ export class ConnectionController {
 				selfMute: opts.options?.selfMute ?? false,
 				group: opts.options?.group ?? "default",
 				readyTimeoutMs: opts.readyTimeoutMs ?? 20_000,
+				connectRetries: opts.connectRetries ?? 1,
 			};
 			this.slots.set(playerId, slot);
 		} else {
@@ -68,6 +72,8 @@ export class ConnectionController {
 			if (opts.options?.selfDeaf !== undefined) slot.selfDeaf = opts.options.selfDeaf;
 			if (opts.options?.selfMute !== undefined) slot.selfMute = opts.options.selfMute;
 			if (opts.options?.group !== undefined) slot.group = opts.options.group;
+			if (opts.readyTimeoutMs !== undefined) slot.readyTimeoutMs = opts.readyTimeoutMs;
+			if (opts.connectRetries !== undefined) slot.connectRetries = opts.connectRetries;
 		}
 		return slot;
 	}
@@ -142,6 +148,110 @@ export class ConnectionController {
 		slot.discordSub = slot.discord.subscribe(slot.audioPlayer) ?? null;
 	}
 
+	private async waitForReady(connection: VoiceConnection, timeoutMs: number): Promise<void> {
+		if (connection.state.status === VoiceConnectionStatus.Ready) return;
+		if (connection.state.status === VoiceConnectionStatus.Destroyed) {
+			throw new Error("Voice connection was destroyed before becoming ready");
+		}
+
+		const ac = new AbortController();
+		let destroyed = false;
+		const timer = setTimeout(() => {
+			ac.abort(new Error(`Voice connection did not become ready within ${timeoutMs}ms`));
+		}, timeoutMs);
+		const onDestroyed = () => {
+			destroyed = true;
+			ac.abort(new Error("Voice connection was destroyed before becoming ready"));
+		};
+		connection.once(VoiceConnectionStatus.Destroyed, onDestroyed);
+
+		try {
+			await entersState(connection, VoiceConnectionStatus.Ready, ac.signal);
+		} catch (err) {
+			if (destroyed) {
+				throw new Error("Voice connection was destroyed before becoming ready", { cause: err });
+			}
+			throw err;
+		} finally {
+			clearTimeout(timer);
+			connection.off(VoiceConnectionStatus.Destroyed, onDestroyed);
+		}
+	}
+
+	private async connectDiscordOnce(
+		playerId: string,
+		slot: ConnectionSlot,
+		channel: VoiceChannel,
+		options?: any,
+	): Promise<VoiceConnection> {
+		this.destroyDiscord(playerId, slot);
+		const guildId = channel.guildId || playerId;
+		const existing = getVoiceConnection(guildId, slot.group);
+		if (existing) {
+			try {
+				existing.destroy();
+			} catch {}
+		}
+
+		const connection = joinVoiceChannel({
+			channelId: channel.id,
+			guildId,
+			adapterCreator: channel.guild.voiceAdapterCreator,
+			group: slot.group,
+			selfDeaf: options?.selfDeaf ?? slot.selfDeaf,
+			selfMute: options?.selfMute ?? slot.selfMute,
+		});
+
+		slot.discord = connection;
+		slot.channel = channel;
+
+		connection.on("error", (err) => {
+			if (slot.discord !== connection) return;
+			this.b.debug(`discord voice error (player=${playerId}, channel=${channel.id}): ${err?.message ?? err}`);
+			this.b.emit(playerId, "conn.error", { kind: "discord", error: err });
+		});
+
+		connection.on(VoiceConnectionStatus.Disconnected, async (_oldState, newState: any) => {
+			if (slot.discord !== connection) return;
+			const reasonCode = newState?.reason;
+			const reasonName =
+				typeof reasonCode === "number" ? (VoiceConnectionDisconnectReason[reasonCode] ?? String(reasonCode)) : "unknown";
+			const closeCode = newState?.closeCode;
+			const detail = `reason=${reasonName}${closeCode !== undefined ? `, closeCode=${closeCode}` : ""}`;
+			this.b.debug(`discord voice disconnected (player=${playerId}, channel=${channel.id}, ${detail})`);
+
+			try {
+				await Promise.race([
+					entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
+					entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+				]);
+			} catch {
+				if (slot.discord === connection) {
+					this.b.debug(`discord voice disconnect recovery failed; destroying connection (player=${playerId}, ${detail})`);
+					this.destroyDiscord(playerId, slot);
+				}
+			}
+		});
+
+		connection.once(VoiceConnectionStatus.Destroyed, () => {
+			if (slot.discord === connection) {
+				slot.discordSub = null;
+				slot.discord = null;
+				slot.channel = null;
+				this.b.emit(playerId, "conn.closed", { kind: "discord" });
+			}
+		});
+
+		try {
+			await this.waitForReady(connection, slot.readyTimeoutMs);
+		} catch (err) {
+			this.destroyDiscord(playerId, slot);
+			throw err;
+		}
+
+		return connection;
+	}
+
 	private register(): void {
 		this.b.on("player.created", (payload: any, meta) => {
 			if (!meta.playerId) return;
@@ -166,58 +276,20 @@ export class ConnectionController {
 					return slot.discord;
 				}
 
-				this.destroyDiscord(playerId, slot);
-				const guildId = channel.guildId || playerId;
-				const existing = getVoiceConnection(guildId, slot.group);
-				if (existing) {
+				const maxRetries = Math.max(0, (ctx.input?.options as any)?.connectRetries ?? slot.connectRetries);
+				let connection: VoiceConnection | undefined;
+				for (let attempt = 0; attempt <= maxRetries; attempt++) {
 					try {
-						existing.destroy();
-					} catch {}
-				}
-
-				const connection = joinVoiceChannel({
-					channelId: channel.id,
-					guildId,
-					adapterCreator: channel.guild.voiceAdapterCreator,
-					group: slot.group,
-					selfDeaf: (ctx.input?.options as any)?.selfDeaf ?? slot.selfDeaf,
-					selfMute: (ctx.input?.options as any)?.selfMute ?? slot.selfMute,
-				});
-
-				slot.discord = connection;
-				slot.channel = channel;
-
-				connection.on("error", (err) => {
-					if (slot.discord !== connection) return;
-					this.b.emit(playerId, "conn.error", { kind: "discord", error: err });
-				});
-
-				connection.on(VoiceConnectionStatus.Disconnected, async () => {
-					if (slot.discord !== connection) return;
-					try {
-						await Promise.race([
-							entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
-							entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
-						]);
-					} catch {
-						if (slot.discord === connection) this.destroyDiscord(playerId, slot);
+						connection = await this.connectDiscordOnce(playerId, slot, channel, ctx.input?.options);
+						break;
+					} catch (err: any) {
+						const canRetry = attempt < maxRetries && this.slots.has(playerId);
+						if (!canRetry) throw err;
+						this.b.debug(
+							`discord voice initial connect failed, retrying (${attempt + 1}/${maxRetries}) (player=${playerId}, channel=${channel.id}): ${err?.message ?? err}`,
+						);
+						await new Promise((resolve) => setTimeout(resolve, 150));
 					}
-				});
-
-				connection.once(VoiceConnectionStatus.Destroyed, () => {
-					if (slot.discord === connection) {
-						slot.discordSub = null;
-						slot.discord = null;
-						slot.channel = null;
-						this.b.emit(playerId, "conn.closed", { kind: "discord" });
-					}
-				});
-
-				try {
-					await entersState(connection, VoiceConnectionStatus.Ready, slot.readyTimeoutMs);
-				} catch (err) {
-					this.destroyDiscord(playerId, slot);
-					throw err;
 				}
 
 				ctx.input.connection = connection;

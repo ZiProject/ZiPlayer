@@ -9,8 +9,8 @@ const plugin = new YouTubePlugin({
 });
 
 const track = {
-	id: "aKyih5XKJzE",
-	url: `https://www.youtube.com/watch?v=${"aKyih5XKJzE"}`,
+	id: "5yXXgMCcrK0",
+	url: `https://www.youtube.com/watch?v=5yXXgMCcrK0`,
 	title: "test",
 	metadata: {},
 } as any;

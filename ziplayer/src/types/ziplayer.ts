@@ -5,6 +5,7 @@ import type { AudioFilter } from "./filter";
 import type { SourcePluginLike } from "./plugin";
 import type { AudioResource, StreamType } from "@discordjs/voice";
 import type { PlayerDebugLevel } from "./debug";
+import type { FlowPatcher } from "../flows";
 
 export enum PlaybackMode {
 	NATIVE = "native",
@@ -247,6 +248,7 @@ export interface PlayerOptions {
 	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
 	maxStreamStore?: number;
 }
+export type FlowPatchFn = (f: FlowPatcher) => void;
 
 export interface PlayerManagerOptions {
 	plugins?: SourcePluginLike[];
@@ -257,7 +259,8 @@ export interface PlayerManagerOptions {
 	enableSearchCache?: boolean;
 	enableStatsCollection?: boolean;
 	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
-	debugLevel?: PlayerDebugLevel | "info";
+	debugLevel?: boolean | PlayerDebugLevel | "info";
+	flows?: Record<string, FlowPatchFn>;
 }
 
 export interface ProgressBarOptions {

@@ -3,7 +3,6 @@ import { PlayerManager, getGlobalManager } from "./player/PlayerManager";
 export { Player, assertVoiceChannel } from "./player/Player";
 export type { PlayerHost, PlayerWebAudioRegistration } from "./player/Player";
 export { PlayerManager, getGlobalManager } from "./player/PlayerManager";
-export type { ExtendedPlayerManagerOptions } from "./player/PlayerManager";
 export { attachEventBridge } from "./player/EventBridge";
 export type { EventBridgeHost } from "./player/EventBridge";
 

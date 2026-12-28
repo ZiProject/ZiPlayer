@@ -166,3 +166,71 @@ test("M3: autoPlay works both when enabled before play.request and when toggled 
 		bus.dispose();
 	}
 });
+
+test("ConnectionController: fails fast on Destroyed, logs Disconnected reason/closeCode, and retries once", async () => {
+	const { VoiceConnectionStatus, VoiceConnectionDisconnectReason } = require("../ziplayer/node_modules/@discordjs/voice");
+	const debugLogs = [];
+	const bus = new Bus({
+		defaultTimeoutMs: 5000,
+		log: (level, message) => debugLogs.push(`${level}: ${message}`),
+	});
+	const flows = new FlowRegistry(bus);
+	registerDefaultFlows(flows);
+	const controllers = createControllers(bus);
+
+	const pid = "g-conn-retry";
+	// Long readyTimeoutMs so test proves fail-fast on Destroyed rather than 20s timeout
+	controllers.connections.attach(pid, { readyTimeoutMs: 10_000, connectRetries: 1 });
+
+	let joinCount = 0;
+	const channel = {
+		id: "vc-1",
+		guildId: pid,
+		guild: {
+			voiceAdapterCreator: () => ({
+				sendPayload: (payload) => {
+					if (!payload?.d?.channel_id) return true;
+					joinCount++;
+					const attempt = joinCount;
+					setTimeout(() => {
+						const conn = controllers.connections.getDiscordConnection(pid);
+						if (!conn) return;
+						if (attempt === 1) {
+							conn.emit(
+								VoiceConnectionStatus.Disconnected,
+								{ status: VoiceConnectionStatus.Signalling },
+								{
+									status: VoiceConnectionStatus.Disconnected,
+									reason: VoiceConnectionDisconnectReason.WebSocketClose,
+									closeCode: 4014,
+								},
+							);
+							conn.destroy();
+						} else {
+							conn.state = { ...conn.state, status: VoiceConnectionStatus.Ready };
+						}
+					}, 20);
+					return true;
+				},
+				destroy: () => {},
+			}),
+		},
+	};
+
+	const startedAt = Date.now();
+	try {
+		const res = await flows.run("conn.connect", { playerId: pid, kind: "discord", channel }, { playerId: pid });
+		const elapsed = Date.now() - startedAt;
+		assert.ok(res.connection, "should succeed on retry");
+		assert.equal(joinCount, 2, "should have attempted joinVoiceChannel twice");
+		assert.ok(elapsed < 3000, `should fail fast on Destroyed and retry quickly, took ${elapsed}ms`);
+		assert.ok(
+			debugLogs.some((l) => l.includes("reason=WebSocketClose") && l.includes("closeCode=4014")),
+			`expected Disconnected reason/closeCode in debug logs, got: ${debugLogs.join(" | ")}`,
+		);
+	} finally {
+		controllers.detachPlayer(pid);
+		controllers.dispose();
+		bus.dispose();
+	}
+});

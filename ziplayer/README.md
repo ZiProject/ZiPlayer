@@ -513,7 +513,7 @@ Listen to events on `PlayerManager` (`manager.on(event, ...)`):
 | `enableSearchCache`     | `boolean`                                                                | `false` | Enable in-memory search result caching           |
 | `enableStatsCollection` | `boolean`                                                                | `false` | Emit periodic `stats` events                     |
 | `trackMiddleware`       | `TrackMiddleware \| TrackMiddleware[]`                                   | —       | Global middleware applied to resolved tracks     |
-| `debugLevel`            | `"off" \| "error" \| "warn" \| "info" \| "debug" \| "verbose" \| "time"` | —       | Debug verbosity level                            |
+| `debugLevel`            | `boolean \| "off" \| "error" \| "warn" \| "info" \| "debug" \| "verbose" \| "time"` | —       | `true` enables `"debug"`; `false` disables logging |
 | `flows`                 | `Record<string, (f: FlowPatcher) => void>`                               | —       | Patch built-in flows during manager construction |
 
 ### `PlayerOptions`
