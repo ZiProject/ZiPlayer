@@ -7,7 +7,7 @@
 // Run `npm run build:core` before starting the loopback-only example.
 require("dotenv").config();
 const { WebSocket } = require("ws");
-const { PlayerManager, WebAudioConnection } = require("ziplayer");
+const { PlayerManager, WebAudioConnection, PREDEFINED_FILTERS } = require("ziplayer");
 const { createWebAudioGateway } = require("./gateway");
 const pluginPackage = require("@ziplayer/plugin");
 
@@ -201,14 +201,14 @@ async function main() {
 					return await player.autoPlay(body.enabled);
 				case "filter": {
 					console.info(`Applying filter ${body.filterName} (enabled=${body.enabled}) for session ${sessionId}`);
-					const available = player.filter.getAvailableFilters().some((filter) => filter.name === body.filterName);
+					const available = Object.values(PREDEFINED_FILTERS).some((filter) => filter.name === body.filterName);
 					if (!available) {
 						throw Object.assign(new Error(`Unknown filter: ${body.filterName}`), { statusCode: 400 });
 					}
-					return body.enabled ? player.filter.toggle(body.filterName) : player.filter.removeFilter(body.filterName);
+					return body.enabled ? player.filter.toggle(body.filterName) : player.filter.remove(body.filterName);
 				}
 				case "filter-clear":
-					return player.filter.clearFilters();
+					return player.filter.clear();
 				case "outputs":
 					return serializeWebAudioOutputs(player);
 				case "disconnect-output": {
@@ -240,11 +240,11 @@ async function main() {
 				currentTrack: serializeTrack(player.currentTrack),
 				tracks: player.upcomingTracks.map(serializeTrack),
 				related: player.relatedTracks.map(serializeTrack),
-				loopMode: player.loop(),
+				loopMode: await player.loop(),
 				autoPlay: player.autoPlay(),
 				volume: player.volume,
-				filters: player.filter.getAvailableFilters().map(toFilterSummary),
-				activeFilters: player.filter.getActiveFilters().map(toFilterSummary),
+				filters: Object.values(PREDEFINED_FILTERS).map(toFilterSummary),
+				activeFilters: player.filter.active.map(toFilterSummary),
 				outputs: serializeWebAudioOutputs(player),
 			};
 		},

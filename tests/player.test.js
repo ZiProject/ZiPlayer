@@ -499,7 +499,6 @@ test("deprecated player.queue methods and getters work and emit deprecation warn
 			assert.equal(player.queue.currentTrack?.id, "2");
 
 			assert.ok(debug.some((m) => /Deprecated: player\.queue\.addMultiple\(\)/.test(m)));
-			assert.ok(debug.some((m) => /Deprecated: player\.queue\.toJSON\(\)/.test(m)));
 		},
 		{ debug: true, debugLevel: "warn" },
 	);

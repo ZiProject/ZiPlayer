@@ -514,7 +514,7 @@ export class ZiNet {
 		const guildId: string = player.guildId;
 		const d = this.delegations.get(guildId);
 		if (!d) return;
-		const queuedTracks = player.queue?.getTracks?.() ?? [];
+		const queuedTracks = player.queue?.tracks?.slice() ?? [];
 		const hadCurrentTrack = player.currentTrack != null;
 		await this.node.request(d.executor, "voice.release", { guildId }, { timeoutMs: 10_000 }).catch(() => {});
 		this.dropDelegation(guildId);
@@ -523,7 +523,7 @@ export class ZiNet {
 		} catch {}
 		if (hadCurrentTrack) {
 			if (!(await player.stop())) throw new NetError("Could not clear remote playback while reclaiming voice", "STOP_FAILED");
-			if (queuedTracks.length) player.queue.addMultiple(queuedTracks);
+			if (queuedTracks.length) await player.insert(queuedTracks, player.queue.size);
 		}
 		const channel = options.channel ?? d.channel;
 		if (channel) {

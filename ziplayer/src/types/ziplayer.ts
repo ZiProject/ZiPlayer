@@ -14,7 +14,7 @@ export enum PlaybackMode {
 /**
  * Represents a music track with metadata and streaming information.
  */
-export type TrackRequester = string | object;
+export type Requester = string | object;
 
 export interface Track {
 	id: string;
@@ -23,7 +23,7 @@ export interface Track {
 	duration: number;
 	thumbnail?: string;
 	/** User object or identifier who requested this track. */
-	requestedBy: TrackRequester;
+	requestedBy: Requester;
 	source: string;
 	metadata?: Record<string, any>;
 	isLive?: boolean;
@@ -42,6 +42,7 @@ export interface SearchResult {
 	query?: string;
 	score?: SearchScore;
 	source?: string;
+	requestedBy?: Requester;
 }
 
 export interface SearchScore {
@@ -348,7 +349,9 @@ export interface StreamSlot {
 	loadPromise: Promise<void> | null;
 }
 
-export type LoopMode = "off" | "track" | "queue";
+export type LoopMode = "off" | "track" | "queue" | "autoplay";
+/** Accepted by `player.loop()`: a mode name or its number (0 off, 1 track, 2 queue, 3 autoplay). */
+export type LoopModeInput = LoopMode | number;
 
 export interface PlayerSession {
 	guildId: string;
@@ -370,7 +373,7 @@ export interface PlayerRuntimeState {
 
 export interface PlayOptions {
 	/** User object or identifier who requested playback. Track metadata preserves the supplied value. */
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	/** Guild voice channel to connect to automatically before playback. */
 	voiceChannel?: VoiceChannel;
 	/** Target plugin or list of plugins to search/play from. */
@@ -382,7 +385,7 @@ export interface PlayOptions {
 
 export interface SearchOptions {
 	/** User object or identifier who requested the search. Track metadata preserves the supplied value. */
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	/** Restrict search to this plugin or list of plugins. */
 	plugin?: string | string[];
 	/** AbortSignal to cancel the search. */
@@ -392,7 +395,7 @@ export interface SearchOptions {
 export interface PlayResult {
 	track: Track;
 	query: string;
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	voiceConnection?: any;
 	player: Player;
 }

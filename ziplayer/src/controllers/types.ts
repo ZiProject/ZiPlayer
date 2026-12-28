@@ -1,13 +1,5 @@
 import type { AudioPlayer, AudioResource } from "@discordjs/voice";
-import type {
-	LoopMode,
-	PlayOptions,
-	PlayerOptions,
-	StreamInfo,
-	Track,
-	TrackMiddleware,
-	TrackRequester,
-} from "../types";
+import type { LoopMode, PlayOptions, PlayerOptions, StreamInfo, Track, TrackMiddleware, Requester } from "../types";
 
 export interface PlayerHandle {
 	readonly id: string;
@@ -24,7 +16,7 @@ export interface PlayFlowState {
 	playerId: string;
 	player?: PlayerHandle;
 	query?: string | Track | Track[];
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	options?: PlayOptions;
 	track?: Track | null;
 	tracks?: Track[];

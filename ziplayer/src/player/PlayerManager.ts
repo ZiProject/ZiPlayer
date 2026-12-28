@@ -13,7 +13,7 @@ import {
 	type SourcePluginLike,
 	type StreamInfo,
 	type Track,
-	type TrackRequester,
+	type Requester,
 	type VoiceChannel,
 } from "../types";
 import { attachEventBridge } from "./EventBridge";
@@ -224,7 +224,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		return player.play(query, options);
 	}
 
-	public async search(query: string, optionsOrRequestedBy?: SearchOptions | TrackRequester): Promise<SearchResult> {
+	public async search(query: string, optionsOrRequestedBy?: SearchOptions | Requester): Promise<SearchResult> {
 		const options: SearchOptions =
 			(
 				optionsOrRequestedBy &&
@@ -232,7 +232,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 				("plugin" in optionsOrRequestedBy || "signal" in optionsOrRequestedBy || "requestedBy" in optionsOrRequestedBy)
 			) ?
 				(optionsOrRequestedBy as SearchOptions)
-			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as TrackRequester }
+			: optionsOrRequestedBy !== undefined ? { requestedBy: optionsOrRequestedBy as Requester }
 			: {};
 		const res = await this.bus.value<SearchResult>(
 			"search.resolve",

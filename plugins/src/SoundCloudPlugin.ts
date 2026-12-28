@@ -1,4 +1,4 @@
-import { BasePlugin, Track, SearchResult, StreamInfo, TrackRequester } from "ziplayer";
+import { BasePlugin, Track, SearchResult, StreamInfo, Requester } from "ziplayer";
 
 import SoundCloud from "@zibot/scdl";
 import { URL } from "url";
@@ -163,7 +163,7 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * const searchResult = await plugin.search("chill music", "user123");
 	 * console.log(searchResult.tracks); // Array of Track objects
 	 */
-	async search(query: string, requestedBy: TrackRequester): Promise<SearchResult> {
+	async search(query: string, requestedBy: Requester): Promise<SearchResult> {
 		await this.ensureReady();
 
 		if (!this.canHandle(query)) {
@@ -391,7 +391,7 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * );
 	 * console.log(`Found ${tracks.length} tracks in playlist`);
 	 */
-	async extractPlaylist(url: string, requestedBy: TrackRequester): Promise<Track[]> {
+	async extractPlaylist(url: string, requestedBy: Requester): Promise<Track[]> {
 		await this.ensureReady();
 		try {
 			const playlist = await this.client.getPlaylistDetails(url);

@@ -5,57 +5,17 @@ import type { Readable } from "stream";
 import { resolveFfmpegExecutable } from "../audio/ffmpegLimits";
 import { openSafeHttpStream } from "../audio/urlSafety";
 import type { Bus, ExecContext, BusOwner } from "../bus";
-import { PREDEFINED_FILTERS, normalizeStreamInfo } from "../types";
+import { normalizeStreamInfo } from "../types";
 import type { AudioFilter, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
-
-const ALLOWED_FILTERS = new Set([
-	"bass",
-	"treble",
-	"equalizer",
-	"volume",
-	"aecho",
-	"atempo",
-	"asetrate",
-	"tremolo",
-	"vibrato",
-	"loudnorm",
-	"highpass",
-	"lowpass",
-	"aresample",
-	"stereotools",
-]);
-
-export function isSafeCustomFilter(f: string): boolean {
-	if (!f || f.length > 1000 || /[\\'"\u0000-\u001f]/.test(f)) return false;
-	return f.split(/[,;]/).every((p) =>
-		ALLOWED_FILTERS.has(
-			p
-				.replace(/^\s*\[[^\]]*\]/, "")
-				.split("=")[0]
-				.trim()
-				.toLowerCase(),
-		),
-	);
-}
+import { LegacyPlayerFilter } from "../structures/LegacyPlayerFilter";
+export { isSafeCustomFilter } from "../structures/PlayerFilter";
 
 interface PlayerStreamSlot {
 	current: StreamInfo | null;
-	filters: AudioFilter[];
+	filter: LegacyPlayerFilter;
 	ffmpegProcesses: Set<ChildProcess>;
 	ffmpegPath?: string | null;
-}
-
-function resolveFilterInput(filter: string | AudioFilter): AudioFilter | null {
-	if (typeof filter === "string") {
-		const predefined = (PREDEFINED_FILTERS as Record<string, AudioFilter>)[filter];
-		return predefined ? { ...predefined } : null;
-	}
-	if (!filter || typeof filter.name !== "string" || typeof filter.ffmpegFilter !== "string") return null;
-	if (!isSafeCustomFilter(filter.ffmpegFilter)) {
-		throw new Error(`Unsafe custom filter expression: ${filter.ffmpegFilter}`);
-	}
-	return { ...filter };
 }
 
 /**
@@ -78,18 +38,10 @@ export class StreamController {
 		if (!slot) {
 			slot = {
 				current: null,
-				filters: [],
+				filter: new LegacyPlayerFilter(this.bus, this.b, playerId, opts.initialFilters),
 				ffmpegProcesses: new Set(),
 				ffmpegPath: opts.ffmpegPath,
 			};
-			if (opts.initialFilters?.length) {
-				for (const f of opts.initialFilters) {
-					const resolved = resolveFilterInput(f);
-					if (resolved && !slot.filters.some((x) => x.name === resolved.name)) {
-						slot.filters.push(resolved);
-					}
-				}
-			}
 			this.slots.set(playerId, slot);
 		} else if (opts.ffmpegPath !== undefined) {
 			slot.ffmpegPath = opts.ffmpegPath;
@@ -101,20 +53,20 @@ export class StreamController {
 		return this.slots.get(playerId);
 	}
 
+	public filter(playerId: string): LegacyPlayerFilter {
+		return this.ensure(playerId).filter;
+	}
+
 	public hasFilters(playerId: string): boolean {
-		return (this.slots.get(playerId)?.filters.length ?? 0) > 0;
+		return (this.slots.get(playerId)?.filter.size ?? 0) > 0;
 	}
 
 	public getFilters(playerId: string): AudioFilter[] {
-		return (this.slots.get(playerId)?.filters ?? []).map((f) => ({ ...f }));
+		return this.slots.get(playerId)?.filter.active ?? [];
 	}
 
 	public getFilterString(playerId: string): string {
-		const filters = this.slots.get(playerId)?.filters ?? [];
-		return filters
-			.map((f) => f.ffmpegFilter)
-			.filter(Boolean)
-			.join(",");
+		return this.slots.get(playerId)?.filter.string ?? "";
 	}
 
 	public detach(playerId: string): void {
@@ -126,6 +78,7 @@ export class StreamController {
 		const slot = this.slots.get(oldId);
 		if (!slot) return;
 		this.slots.delete(oldId);
+		slot.filter.playerId = newId;
 		this.slots.set(newId, slot);
 	}
 
@@ -371,51 +324,22 @@ export class StreamController {
 
 		this.b.reg("filter.set", (ctx: ExecContext<{ playerId?: string; filters: (string | AudioFilter)[]; position?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			if (!playerId) return [];
-			const slot = this.ensure(playerId);
-			const next: AudioFilter[] = [];
-			for (const f of ctx.input?.filters ?? []) {
-				const resolved = resolveFilterInput(f);
-				if (resolved && !next.some((x) => x.name === resolved.name)) next.push(resolved);
-			}
-			slot.filters = next;
-			this.b.emit(playerId, "filter.changed", { filters: this.getFilters(playerId), action: "set" });
-			return this.getFilters(playerId);
+			return playerId ? this.filter(playerId).setNow(ctx.input?.filters ?? []) : [];
 		});
 
 		this.b.reg("filter.add", (ctx: ExecContext<{ playerId?: string; filter: string | AudioFilter }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			if (!playerId) return [];
-			const slot = this.ensure(playerId);
-			const resolved = resolveFilterInput(ctx.input.filter);
-			if (resolved && !slot.filters.some((x) => x.name === resolved.name)) {
-				slot.filters.push(resolved);
-				this.b.emit(playerId, "filter.changed", { filters: this.getFilters(playerId), filter: resolved, action: "add" });
-			}
-			return this.getFilters(playerId);
+			return playerId ? this.filter(playerId).addNow(ctx.input.filter) : [];
 		});
 
 		this.b.reg("filter.remove", (ctx: ExecContext<{ playerId?: string; name: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			if (!playerId) return [];
-			const slot = this.ensure(playerId);
-			const idx = slot.filters.findIndex((x) => x.name === ctx.input.name);
-			if (idx !== -1) {
-				const [removed] = slot.filters.splice(idx, 1);
-				this.b.emit(playerId, "filter.changed", { filters: this.getFilters(playerId), filter: removed, action: "remove" });
-			}
-			return this.getFilters(playerId);
+			return playerId ? this.filter(playerId).removeNow(ctx.input.name) : [];
 		});
 
 		this.b.reg("filter.clear", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			if (!playerId) return [];
-			const slot = this.ensure(playerId);
-			if (slot.filters.length > 0) {
-				slot.filters = [];
-				this.b.emit(playerId, "filter.changed", { filters: [], action: "clear" });
-			}
-			return [];
+			return playerId ? this.filter(playerId).clearNow() : [];
 		});
 	}
 }

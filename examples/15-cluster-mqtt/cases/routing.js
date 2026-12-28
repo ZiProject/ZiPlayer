@@ -25,7 +25,7 @@ module.exports = function createRoutingCase({ id, cfg, zi, getPlayer, findTracks
 		if (plan.applied || plan.mode === "local") {
 			const since = Date.now();
 			await player.play(tracks[0], { requestedBy: message.author.id });
-			player.queue.addMultiple(tracks.slice(1));
+			await player.insert(tracks.slice(1), player.queue.size);
 			const started = await waitStart(message.guildId, since).catch((error) => error.message);
 			reply += ` · ${started === true ? "▶️ started" : `⚠️ ${started === false ? "no trackStart" : started}`} (source node: ${node})`;
 		}

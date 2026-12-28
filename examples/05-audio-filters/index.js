@@ -2,7 +2,7 @@
  * 05-audio-filters: FFmpeg audio filters.
  * See ../README.md for how to run.
  */
-const { PlayerManager } = require("../../ziplayer/dist");
+const { PlayerManager, PREDEFINED_FILTERS } = require("../../ziplayer/dist");
 const { YouTubePlugin } = require("../../plugins/dist");
 const { Client, GatewayIntentBits } = require("discord.js");
 require("dotenv").config();
@@ -82,7 +82,7 @@ client.on("messageCreate", async (message) => {
 				const filterName = args[0];
 				if (!filterName) {
 					// Hiển thị danh sách filters có sẵn
-					const availableFilters = player.filter.getAvailableFilters();
+					const availableFilters = Object.values(PREDEFINED_FILTERS);
 					const categories = {};
 					console.log("Available Filters:", availableFilters);
 					availableFilters.forEach((filter) => {
@@ -116,7 +116,7 @@ client.on("messageCreate", async (message) => {
 			case "removefilter":
 				const filterToRemove = args[0];
 				if (!filterToRemove) {
-					const activeFilters = player.filter.getActiveFilters();
+					const activeFilters = player.filter.active;
 					if (activeFilters.length === 0) {
 						return message.reply("❌ Không có filter nào đang được áp dụng!");
 					}
@@ -129,8 +129,9 @@ client.on("messageCreate", async (message) => {
 					return message.reply(response);
 				}
 
-				const removed = player.filter.removeFilter(filterToRemove);
+				const removed = player.filter.has(filterToRemove);
 				if (removed) {
+					await player.filter.remove(filterToRemove);
 					message.reply(`✅ Đã gỡ filter: **${filterToRemove}**`);
 				} else {
 					message.reply(`❌ Không tìm thấy filter: **${filterToRemove}**`);
@@ -138,12 +139,12 @@ client.on("messageCreate", async (message) => {
 				break;
 
 			case "clearfilters":
-				player.filter.clearAll();
+				await player.filter.clear();
 				message.reply("✅ Đã xóa tất cả filters!");
 				break;
 
 			case "filters":
-				const activeFilters = player.filter.getActiveFilters();
+				const activeFilters = player.filter.active;
 				if (activeFilters.length === 0) {
 					return message.reply("❌ Không có filter nào đang được áp dụng!");
 				}
@@ -153,7 +154,7 @@ client.on("messageCreate", async (message) => {
 					response += `• \`${filter.name}\` - ${filter.description}\n`;
 				});
 
-				const filterString = player.filter.getFilterString();
+				const filterString = player.filter.string;
 				if (filterString) {
 					response += `\n**FFmpeg Filter String:**\n\`${filterString}\``;
 				}
@@ -164,7 +165,7 @@ client.on("messageCreate", async (message) => {
 			case "filtercategory":
 				const category = args[0];
 				if (!category) {
-					const availableFilters = player.filter.getAvailableFilters();
+					const availableFilters = Object.values(PREDEFINED_FILTERS);
 					const categories = [...new Set(availableFilters.map((f) => f.category).filter(Boolean))];
 
 					let response = "🎛️ **Danh sách categories:**\n";
@@ -175,7 +176,7 @@ client.on("messageCreate", async (message) => {
 					return message.reply(response);
 				}
 
-				const categoryFilters = player.filter.getFiltersByCategory(category);
+				const categoryFilters = Object.values(PREDEFINED_FILTERS).filter((filter) => filter.category === category);
 				if (categoryFilters.length === 0) {
 					return message.reply(`❌ Không tìm thấy category: **${category}**`);
 				}

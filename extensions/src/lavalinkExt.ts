@@ -1,4 +1,4 @@
-import { BaseExtension, Bus, BusOwner, Player, PlayerManager, Track, SearchResult, TrackRequester } from "ziplayer";
+import { BaseExtension, Bus, BusOwner, Player, PlayerManager, Track, SearchResult, Requester } from "ziplayer";
 import axios from "axios";
 
 import type { ExtensionContext, ExtensionSearchRequest, ExtensionStreamRequest, StreamInfo } from "ziplayer";
@@ -894,7 +894,7 @@ export class TrackResolver {
 		};
 	}
 
-	mapToTrack(raw: LavalinkRawTrack, requestedBy: TrackRequester, nodeIdentifier?: string | null): Track {
+	mapToTrack(raw: LavalinkRawTrack, requestedBy: Requester, nodeIdentifier?: string | null): Track {
 		const track: Track = {
 			id: raw.info.identifier,
 			title: raw.info.title,
@@ -976,7 +976,7 @@ export class TrackResolver {
 		throw lastError ?? new Error("All Lavalink nodes failed to load tracks");
 	}
 
-	async ensureTrackEncoded(player: any, track: Track, requestedBy: TrackRequester, nodeManager: any): Promise<void> {
+	async ensureTrackEncoded(player: any, track: Track, requestedBy: Requester, nodeManager: any): Promise<void> {
 		if (getEncoded(track)) return;
 
 		const identifier = track.url && isUrl(track.url) ? track.url : track.id || track.title;
@@ -1012,7 +1012,7 @@ export class TrackResolver {
 
 	async searchLavalink(
 		query: string,
-		requestedBy: TrackRequester,
+		requestedBy: Requester,
 		nodeManager: any,
 		searchPrefix: string = "ytsearch",
 	): Promise<SearchResult> {

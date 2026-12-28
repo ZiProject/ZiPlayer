@@ -112,6 +112,8 @@ export {
 } from "./audio/OpusSourceAdapter";
 export type { CreateOpusAudioResourceOptions } from "./audio/OpusSourceAdapter";
 export { StreamManager } from "./structures/StreamManager";
+export { PlayerQueue } from "./structures/PlayerQueue";
+export { PlayerFilter } from "./structures/PlayerFilter";
 export { PcmCrossfadeMixer } from "./audio/PcmCrossfadeMixer";
 export type {
 	CrossfadeCurve,

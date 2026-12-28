@@ -117,21 +117,20 @@ string. Use `player.insert()` when a query needs to be searched before insertion
 
 ```ts
 console.log(player.queue.size, player.queue.isEmpty);
-console.log(player.queue.currentTrack, player.queue.nextTrack);
+console.log(player.queue.currentTrack, player.queue.tracks[0]);
 
 player.queue.add(track);
-player.queue.addMultiple(tracks);
+await player.insert(tracks, player.queue.size); // Append several
 await player.insert("another song", 0, userId); // Search and insert at the front
 
 player.queue.remove(0);
-player.queue.move(2, 0);
 player.queue.shuffle();
 player.queue.clear();
-player.queue.loop("queue"); // "off", "track", or "queue"
-player.queue.autoPlay(true);
+await player.loop("queue"); // 0 "off", 1 "track", 2 "queue", 3 "autoplay" (modes exclude each other)
+player.queue.autoPlay = true;
 ```
 
-`player.insert(query, index, requestedBy)` is asynchronous and returns a boolean. Queue methods operate on the player's shared
+`player.insert(query, index, requestedBy)` is asynchronous and returns the new queue size. Queue methods operate on the player's shared
 queue state; do not replace or shadow that state in application code.
 
 ### State and Events

@@ -106,7 +106,7 @@ test("M3: queue next.pick respects loopMode and autoPlay willNext", async () => 
 
 	entry.loopMode = "off";
 	entry.autoPlay = true;
-	entry.related = [makeTrack("3")];
+	entry.addRelatedNow([makeTrack("3")]);
 	await bus.exec("next.compute", { playerId: pid, queueVersion: entry.version });
 	assert.equal(entry.willNext.id, "3");
 	assert.equal((await bus.value("next.pick", { playerId: pid })).id, "3");

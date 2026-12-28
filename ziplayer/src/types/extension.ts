@@ -40,7 +40,7 @@ export interface SourceExtension {
 export type ExtensionMethod = "beforePlay" | "afterPlay" | "provideSearch" | "provideStream";
 
 import type { Bus } from "../bus";
-import type { TrackRequester } from "./ziplayer";
+import type { Requester } from "./ziplayer";
 
 /**
  * Context for the extension
@@ -72,7 +72,7 @@ export interface ExtensionContext {
  */
 export interface ExtensionPlayRequest {
 	query: string | Track;
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 }
 
 /**
@@ -88,7 +88,7 @@ export interface ExtensionPlayRequest {
 export interface ExtensionPlayResponse {
 	handled?: boolean;
 	query?: string | Track;
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	tracks?: Track[];
 	isPlaylist?: boolean;
 	success?: boolean;
@@ -108,7 +108,7 @@ export interface ExtensionPlayResponse {
 export interface ExtensionAfterPlayPayload {
 	success: boolean;
 	query: string | Track;
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	tracks?: Track[];
 	isPlaylist?: boolean;
 	error?: Error;

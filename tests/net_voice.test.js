@@ -105,9 +105,15 @@ class FakePlayer extends EventEmitter {
 		this.currentTrack = null;
 		this.queuedTracks = [];
 		this.queue = {
-			getTracks: () => this.queuedTracks.slice(),
-			addMultiple: (tracks) => this.queuedTracks.push(...tracks),
+			tracks: { slice: () => this.queuedTracks.slice() },
+			get size() {
+				return 0;
+			},
 		};
+	}
+	async insert(tracks, index) {
+		this.queuedTracks.splice(index, 0, ...tracks);
+		return this.queuedTracks.length;
 	}
 	async connect(channel) {
 		this.log.push(`connect:${channel.id}`);

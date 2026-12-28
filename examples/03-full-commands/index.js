@@ -309,7 +309,8 @@ async function handleCommand(message) {
 			}
 			case "loop": {
 				const mode = args[0]?.toLowerCase();
-				if (!["off", "track", "queue"].includes(mode)) throw new Error("Loop mode must be off, track, or queue");
+				if (!["off", "track", "queue", "autoplay"].includes(mode))
+					throw new Error("Loop mode must be off, track, queue, or autoplay");
 				return message.channel.send(`Loop mode: **${await player.loop(mode)}**`);
 			}
 			case "shuffle":
