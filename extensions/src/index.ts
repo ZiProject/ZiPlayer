@@ -82,6 +82,7 @@ export { voiceExt } from "./voiceExt";
  * ```
  */
 export { lyricsExt } from "./lyricsExt";
+export type { LyricsProvider } from "./lyricsExt";
 
 /**
  * Type definitions for Lavalink integration.

@@ -1,5 +1,5 @@
 import type { RawStreamInfo, StreamInfo, Track } from "../types";
-import type { AudioResource, StreamType } from "@discordjs/voice";
+import type {  StreamType } from "@discordjs/voice";
 const guardedStreams = new WeakSet<object>();
 
 export function inferStreamType(info: Partial<RawStreamInfo>): StreamType {

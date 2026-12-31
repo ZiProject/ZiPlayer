@@ -9,7 +9,7 @@ export interface PlayerHandle {
 	readonly isPaused: boolean;
 	readonly isPlaying: boolean;
 	readonly audioPlayer?: AudioPlayer;
-	readonly trackMiddleware?: TrackMiddleware[] | TrackMiddleware ;
+	readonly trackMiddleware?: TrackMiddleware[] | TrackMiddleware;
 }
 
 export interface PlayFlowState {

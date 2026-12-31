@@ -126,9 +126,13 @@ test("lyricsExt releases listeners and its active schedule when detached", async
 	assert.equal(ext.schedules.size, 0, "detached extensions should no longer receive Bus events");
 });
 
-test("lyricsExt falls back to lyrics.ovh when lrclib not found", async () => {
-	const ext = new lyricsExt();
+test("lyricsExt falls back to lyrics.ovh in auto mode when lrclib is not found", async () => {
+	const ext = new lyricsExt(null, { provider: "auto" });
 	// Force fallback path
+	ext.queryLastWave = async () => null;
+	ext.queryLrcRed = async () => null;
+	ext.queryAMLL = async () => null;
+	ext.queryLyricsDB = async () => null;
 	ext.queryLRCLIB = async () => null;
 	ext.queryLyricsOVH = async () => "plain lyrics text";
 
@@ -140,7 +144,7 @@ test("lyricsExt falls back to lyrics.ovh when lrclib not found", async () => {
 });
 
 test("lyricsExt sanitizes title passed to provider", async () => {
-	const ext = new lyricsExt();
+	const ext = new lyricsExt(null, { provider: "lrclib" });
 	let seen = null;
 	ext.queryLRCLIB = async (input) => {
 		seen = input; // capture title/artist we pass to lrclib
@@ -204,4 +208,307 @@ test("lyricsExt resyncs to position and scales speed on track.started reposition
 	assert.equal(lines.at(-1), "line 20");
 	await new Promise((r) => setTimeout(r, 125));
 	assert.equal(lines.at(-1), "line 20.15", "next line should advance at 1.5x speed");
+});
+
+test("lyrics.ovh searches /suggest first to resolve artist.name before /v1/{artist}/{title}", async () => {
+	const ext = new lyricsExt(null, { provider: "lyricsovh" });
+	const calls = [];
+	ext.httpGet = async (url) => {
+		calls.push(url);
+		if (url.startsWith("https://api.lyrics.ovh/suggest/")) {
+			return {
+				data: [
+					{
+						id: 1,
+						title: "Creep",
+						duration: 238,
+						artist: { id: 10, name: "Radiohead" },
+						album: { title: "Pablo Honey" },
+					},
+				],
+			};
+		}
+		if (url === "https://api.lyrics.ovh/v1/Radiohead/Creep") {
+			return { lyrics: "When you were here before\nCouldn't look you in the eye" };
+		}
+		return null;
+	};
+
+	const res = await ext.fetch(makeTrack("ovh1", "Creep", "Wrong YouTube Channel"));
+	assert.ok(res);
+	assert.equal(res.provider, "lyricsovh");
+	assert.equal(res.artistName, "Radiohead");
+	assert.equal(res.trackName, "Creep");
+	assert.match(res.text, /When you were here before/);
+	assert.ok(calls[0].startsWith("https://api.lyrics.ovh/suggest/"));
+	assert.equal(calls[1], "https://api.lyrics.ovh/v1/Radiohead/Creep");
+});
+
+test("lrc.red sends User-Agent and X-Client-ID, credits lrc.red, and parses enhanced LRC word timing", async () => {
+	const ext = new lyricsExt(null, { provider: "lrcred" });
+	const seenHeaders = [];
+	ext.httpGet = async (url, extraHeaders) => {
+		seenHeaders.push({ url, extraHeaders });
+		if (url.startsWith("https://lrc.red/search.json")) {
+			return {
+				hits: [
+					{
+						isrc: "GBAYE9200070",
+						title: "Creep",
+						artist: "Radiohead",
+						album: "Pablo Honey",
+						duration: 238.64,
+						cover: "https://lrc.red/s/GBAYE9200070.webp",
+						color: "#e9a615",
+					},
+				],
+			};
+		}
+		if (url === "https://lrc.red/s/GBAYE9200070.lrc") {
+			return [
+				"[ti:Creep]",
+				"[ar:Radiohead]",
+				"[00:19.76]<00:19.76>When <00:20.11>you were <00:20.33>here <00:20.61>before <00:21.90>",
+				"[00:24.59]<00:24.59>Couldn't <00:25.03>look <00:25.36>you",
+			].join("\n");
+		}
+		return null;
+	};
+
+	const track = makeTrack("lr1", "Creep", "Radiohead");
+	track.duration = 239;
+	const res = await ext.fetch(track);
+
+	assert.ok(res);
+	assert.equal(res.provider, "lrcred");
+	assert.equal(res.source, "lrc.red");
+	assert.equal(res.url, "https://lrc.red/");
+	assert.equal(res.syncType, "word");
+	assert.equal(res.isrc, "GBAYE9200070");
+	assert.equal(res.cover, "https://lrc.red/s/GBAYE9200070.webp?size=300");
+	assert.equal(res.lines.length, 2);
+	assert.equal(res.lines[0].text, "When you were here before");
+	assert.ok(res.lines[0].words.length >= 4);
+	assert.equal(seenHeaders[0].extraHeaders["X-Client-ID"], seenHeaders[0].extraHeaders["User-Agent"]);
+	assert.match(seenHeaders[0].extraHeaders["User-Agent"], /ZiPlayer\/1\.1\.0/);
+
+	// parseLRC should strip inline <mm:ss.xx> tags for clean line display
+	const parsedLines = ext.parseLRC(res.synced);
+	assert.equal(parsedLines[0].text, "When you were here before");
+});
+
+test("lastwave, amll, and lyricsdb parse word-sync and TTML correctly", async () => {
+	const ext = new lyricsExt();
+
+	// 1. LastWave
+	ext.httpGet = async (url) => {
+		if (url.startsWith("https://clashgram.org/v1/search")) {
+			return {
+				results: [
+					{
+						id: 38889304,
+						title: "Lưu Niên",
+						artist: "Jack - J97",
+						durationMs: 194000,
+						syncType: "word",
+						isrc: "VNA0R2602569",
+					},
+				],
+			};
+		}
+		if (url === "https://clashgram.org/v1/lyrics?isrc=VNA0R2602569") {
+			return {
+				id: 38889304,
+				isrc: "VNA0R2602569",
+				title: "LƯU NIÊN",
+				artist: "Jack - J97",
+				album: "LƯU NIÊN",
+				durationMs: 194000,
+				syncType: "word",
+				lines: [
+					{
+						start: 25343,
+						end: 30610,
+						isBg: false,
+						vocalist: "v1",
+						text: "Nếu có thể xin em đừng rời xa anh",
+						words: [
+							{ start: 25343, end: 25582, text: "Nếu" },
+							{ start: 25582, end: 25822, text: "có" },
+						],
+					},
+				],
+			};
+		}
+		return null;
+	};
+
+	const lwTrack = makeTrack("lw1", "Lưu Niên", "Jack - J97");
+	lwTrack.duration = 194;
+	const lw = await ext.fetch(lwTrack, { provider: "lastwave" });
+	assert.ok(lw);
+	assert.equal(lw.provider, "lastwave");
+	assert.equal(lw.syncType, "word");
+	assert.equal(lw.isrc, "VNA0R2602569");
+	assert.equal(lw.lines[0].words.length, 2);
+
+	// 2. AMLL + LyricsDB TTML
+	const sampleTTML = `<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word" xml:lang="en">
+<body><div>
+<p begin="1.408" end="8.206" ttm:agent="v1">
+<span begin="1.408" end="2.853">Remember </span>
+<span begin="3.390" end="3.822">the </span>
+<span begin="3.822" end="5.078">feelings</span>
+<span ttm:role="x-translation" xml:lang="zh-Hans">记得那份悸动</span>
+</p>
+</div></body></tt>`;
+
+	ext.httpGet = async (url) => {
+		if (url.startsWith("https://api.amll.dev/v1/lyrics/search")) {
+			return {
+				status: 200,
+				data: [{ id: 1249815885922391, musicNames: ["Remember"], artistNames: ["Artist"], isrcs: ["ISRC1"] }],
+			};
+		}
+		if (url === "https://api.amll.dev/v1/lyrics/get?id=1249815885922391") {
+			return {
+				status: 200,
+				data: { id: 1249815885922391, musicNames: ["Remember"], artistNames: ["Artist"], lyrics: sampleTTML },
+			};
+		}
+		if (url.startsWith("https://lyricsdb.kollod.dev/api/lyrics")) {
+			return sampleTTML;
+		}
+		return null;
+	};
+
+	const amll = await ext.fetch(makeTrack("am1", "Remember", "Artist"), { provider: "amll" });
+	assert.ok(amll);
+	assert.equal(amll.provider, "amll");
+	assert.equal(amll.syncType, "word");
+	assert.equal(amll.lines[0].text, "Remember the feelings");
+	assert.equal(amll.lines[0].translation, "记得那份悸动");
+	assert.equal(amll.lines[0].words.length, 3);
+
+	const ytTrack = makeTrack("EDt3rQxb_mU", "Remember", "Artist");
+	ytTrack.url = "https://www.youtube.com/watch?v=EDt3rQxb_mU";
+	const ldb = await ext.fetch(ytTrack, { provider: "lyricsdb" });
+	assert.ok(ldb);
+	assert.equal(ldb.provider, "lyricsdb");
+	assert.equal(ldb.matchedBy, "url");
+	assert.equal(ldb.syncType, "word");
+	assert.equal(ldb.lines[0].text, "Remember the feelings");
+});
+
+test("LastWave fetches a search result without ISRC using its title and artist", async () => {
+	const ext = new lyricsExt(null, { provider: "lastwave" });
+	const requestedUrls = [];
+	ext.httpGet = async (url) => {
+		requestedUrls.push(url);
+		if (url.startsWith("https://clashgram.org/v1/search")) {
+			return {
+				results: [{ id: 34124216, title: "Bad Boy", artist: "Cascada", durationMs: 181000, syncType: "word" }],
+			};
+		}
+		if (url === "https://clashgram.org/v1/lyrics?title=Bad+Boy&artist=Cascada") {
+			return {
+				id: 34124216,
+				title: "Bad Boy",
+				artist: "Cascada",
+				durationMs: 181000,
+				syncType: "word",
+				lines: [{ start: 1408, end: 8506, text: "Remember the feelings remember the day", words: [] }],
+			};
+		}
+		return null;
+	};
+
+	const result = await ext.fetch(makeTrack("lastwave-bad-boy", "Bad Boy", "Cascada"));
+
+	assert.ok(result);
+	assert.equal(result.provider, "lastwave");
+	assert.equal(result.syncType, "word");
+	assert.ok(requestedUrls.includes("https://clashgram.org/v1/lyrics?title=Bad+Boy&artist=Cascada"));
+	assert.ok(!requestedUrls.some((url) => url.includes("/v1/lyrics?id=")));
+});
+
+test("lyricsExt prioritizes syllable/word-sync over line-sync across providers", async () => {
+	const ext = new lyricsExt();
+	// LastWave only has line-sync, while AMLL has word-sync with matching ISRC
+	ext.queryLastWave = async () => ({
+		provider: "lastwave",
+		syncType: "line",
+		source: "LastWave",
+		text: "line text",
+		synced: "[00:01.00]line text",
+		trackName: "Song",
+		artistName: "Artist",
+	});
+	ext.queryLrcRed = async () => null;
+	ext.queryAMLL = async () => ({
+		provider: "amll",
+		syncType: "word",
+		source: "AMLL",
+		text: "word text",
+		synced: "[00:01.00]<00:01.00>word <00:01.50>text",
+		trackName: "Song",
+		artistName: "Artist",
+		isrc: "US1234567890",
+	});
+	ext.queryLyricsDB = async () => null;
+	ext.queryLRCLIB = async () => null;
+	ext.queryLyricsOVH = async () => null;
+
+	const track = makeTrack("p1", "Song", "Artist");
+	track.metadata.isrc = "US1234567890";
+	const res = await ext.fetch(track);
+
+	assert.ok(res);
+	assert.equal(res.provider, "amll");
+	assert.equal(res.syncType, "word");
+});
+
+test("an explicitly selected lyrics provider does not fall back to another provider", async () => {
+	const ext = new lyricsExt(null, { provider: "lastwave" });
+	let fallbackCalled = false;
+	ext.queryLastWave = async () => null;
+	ext.queryLrcRed = async () => {
+		fallbackCalled = true;
+		return {
+			provider: "lrcred",
+			syncType: "word",
+			text: "fallback lyrics",
+		};
+	};
+
+	const result = await ext.fetch(makeTrack("strict-provider", "Song", "Artist"));
+
+	assert.equal(result, null);
+	assert.equal(fallbackCalled, false);
+});
+
+test("a provider array tries only the listed providers in order", async () => {
+	const ext = new lyricsExt(null, { provider: ["lastwave", "lrcred"] });
+	const called = [];
+	ext.queryLastWave = async () => {
+		called.push("lastwave");
+		return null;
+	};
+	ext.queryLrcRed = async () => {
+		called.push("lrcred");
+		return {
+			provider: "lrcred",
+			syncType: "line",
+			text: "listed provider lyrics",
+		};
+	};
+	ext.queryAMLL = async () => {
+		called.push("amll");
+		return null;
+	};
+
+	const result = await ext.fetch(makeTrack("provider-array", "Song", "Artist"));
+
+	assert.equal(result?.provider, "lrcred");
+	assert.deepEqual(called, ["lastwave", "lrcred"]);
 });
