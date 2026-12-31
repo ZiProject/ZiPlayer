@@ -512,3 +512,51 @@ test("a provider array tries only the listed providers in order", async () => {
 	assert.equal(result?.provider, "lrcred");
 	assert.deepEqual(called, ["lastwave", "lrcred"]);
 });
+
+test("lyricsExt prefers metadata.music over raw track title and uploader author", async () => {
+	const ext = new lyricsExt(null, { provider: "lrclib" });
+	let seen = null;
+	ext.queryLRCLIB = async (input) => {
+		seen = input;
+		return { plainLyrics: "lyrics", syncedLyrics: null };
+	};
+
+	const track = {
+		id: "boKJ5XDs_mY",
+		title: "JACK - J97 | LƯU NIÊN | Album TAM THÁI TỬ - Track No.4",
+		url: "https://www.youtube.com/watch?v=boKJ5XDs_mY",
+		duration: 238,
+		source: "youtube",
+		metadata: {
+			author: "Random Uploader Channel",
+			music: {
+				title: "LƯU NIÊN",
+				cleanTitle: "LƯU NIÊN",
+				artists: ["Jack - J97"],
+				artist: "Jack - J97",
+				channel: "Random Uploader Channel",
+				source: "youtube_music",
+			},
+		},
+	};
+
+	await ext.fetch(track);
+	assert.ok(seen);
+	assert.equal(seen.title, "LƯU NIÊN");
+	assert.equal(seen.artist, "Jack - J97");
+});
+
+test("lyricsExt cleans pipe-separated album/track YouTube titles when metadata.music is absent", async () => {
+	const ext = new lyricsExt(null, { provider: "lrclib" });
+	let seen = null;
+	ext.queryLRCLIB = async (input) => {
+		seen = input;
+		return { plainLyrics: "lyrics", syncedLyrics: null };
+	};
+
+	const track = makeTrack("boKJ5XDs_mY", "JACK - J97 | LƯU NIÊN | Album TAM THÁI TỬ - Track No.4", "J97");
+	await ext.fetch(track);
+	assert.ok(seen);
+	assert.equal(seen.title, "LƯU NIÊN");
+	assert.equal(seen.artist, "J97");
+});

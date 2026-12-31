@@ -1,4 +1,5 @@
 import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import { YouTubePlugin } from "./src";
@@ -26,4 +27,15 @@ async function main() {
 	await pipeline(seekAudio, createWriteStream("./test-audio-seek.opus"));
 }
 
-main().catch(console.error);
+async function search() {
+	const info = await plugin.search("https://www.youtube.com/watch?v=nxnn0pZJN8M", "auto");
+	// console.log("Search results:", info.tracks[0]);
+	// save the first search result to a file
+	await pipeline(Readable.from([JSON.stringify(info.tracks[0], null, 2)]), createWriteStream("./search-result.txt"));
+}
+
+if (process.argv.includes("--search")) {
+	search().catch(console.error);
+} else {
+	main().catch(console.error);
+}

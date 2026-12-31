@@ -16,6 +16,14 @@ import { createPluginDebugLogger } from "./utils/debugLog.js";
  */
 Platform.shim.eval = async (data: Types.BuildScriptResult) => new Function(data.output)();
 
+export interface YouTubeMusicMetadata {
+	title: string;
+	artists: string[];
+	artist?: string;
+	channel?: string;
+	source: "youtube_music" | "youtube";
+}
+
 export interface PluginOptions {
 	player?: Player;
 	debug?: (message?: any, ...optionalParams: any[]) => any;
@@ -88,7 +96,8 @@ export class YouTubePlugin extends BasePlugin {
 	private client!: Innertube;
 	private ready: Promise<void>;
 	private player: Player | undefined;
-	private manager: { bus?: { logLine(level: "debug" | "warn" | "error", message: string, meta?: Record<string, unknown>): void } } | undefined;
+	private manager:
+		{ bus?: { logLine(level: "debug" | "warn" | "error", message: string, meta?: Record<string, unknown>): void } } | undefined;
 	private options: PluginOptions;
 	/** Used only when no `options.player` is bound; see debug(). */
 	private readonly fallbackDebugLogger: (message?: any, ...optionalParams: any[]) => void;
@@ -148,11 +157,7 @@ export class YouTubePlugin extends BasePlugin {
 			: String(message);
 		const bus = this.manager?.bus ?? this.player?.bus;
 		if (bus) {
-			bus.logLine(
-				"debug",
-				`[YouTubePlugin] ${text}`.trimEnd(),
-				optionalParams.length ? { args: optionalParams } : undefined,
-			);
+			bus.logLine("debug", `[YouTubePlugin] ${text}`.trimEnd(), optionalParams.length ? { args: optionalParams } : undefined);
 			return;
 		}
 		this.fallbackDebugLogger(message, ...optionalParams);
@@ -293,6 +298,60 @@ export class YouTubePlugin extends BasePlugin {
 		return undefined;
 	}
 
+	private isMusicVideoItem(raw: any): boolean {
+		const musicType =
+			raw?.endpoint?.payload?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType ??
+			raw?.flex_columns?.[0]?.title?.endpoint?.payload?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig
+				?.musicVideoType;
+		return musicType === "MUSIC_VIDEO_TYPE_ATV" || musicType === "MUSIC_VIDEO_TYPE_OMV";
+	}
+
+	private async fetchYouTubeMusicItem(videoId: string): Promise<any | null> {
+		if (!videoId || typeof (this.client as any)?.music?.getUpNext !== "function") {
+			return null;
+		}
+		try {
+			const queue: any = await (this.client as any).music.getUpNext(videoId, false);
+			const contents = queue?.contents;
+			if (!contents) return null;
+
+			for (const node of contents) {
+				const item = node as { type?: string; primary?: unknown };
+				const candidate = (item?.type === "PlaylistPanelVideoWrapper" ? item.primary : item) as any;
+				const candidateId = candidate?.video_id ?? candidate?.id ?? candidate?.endpoint?.payload?.videoId;
+				if ((candidate?.type === "PlaylistPanelVideo" || candidateId) && String(candidateId) === videoId) {
+					return this.isMusicVideoItem(candidate) ? candidate : null;
+				}
+			}
+			return null;
+		} catch (error) {
+			this.debug(`YTMUSIC metadata lookup failed for ${videoId}:`, error);
+			return null;
+		}
+	}
+
+	private async searchYouTubeMusic(query: string, requestedBy: string): Promise<Track[]> {
+		if (typeof (this.client as any)?.music?.search !== "function") {
+			return [];
+		}
+		try {
+			const cleanQuery = query.replace(/^(?:youtube|yt):/i, "").trim();
+			const res: any = await (this.client as any).music.search(cleanQuery, { type: "song" });
+			const items: any[] = res?.songs?.contents ?? res?.contents ?? [];
+			const limit = this.options.searchLimit ?? 10;
+			const tracks: Track[] = [];
+			for (const item of items) {
+				if (tracks.length >= limit) break;
+				if (!item?.id && !item?.video_id) continue;
+				tracks.push(this.buildTrack(item, requestedBy));
+			}
+			return tracks;
+		} catch (error) {
+			this.debug(`YTMUSIC search failed for "${query}":`, error);
+			return [];
+		}
+	}
+
 	// Build a Track from various YouTube object shapes (search item, playlist item, watch_next feed, basic_info, info)
 	private buildTrack(raw: any, requestedBy: string, extra?: { playlist?: string }): Track {
 		// NaN must be excluded here: youtubei.js's PlaylistVideo always sets `duration.seconds`
@@ -337,25 +396,44 @@ export class YouTubePlugin extends BasePlugin {
 			raw?.thumbnail?.[0]?.url,
 			raw?.thumbnail?.url,
 			raw?.thumbnail?.thumbnails?.[0]?.url,
+			raw?.thumbnail?.contents?.[0]?.url,
 			raw?.content_image?.image?.[0]?.url,
 			raw?.basic_info?.thumbnail?.[0]?.url,
 			raw?.basic_info?.thumbnail?.[raw?.basic_info?.thumbnail?.length - 1]?.url,
 			raw?.thumbnails?.[raw?.thumbnails?.length - 1]?.url,
 		);
 
-		const author = pickFirst(
-			raw?.author?.name,
-			raw?.author,
-			raw?.channel?.name,
-			raw?.owner?.name,
-			raw?.basic_info?.author,
+		const rawArtists: string[] =
 			Array.isArray(raw?.artists) ?
 				raw.artists
-					.map((a: any) => a?.name)
-					.filter(Boolean)
-					.join(", ")
-			:	undefined,
+					.map((a: any) => (typeof a === "string" ? a.trim() : a?.name?.trim()))
+					.filter((name: unknown): name is string => typeof name === "string" && name.length > 0)
+			:	[];
+
+		const channel = pickFirst(
+			raw?.channel?.name,
+			raw?.owner?.name,
+			raw?.author?.name,
+			typeof raw?.author === "string" ? raw.author : undefined,
+			raw?.basic_info?.author,
 		);
+
+		const isMusic = Boolean(
+			this.isMusicVideoItem(raw) ||
+			raw?.type === "MusicResponsiveListItem" ||
+			(raw?.type !== "PlaylistPanelVideo" && rawArtists.length > 0),
+		);
+		const author = isMusic && rawArtists.length > 0 ? rawArtists.join(", ") : channel;
+		const musicMeta: YouTubeMusicMetadata | undefined =
+			isMusic ?
+				{
+					title: String(title),
+					artists: rawArtists,
+					...(rawArtists.length > 0 ? { artist: rawArtists.join(", ") } : {}),
+					...(channel ? { channel: String(channel) } : {}),
+					source: "youtube_music",
+				}
+			:	undefined;
 
 		const views = pickFirst(
 			raw?.view_count,
@@ -366,17 +444,6 @@ export class YouTubePlugin extends BasePlugin {
 		);
 
 		const url = pickFirst(raw?.url, id ? `https://www.youtube.com/watch?v=${id}` : undefined);
-
-		// this.debug("Track build:", {
-		// 	id: String(id),
-		// 	title: String(title),
-		// 	url: String(url),
-		// 	duration,
-		// 	thumbnail: thumb,
-		// 	requestedBy,
-		// 	source: this.name,
-		// 	metadata: raw.metadata,
-		// });
 
 		const isLive = Boolean(raw?.is_live ?? raw?.basic_info?.is_live ?? duration === 0);
 
@@ -391,6 +458,9 @@ export class YouTubePlugin extends BasePlugin {
 			isLive,
 			metadata: {
 				author,
+				...(channel ? { channel: String(channel) } : {}),
+				...(isMusic && rawArtists.length > 0 ? { artists: rawArtists } : {}),
+				...(musicMeta ? { music: musicMeta } : {}),
 				views,
 				isLive,
 				...(extra?.playlist ? { playlist: extra.playlist } : {}),
@@ -557,7 +627,14 @@ export class YouTubePlugin extends BasePlugin {
 
 			if (videoId) {
 				try {
-					// Get the specific video info directly (fast basic_info lookup first)
+					// Prioritize YouTube Music queue metadata first, then fall back to standard YouTube client
+					const musicItem = await this.fetchYouTubeMusicItem(videoId);
+					if (musicItem) {
+						const track = this.buildTrack(musicItem, requestedBy);
+						this.debug("Track created (music):", track);
+						return { tracks: [track] };
+					}
+
 					const info: any =
 						(await this.client.getBasicInfo(videoId, { client: this.options.searchClientType || "WEB" }).catch(() => null)) ||
 						(await this.client.getInfo(videoId, { client: this.options.searchClientType || "WEB" }));
@@ -585,6 +662,12 @@ export class YouTubePlugin extends BasePlugin {
 
 		// Rest of the method for non-URL queries...
 		if (this.canHandle(query) === false) return { tracks: [] };
+
+		// Prioritize YouTube Music song search first, then fall back to standard video search
+		const musicTracks = await this.searchYouTubeMusic(query, requestedBy);
+		if (musicTracks.length > 0) {
+			return { tracks: musicTracks };
+		}
 
 		// Text search → return up to 10 video tracks
 		const res: any = await this.client.search(query, {
@@ -1681,26 +1764,25 @@ export class YouTubePlugin extends BasePlugin {
 					recreate: async (position: number, recreateSignal?: AbortSignal) => {
 						const startTimeMs =
 							typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
-				
-							const res = await createSabrVideoStream(
-								id,
-								this.client,
-								{
-									videoPreferences: {
-										quality: "1080p",
-										preferredVideoCodec: "h264" as const,
-										...this.options?.videoPreferences,
-									},
-									audioPreferences: {
-										preferredAudioCodec: "opus" as const,
-										...this.options?.audioPreferences,
-									},
-									startTimeMs,
-								} as any,
-								recreateSignal,
-							);
-							return res.stream;
-				
+
+						const res = await createSabrVideoStream(
+							id,
+							this.client,
+							{
+								videoPreferences: {
+									quality: "1080p",
+									preferredVideoCodec: "h264" as const,
+									...this.options?.videoPreferences,
+								},
+								audioPreferences: {
+									preferredAudioCodec: "opus" as const,
+									...this.options?.audioPreferences,
+								},
+								startTimeMs,
+							} as any,
+							recreateSignal,
+						);
+						return res.stream;
 					},
 				};
 			} catch (err) {

@@ -396,8 +396,7 @@ export class lyricsExt extends BaseExtension {
 
 		const rawTitle = String(track.title || "");
 		const meta = (track.metadata || {}) as Record<string, any>;
-		const author = meta.author as string | undefined;
-		const { title, artist } = this.deriveArtistAndTitle(rawTitle, author);
+		const { title, artist } = this.resolveTrackQuery(track, rawTitle, meta, !!use.sanitizeTitle);
 		const duration = this.normalizeDuration(track.duration);
 		const isrc = this.extractISRC(track);
 		const trackIds = this.extractTrackIds(track);
@@ -1684,14 +1683,102 @@ export class lyricsExt extends BaseExtension {
 	}
 
 	// --- Helpers ---
-	private deriveArtistAndTitle(rawTitle: string, metadataAuthor?: string) {
+	private resolveTrackQuery(
+		track: Track,
+		rawTitle: string,
+		meta: Record<string, any>,
+		sanitizeTitle: boolean,
+	): { artist: string; title: string } {
+		const music = meta.music && typeof meta.music === "object" ? (meta.music as Record<string, any>) : undefined;
+		const metaArtists =
+			Array.isArray(meta.artists) ?
+				meta.artists
+					.map((a: any) => (typeof a === "string" ? a.trim() : a?.name?.trim()))
+					.filter(Boolean)
+					.join(", ")
+			:	undefined;
+
+		if (music) {
+			const musicArtists =
+				Array.isArray(music.artists) ?
+					music.artists
+						.map((a: any) => (typeof a === "string" ? a.trim() : a?.name?.trim()))
+						.filter(Boolean)
+						.join(", ")
+				:	undefined;
+			const musicArtist = (typeof music.artist === "string" && music.artist.trim()) || musicArtists || "";
+			const musicTitle =
+				(typeof music.cleanTitle === "string" && music.cleanTitle.trim()) ||
+				(typeof music.title === "string" && music.title.trim()) ||
+				"";
+
+			if (music.source === "youtube_music" && musicTitle) {
+				const finalTitle = sanitizeTitle ? this.cleanTitle(musicTitle) || musicTitle : musicTitle;
+				const finalArtist = musicArtist.replace(/\s*-\s*Topic$/i, "").trim();
+				return { title: finalTitle, artist: finalArtist };
+			}
+
+			if (musicTitle) {
+				const fallbackAuthor =
+					musicArtist ||
+					metaArtists ||
+					(typeof meta.author === "string" && meta.author !== music.channel ? meta.author : undefined);
+				return this.deriveArtistAndTitle(musicTitle, fallbackAuthor, sanitizeTitle);
+			}
+		}
+
+		const fallbackAuthor = metaArtists || (meta.author as string | undefined) || (track.author as string | undefined);
+		return this.deriveArtistAndTitle(rawTitle, fallbackAuthor, sanitizeTitle);
+	}
+
+	private isNoiseSegment(segment: string): boolean {
+		const s = segment.trim();
+		if (!s) return true;
+		return /^(?:album\b|track\s*(?:no\.?|#)?\s*\d+|disc\s*\d+|cd\s*\d+|ep\b|ost\b|official\s+(?:music\s+)?(?:video|audio)|lyric(?:s)?\s+video|mv\b|full\b|hd\b|4k\b)/i.test(
+			s,
+		);
+	}
+
+	private segmentMatchesArtist(segment: string, artist: string): boolean {
+		const normSeg = this.normalizeMatchText(segment);
+		const normArt = this.normalizeMatchText(artist);
+		if (!normSeg || !normArt) return false;
+		return normSeg === normArt || normSeg.includes(normArt) || normArt.includes(normSeg);
+	}
+
+	private deriveArtistAndTitle(rawTitle: string, metadataAuthor?: string, sanitizeTitle = Boolean(this.options.sanitizeTitle)) {
 		let artist = (metadataAuthor || "").trim();
 		let title = String(rawTitle || "").trim();
 
 		// Clean common channel suffixes
 		if (artist.endsWith(" - Topic")) artist = artist.replace(/\s*-\s*Topic$/i, "");
 
-		if (this.options.sanitizeTitle) {
+		if (sanitizeTitle && title.includes("|")) {
+			const segments = title
+				.split(/\s*\|\s*/)
+				.map((seg) => this.cleanTitle(seg))
+				.filter((seg) => seg && !this.isNoiseSegment(seg));
+
+			if (segments.length >= 2) {
+				if (artist) {
+					const nonArtist = segments.filter((seg) => !this.segmentMatchesArtist(seg, artist));
+					if (nonArtist.length > 0) {
+						title = nonArtist[0];
+					} else {
+						title = segments[0];
+					}
+				} else {
+					artist = segments[0];
+					title = segments[1];
+				}
+				return { artist: artist.trim(), title: title.trim() };
+			}
+			if (segments.length === 1) {
+				title = segments[0];
+			}
+		}
+
+		if (sanitizeTitle) {
 			title = this.cleanTitle(title);
 		}
 
@@ -1700,7 +1787,7 @@ export class lyricsExt extends BaseExtension {
 			const [maybeArtist, maybeTitle] = rawTitle.split(/\s-\s/, 2);
 			if (maybeArtist && maybeTitle) {
 				artist = maybeArtist.trim();
-				title = this.options.sanitizeTitle ? this.cleanTitle(maybeTitle) : maybeTitle.trim();
+				title = sanitizeTitle ? this.cleanTitle(maybeTitle) : maybeTitle.trim();
 			}
 		}
 
@@ -1711,19 +1798,27 @@ export class lyricsExt extends BaseExtension {
 	}
 
 	private cleanTitle(t: string): string {
-		let s = t;
-		// Remove content in (), [], {}
-		s = s.replace(/\s*[\[(\{][^\]\)\}]*[\])\}]\s*/g, " ");
-		// Remove common noise
-		s = s.replace(/\b(official\s+video|official\s+music\s+video|lyrics?|visualizer|audio only|HD|4K)\b/gi, "");
-		s = s.replace(/lyrics|mv|full|official|music|video/gi, "").replace(/ft/gi, "feat");
-
-		// Collapse ft./feat. segments to keep main title
-		s = s.replace(/\b(ft\.?|feat\.?)\s+[^-–|]+/gi, "");
-		// Simplify separators
-		s = s.replace(/[|•·~]+/g, " ");
-		// Normalize whitespace
-		s = s.replace(/\s{2,}/g, " ").trim();
+		let s = t.normalize("NFKC");
+		// Strip parenthetical/bracketed tags
+		s = s.replace(/\s*(?:\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\})\s*/g, " ");
+		// Strip trailing "- Track No.4", "- Remaster...", "- Official Video" suffixes
+		s = s.replace(
+			/\s+-\s+(?:track\s*(?:no\.?|#)?\s*\d+|(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?|official\s+(?:music\s+)?(?:video|audio)|lyric(?:s)?\s+video|mv|visualizer)\s*$/i,
+			"",
+		);
+		// Strip standalone media/quality labels
+		s = s.replace(
+			/\b(?:official\s+(?:music\s+)?video|official\s+audio|lyric(?:s)?\s+video|music\s+video|lyrics?|visualizer|audio\s+only|full\s+(?:album|mv|audio|video)|mv|hd|4k)\b/gi,
+			"",
+		);
+		// Strip trailing featuring clauses
+		s = s.replace(/\b(?:ft\.?|feat\.?|featuring)\s+[^|\-–]+/gi, "");
+		// Normalize separators and trim edges
+		s = s
+			.replace(/[|•·~]+/g, " ")
+			.replace(/\s{2,}/g, " ")
+			.replace(/^[\s\-]+|[\s\-]+$/g, "")
+			.trim();
 		return s;
 	}
 

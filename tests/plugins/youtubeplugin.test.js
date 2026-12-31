@@ -369,3 +369,147 @@ test("YouTube Mix search uses YTMUSIC getUpNext and keeps anchor first without d
 		["AnS-r3ay9a8", "mixitem0001"],
 	);
 });
+
+test("YouTube buildTrack prioritizes artists over channel and populates metadata.music", () => {
+	const plugin = Object.create(YouTubePlugin.prototype);
+	const track = plugin.buildTrack(
+		{
+			id: "boKJ5XDs_mY",
+			title: "LƯU NIÊN (Official Music Video)",
+			duration: { seconds: 238 },
+			author: { name: "J97 Official Channel" },
+			artists: [{ name: "Jack - J97" }],
+		},
+		"user1",
+	);
+
+	assert.equal(track.metadata.author, "Jack - J97");
+	assert.equal(track.metadata.channel, "J97 Official Channel");
+	assert.deepEqual(track.metadata.artists, ["Jack - J97"]);
+	assert.equal(track.metadata.music.title, "LƯU NIÊN (Official Music Video)");
+	assert.equal(track.metadata.music.artist, "Jack - J97");
+	assert.equal(track.metadata.music.source, "youtube_music");
+});
+
+test("YouTube search prioritizes YTMUSIC for URL and text search, then falls back to regular client", async () => {
+	const plugin = Object.create(YouTubePlugin.prototype);
+	plugin.options = {};
+	plugin.ready = Promise.resolve();
+	plugin.debug = () => {};
+
+	let basicInfoCalled = false;
+	let videoSearchCalled = false;
+	plugin.client = {
+		getBasicInfo: async (id) => {
+			basicInfoCalled = true;
+			return {
+				basic_info: {
+					id,
+					title: id === "nxnn0pZJN8M" ? "Full 1 - 10 | Mỗi Giây Tăng Một Năm Tu Vi | Đại Sư Huynh" : "Fallback Video",
+					duration: 120,
+					author: id === "nxnn0pZJN8M" ? "Đại Sư Huynh" : "Channel Name",
+				},
+			};
+		},
+		music: {
+			getUpNext: async (id) => {
+				if (id === "boKJ5XDs_mY") {
+					return {
+						contents: [
+							{
+								type: "PlaylistPanelVideo",
+								video_id: "boKJ5XDs_mY",
+								title: { text: "LƯU NIÊN" },
+								artists: [{ name: "Jack - J97" }],
+								duration: { seconds: 238 },
+								endpoint: {
+									payload: {
+										watchEndpointMusicSupportedConfigs: {
+											watchEndpointMusicConfig: { musicVideoType: "MUSIC_VIDEO_TYPE_ATV" },
+										},
+									},
+								},
+							},
+						],
+					};
+				}
+				if (id === "nxnn0pZJN8M") {
+					return {
+						contents: [
+							{
+								type: "PlaylistPanelVideo",
+								video_id: "nxnn0pZJN8M",
+								title: { text: "Full 1 - 10 | Mỗi Giây Tăng Một Năm Tu Vi | Đại Sư Huynh" },
+								artists: [{ name: "Đại Sư Huynh" }],
+								duration: { seconds: 3357 },
+								endpoint: {
+									payload: {
+										watchEndpointMusicSupportedConfigs: {
+											watchEndpointMusicConfig: { musicVideoType: "MUSIC_VIDEO_TYPE_UGC" },
+										},
+									},
+								},
+							},
+						],
+					};
+				}
+				return { contents: [] };
+			},
+			search: async (q) => {
+				if (q === "lưu niên") {
+					return {
+						songs: {
+							contents: [
+								{
+									type: "MusicResponsiveListItem",
+									id: "boKJ5XDs_mY",
+									title: "LƯU NIÊN",
+									artists: [{ name: "Jack - J97" }],
+									duration: { seconds: 238 },
+								},
+							],
+						},
+					};
+				}
+				return { songs: { contents: [] } };
+			},
+		},
+		search: async () => {
+			videoSearchCalled = true;
+			return {
+				videos: [{ id: "vid999", title: "Normal Search Video", duration: { seconds: 90 }, author: "Uploader" }],
+			};
+		},
+	};
+
+	// 1. URL hits music.getUpNext without calling getBasicInfo
+	const urlRes = await plugin.search("https://www.youtube.com/watch?v=boKJ5XDs_mY", "user1");
+	assert.equal(basicInfoCalled, false);
+	assert.equal(urlRes.tracks[0].title, "LƯU NIÊN");
+	assert.equal(urlRes.tracks[0].metadata.author, "Jack - J97");
+	assert.equal(urlRes.tracks[0].metadata.music.source, "youtube_music");
+
+	// 2. Regular UGC video in music.getUpNext falls back to getBasicInfo and does NOT get metadata.music
+	const ugcRes = await plugin.search("https://www.youtube.com/watch?v=nxnn0pZJN8M", "user1");
+	assert.equal(basicInfoCalled, true);
+	assert.equal(ugcRes.tracks[0].metadata.author, "Đại Sư Huynh");
+	assert.equal(ugcRes.tracks[0].metadata.music, undefined);
+	assert.equal(ugcRes.tracks[0].metadata.artists, undefined);
+
+	// 3. URL missing from music falls back to getBasicInfo without metadata.music
+	const urlFallbackRes = await plugin.search("https://www.youtube.com/watch?v=fallback123", "user1");
+	assert.equal(urlFallbackRes.tracks[0].title, "Fallback Video");
+	assert.equal(urlFallbackRes.tracks[0].metadata.music, undefined);
+
+	// 4. Text search hits music.search without calling regular client.search
+	const textRes = await plugin.search("lưu niên", "user1");
+	assert.equal(videoSearchCalled, false);
+	assert.equal(textRes.tracks[0].title, "LƯU NIÊN");
+	assert.equal(textRes.tracks[0].metadata.music.source, "youtube_music");
+
+	// 5. Text search with empty music results falls back to regular client.search without metadata.music
+	const textFallbackRes = await plugin.search("non music query", "user1");
+	assert.equal(videoSearchCalled, true);
+	assert.equal(textFallbackRes.tracks[0].title, "Normal Search Video");
+	assert.equal(textFallbackRes.tracks[0].metadata.music, undefined);
+});
