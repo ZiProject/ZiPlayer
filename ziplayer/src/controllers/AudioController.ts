@@ -10,7 +10,7 @@ import {
 import { Writable } from "node:stream";
 import prism from "prism-media";
 import { PcmCrossfadeMixer } from "../audio/PcmCrossfadeMixer";
-import { BusExecError, type Bus, type ExecContext } from "../bus";
+import { BusExecError, type Bus, type ExecContext, isBusExecError } from "../bus";
 import type { PlayerOptions, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 
@@ -490,6 +490,30 @@ export class AudioController {
 				slot.loadingTrack = null;
 				slot.pendingSeekMs = null;
 			}
+		});
+
+		// A failed reposition must not leave the end of the track suppressed, or the queue never advances.
+		this.bus.on("flow.error", (payload: { flow?: string; state?: PlayFlowState; error?: unknown }) => {
+			if (payload?.flow !== "stream.reposition") return;
+			// an aborted run was replaced by skip/stop/another seek, which owns the player now
+			const { error, state } = payload;
+			if (isBusExecError(error) && ["LANE_REPLACED", "ABORTED", "DISPOSED"].includes(error.code)) return;
+			const playerId = state?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			if (!playerId || !slot || state?.sessionId !== slot.sessionId) return;
+			slot.suppressEnd = false;
+			const dead = slot.audioPlayer.state.status === AudioPlayerStatus.Idle || (slot.mixer && slot.mixerSlotId === null);
+			// still playing: keep the old audio, its end will be reported as usual
+			if (!dead || !slot.activeTrack) return;
+			const track = slot.activeTrack;
+			slot.activeTrack = null;
+			slot.activeStream = null;
+			slot.activeResource = null;
+			void this.bus.try(
+				"track.end",
+				{ playerId, player: this.playerResolver?.(playerId), track, sessionId: slot.sessionId, reason: "error" },
+				{ playerId, source: "AudioController" },
+			);
 		});
 
 		this.bus.register("AudioController", "audio.play", async (ctx: ExecContext<PlayFlowState>) => {

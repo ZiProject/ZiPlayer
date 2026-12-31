@@ -7,48 +7,65 @@ Each flow is registered as an `exec` name on `Bus` via `FlowRegistry`.
 ## `play.request`
 
 ```text
-play.request
+play.request timeout=0ms
 ├─ input.normalize  [require]  <- PlayController
 ├─ if if#1
 │  ├─ then
 │  │  └─ search.resolve  [mode=first timeout=fn out=searchResult require]  <- ResolveController:after
 ├─ queue.add  [require]  <- QueueController
-├─ emit queued
-├─ if if#4
-│  ├─ then
-│  │  └─ conn.connect  <- flow:conn.connect
-└─ if if#5
+└─ if if:has-tracks
    ├─ then
-   │  └─ play.start  <- flow:play.start
+   │  ├─ emit queued
+   │  ├─ if if:voice-channel
+   │  │  ├─ then
+   │  │  │  └─ conn.connect  <- flow:conn.connect
+   │  └─ if if:play-start
+   │     ├─ then
+   │     │  └─ play.startOrSkip  [id=play.start]  <- FlowController
 ```
 
 ## `play.next`
 
 ```text
-play.next
+play.next timeout=0ms
 ├─ input.normalize  [require]  <- PlayController
 ├─ if if#1
 │  ├─ then
 │  │  └─ search.resolve  [mode=first timeout=fn out=searchResult require]  <- ResolveController:after
 ├─ queue.addNext  [require]  <- QueueController
-├─ emit queued
-├─ if if#4
-│  ├─ then
-│  │  └─ conn.connect  <- flow:conn.connect
-└─ if if#5
+└─ if if:has-tracks
    ├─ then
-   │  └─ play.start  <- flow:play.start
+   │  ├─ emit queued
+   │  ├─ if if:voice-channel
+   │  │  ├─ then
+   │  │  │  └─ conn.connect  <- flow:conn.connect
+   │  └─ if if:play-start
+   │     ├─ then
+   │     │  └─ play.startOrSkip  [id=play.start]  <- FlowController
+```
+
+## `play.related`
+
+```text
+play.related lane=related(replace)
+├─ related.get  [mode=parallel out=related]  <- (no handler)
+├─ queue.addRelated  <- QueueController
+├─ next.compute  [out=next]  <- QueueController
+└─ preload.run  [timeout=30000ms optional]  <- PreloadController?
 ```
 
 ## `play.start`
 
 ```text
 play.start lane=play(replace)
+├─ session.begin  [optional]  <- AudioController
 ├─ idle.cancel  [optional]  <- PresenceController
 ├─ track.load  [timeout=10000ms]  <- ResolveController
-├─ par playback  [join=all required=main timeout=120000ms]
+├─ par playback  [join=required required=main timeout=120000ms]
 │  ├─ branch main (required)
-│  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- StreamController?
+│  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- PreloadController?, StreamController?
+│  │  ├─ session.validate  [require]  <- FlowController
+│  │  ├─ seek.syncPending  [optional]  <- AudioController
 │  │  ├─ stream.commit  <- StreamController
 │  │  ├─ stream.filter  [out=stream when]  <- StreamController
 │  │  ├─ resource.create  [out=resource require]  <- AudioController
@@ -57,44 +74,47 @@ play.start lane=play(replace)
 │  │  ├─ fade.watch  [timeout=0ms optional]  <- FadeController?
 │  │  └─ recovery.watch  [optional]  <- RecoveryController?
 │  └─ branch related
-│     ├─ related.get  [mode=parallel out=related]  <- (no handler)
-│     ├─ queue.addRelated  <- QueueController
-│     ├─ next.compute  [out=next]  <- QueueController
-│     └─ preload.run  [timeout=30000ms optional]  <- PreloadController?
+│     └─ play.related  [optional]  <- flow:play.related
 └─ analytics.track  [optional]  <- (no handler)
 ```
 
 ## `track.end`
 
 ```text
-track.end
+track.end timeout=0ms
 ├─ session.validate  [out=valid require]  <- FlowController
 └─ if if#1
    ├─ then
    │  ├─ stream.destroy  [optional]  <- StreamController
    │  ├─ next.pick  [out=track]  <- QueueController
-   │  └─ if if#2
-   │     ├─ then
-   │     │  └─ play.start  <- flow:play.start
-   │     └─ else
-   │        ├─ idle.begin  <- PresenceController
-   │        └─ emit queue.ended
+   │  └─ play.startOrSkip  [id=track.advance]  <- FlowController
 ```
 
 ## `stream.reposition`
 
 ```text
 stream.reposition lane=stream(replace)
-├─ stream.recreate  [out=stream optional]  <- StreamController
-├─ if if#1
+├─ recovery.disarm  [optional]  <- RecoveryController?
+├─ if if:remote-seek
 │  ├─ then
-│  │  ├─ stream.destroy  [optional]  <- StreamController
-│  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- StreamController?
-│  │  └─ stream.commit  <- StreamController
-├─ stream.filter  [out=stream when]  <- StreamController
-├─ resource.create  [out=resource require]  <- AudioController
-├─ audio.play  [require]  <- AudioController
-└─ fade.in  [timeout=0ms optional]  <- FadeController?
+│  │  └─ remote.seek  [out=remoteSeeked optional]  <- AudioController
+└─ if if:reposition-local
+   ├─ then
+   │  ├─ audio.suppressEnd  [optional]  <- AudioController
+   │  ├─ stream.recreate  [out=stream optional]  <- StreamController
+   │  ├─ if if:stream-get
+   │  │  ├─ then
+   │  │  │  ├─ stream.get  [mode=first timeout=fn out=stream require]  <- PreloadController?, StreamController?
+   │  │  │  ├─ code stream.ensure
+   │  │  │  ├─ session.validate  [require]  <- FlowController
+   │  │  │  ├─ stream.destroy  [optional]  <- StreamController
+   │  │  │  └─ stream.commit  <- StreamController
+   │  ├─ session.validate  [id=session.validate:afterGet require]  <- FlowController
+   │  ├─ stream.filter  [out=stream when]  <- StreamController
+   │  ├─ resource.create  [out=resource require]  <- AudioController
+   │  ├─ audio.play  [require]  <- AudioController
+   │  ├─ fade.in  [timeout=0ms optional]  <- FadeController?
+   │  └─ recovery.watch  [optional]  <- RecoveryController?
 ```
 
 ## `seek`
@@ -105,8 +125,15 @@ seek lane=seek(replace)
 ├─ code seek.validate
 └─ if if#2
    ├─ then
-   │  ├─ stream.reposition  <- flow:stream.reposition
-   │  └─ emit track.seeked
+   │  ├─ if if:seek-loading
+   │  │  ├─ then
+   │  │  │  └─ seek.pending  [out=ok]  <- AudioController
+   │  ├─ if if:seek-active
+   │  │  ├─ then
+   │  │  │  └─ stream.reposition  <- flow:stream.reposition
+   │  └─ if if:seek-emit
+   │     ├─ then
+   │     │  └─ emit track.seeked
 ```
 
 ## `filter.apply`
@@ -132,7 +159,7 @@ filter.apply lane=filter(queue)
 
 ```text
 conn.connect
-├─ conn.create  [mode=first out=connection require]  <- ConnectionController, ConnectionController
+├─ conn.create  [mode=first out=connection require]  <- ConnectionController, ConnectionController, ConnectionController:after
 ├─ conn.subscribe  [require]  <- ConnectionController
 └─ presence.watch  [optional]  <- PresenceController?
 ```

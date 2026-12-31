@@ -399,9 +399,9 @@ export class Player extends EventEmitter {
 				}
 				const position = qEntry.restoredPosition ?? 0;
 				qEntry.restoredPosition = undefined;
-				await this.host.flows.run(
-					"play.start",
-					{ playerId: this._id, player: this.handle(), track: target, ...(position > 0 ? { position } : {}) },
+				await this.host.bus.exec(
+					"play.startOrSkip",
+					{ playerId: this._id, player: this.handle(), track: target, fallback: false, ...(position > 0 ? { position } : {}) },
 					{ playerId: this._id, signal: options.signal },
 				);
 				return {
@@ -471,9 +471,9 @@ export class Player extends EventEmitter {
 				return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 			}
 			await this.host.bus.exec("play.clearPause", { playerId: this._id });
-			await this.host.flows.run(
-				"play.start",
-				{ playerId: this._id, player: this.handle(), track: next },
+			await this.host.bus.exec(
+				"play.startOrSkip",
+				{ playerId: this._id, player: this.handle(), track: next, fallback: false },
 				{ playerId: this._id, signal: options.signal },
 			);
 			return {

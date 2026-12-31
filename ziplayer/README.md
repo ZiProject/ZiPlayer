@@ -355,10 +355,9 @@ Built-in flows registered on `manager.flows`:
   - `main` _(required)_: `stream.get` → `session.validate` → `seek.syncPending` → `stream.commit` → `stream.filter` →
     `resource.create` → `audio.play` → `fade.in` → `fade.watch` → `recovery.watch`
   - `related`: `play.related`
-- `track.end`: `session.validate` → `stream.destroy` → `next.pick` → `track.advance` (`play.start` or `idle.begin` + emit
-  `queue.ended`)
-- `stream.reposition` _(lane `stream`, policy `replace`)_: `audio.suppressEnd` → `stream.recreate` / fallback (`stream.destroy` →
-  `stream.get` → `session.validate` → `stream.commit`) → `session.validate:afterGet` → `stream.filter` → `resource.create` →
+- `track.end`: `session.validate` → `stream.destroy` → `next.pick` → `track.advance` (`play.startOrSkip`)
+- `stream.reposition` _(lane `stream`, policy `replace`)_: `audio.suppressEnd` → `stream.recreate` / fallback (`stream.get` →
+  `stream.ensure` → `session.validate` → `stream.destroy` → `stream.commit`) → `session.validate:afterGet` → `stream.filter` → `resource.create` →
   `audio.play` → `fade.in`
 - `seek` _(lane `seek`, policy `replace`)_: `playback.position` → `seek.validate` → (`seek.pending` or `stream.reposition`) → emit
   `track.seeked`
@@ -535,7 +534,7 @@ Listen to events on `PlayerManager` (`manager.on(event, ...)`):
 | `preload`               | `{ enabled?, autoDisableInLowPerformance? }`          | —                | Preload next track configuration                       |
 | `crossfade`             | `{ enabled?, autoEnable?, durationMs?, ... }`         | —                | Crossfade transition configuration                     |
 | `smartTransition`       | `{ enabled?, genreAware?, beatAlign?, ... }`          | —                | Smart transition duration & beat-alignment options     |
-| `antiStuck`             | `{ enabled?, maxRetries?, stuckTimeoutMs?, ... }`     | —                | Stall detection and retry configuration                |
+| `antiStuck`             | `{ enabled?, maxRetries?, controlledSkipThreshold?, ... }`     | —                | Stall detection and retry configuration                |
 | `loudnessNormalization` | `{ enabled?, targetLUFS?, maxBoostDb?, ... }`         | —                | Loudness normalization settings                        |
 | `tts`                   | `{ createPlayer?, interrupt?, volume?, maxTimeTts? }` | —                | TTS playback settings                                  |
 | `extensions`            | `any[] \| string[]`                                   | `[]`             | Extensions attached to this player                     |

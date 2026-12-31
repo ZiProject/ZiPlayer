@@ -22,7 +22,6 @@ export const streamRepositionFlow: FlowDef = flow("stream.reposition")
 					(s) => !s.stream,
 					(b) =>
 						b
-							.exec("stream.destroy", { optional: true })
 							.exec("stream.get", {
 								mode: "first",
 								require: true,
@@ -30,7 +29,14 @@ export const streamRepositionFlow: FlowDef = flow("stream.reposition")
 								in: (s) => ({ ...s, usePreload: false }),
 								timeoutMs: (s) => s.player?.options?.extractorTimeout,
 							})
+							.code("stream.ensure", {
+								run: (ctx) => {
+									if (!ctx.state.stream) throw new Error(`No stream available for "${ctx.state.track?.title ?? "unknown"}"`);
+								},
+							})
 							.exec("session.validate", { require: true })
+							// the old stream is only dropped once a replacement exists: a failed fetch leaves playback untouched
+							.exec("stream.destroy", { optional: true })
 							.exec("stream.commit"),
 					undefined,
 					"if:stream-get",

@@ -110,6 +110,7 @@ export {
 	validateOpusPacketFraming,
 } from "./audio/OpusSourceAdapter";
 export type { CreateOpusAudioResourceOptions } from "./audio/OpusSourceAdapter";
+export { normalizeStreamInfo } from "./utils/streaminfo";
 export { StreamManager } from "./structures/StreamManager";
 export { PlayerQueue } from "./structures/PlayerQueue";
 export { PlayerFilter } from "./structures/PlayerFilter";

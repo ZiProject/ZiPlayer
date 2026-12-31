@@ -53,7 +53,7 @@ Before filing a feature request, please search existing issues to avoid duplicat
 
 ```
 root
-├─ core/         # Player core (managers, queue, events, types)
+├─ ziplayer/     # Player core (managers, queue, events, types)
 ├─ plugins/      # First‑party plugins and examples for new sources
 ├─ examples/     # Example bots and usage demos
 ├─ .github/      # Issue & PR templates, workflows
@@ -98,7 +98,7 @@ npm run build
 npm run format
 ```
 
-> If a script is missing, check each package (`core`, each plugin) for its own `package.json` scripts.
+> If a script is missing, check each package (`ziplayer`, each plugin) for its own `package.json` scripts.
 
 ---
 

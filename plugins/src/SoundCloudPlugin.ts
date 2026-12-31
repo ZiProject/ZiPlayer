@@ -369,7 +369,7 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * }
 	 */
 	async getFallback(track: Track): Promise<StreamInfo> {
-		const trackfall = await this.search(track.title, track.requestedBy);
+		const trackfall = await this.search(track.title, track.requestedBy ?? "");
 		const fallbackTrack = trackfall.tracks?.[0];
 		if (!fallbackTrack) {
 			throw new Error(`No fallback track found for ${track.title}`);

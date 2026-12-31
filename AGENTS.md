@@ -1,16 +1,16 @@
 # ZiPlayer repository guide for coding agents
 
 Read the root [`README.md`](README.md) for public setup and player workflows. For core API use and internal architecture, read
-[`core/AGENTS.md`](core/AGENTS.md). The core package's agent guide is included in the published `ziplayer` package.
+[`ziplayer/AGENTS.md`](ziplayer/AGENTS.md). The core package's agent guide is included in the published `ziplayer` package.
 
 ## Repository structure
 
-- `core/src/` contains the player facade, manager, controllers, stream handling, audio subscribers, and public exports. Edit
-  source here; `core/dist/` is generated.
+- `ziplayer/src/` contains the player facade, manager, controllers, stream handling, audio subscribers, and public exports. Edit
+  source here; `ziplayer/dist/` is generated.
 - `plugins/`, `extensions/`, `infinity/`, `adapters/`, and `net/` are separate integration packages.
 - `client/` is the browser Opus receiver package. Keep its browser entry free of Node.js APIs.
 - `examples/13-web-gateway/` is the runnable ZiPlayer + authenticated WebSocket gateway + browser playback example.
-- `docs/` contains player event flow and event debugging references (`PLAYER_EVENT_FLOW.md`, `PLAYER_EVENT_DEBUG.md`).
+- `docs/FLOWS.md` is the generated flow reference (`node scripts/generate-flows-doc.mjs`, after building core).
 - `tests/` contains core regression tests; each package can also provide focused tests.
 
 ## User-facing behavior
@@ -44,4 +44,4 @@ Read the root [`README.md`](README.md) for public setup and player workflows. Fo
 - `npm test --prefix client` checks browser protocol validation and frame decoding.
 - `npm run test:integration` runs plugin/extension integration tests when relevant.
 - Use `npx prettier --check <changed paths>` and `git diff --check` for changed source and documentation.
-- Do not edit generated `core/dist/` files directly.
+- Do not edit generated `ziplayer/dist/` files directly.

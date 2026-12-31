@@ -385,7 +385,7 @@ test("track.end emits playerError and skips to the track after when next stream.
 	});
 	const mgr = new PlayerManager({ plugins: [plugin] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-track-end");
+	const player = await mgr.create("g-track-end", { antiStuck: { maxRetries: 0 } });
 
 	const errors = [];
 	player.on("playerError", (err, track) => errors.push({ msg: err.message, id: track?.id }));
@@ -753,7 +753,11 @@ test("track.end with loop=track or loop=queue caps consecutive stream failures a
 	});
 	const mgr = new PlayerManager({ plugins: [plugin] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-loop-fail", { preload: { enabled: false }, leaveOnEnd: false });
+	const player = await mgr.create("g-loop-fail", {
+		preload: { enabled: false },
+		leaveOnEnd: false,
+		antiStuck: { maxRetries: 0 },
+	});
 
 	await player.play([makeTrack("a"), makeTrack("b")]);
 	await player.loop("queue");
@@ -844,14 +848,21 @@ test("loadingTrack is cleared when play.start fails so seek() and pause() return
 	});
 	const mgr = new PlayerManager({ plugins: [plugin] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-load-fail-clear", { preload: { enabled: false }, leaveOnEnd: false });
+	const player = await mgr.create("g-load-fail-clear", {
+		preload: { enabled: false },
+		leaveOnEnd: false,
+		antiStuck: { maxRetries: 0 },
+	});
 
 	let seeked = false;
 	player.on("seek", () => {
 		seeked = true;
 	});
 
-	await assert.rejects(() => player.play(makeTrack("a")), /streamInfo\.stream is required|stream failed/);
+	const errors = [];
+	player.on("playerError", (err) => errors.push(err));
+	await player.play(makeTrack("a"));
+	assert.equal(errors.length, 1);
 	assert.equal(mgr.controllers.audio.get("g-load-fail-clear")?.loadingTrack ?? null, null);
 	assert.equal(await player.seek(10_000), false);
 	assert.equal(seeked, false);

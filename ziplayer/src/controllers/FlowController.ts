@@ -3,13 +3,15 @@ import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
 
 /**
- * Handles `session.validate`, `skip`, and `previous`.
+ * Handles `session.validate`, `play.startOrSkip`, `skip`, and `previous`.
  */
 export class FlowController {
 	public constructor(
 		private readonly bus: Bus,
 		private readonly audio: AudioController,
 	) {
+		// these span several start attempts; every attempt keeps its own limit
+		for (const name of ["skip", "previous", "play.startOrSkip"]) this.bus.setDefaults(name, { timeoutMs: 0 });
 		this.register();
 	}
 
@@ -39,6 +41,53 @@ export class FlowController {
 			return true;
 		});
 
+		// Start `track`, retrying it (antiStuck) and then moving on through the queue. Resolves the track that started, or
+		// null. With `fallback: false` (continuing playback) a track that cannot start throws instead.
+		this.bus.register("FlowController", "play.startOrSkip", async (ctx: ExecContext<PlayFlowState & { fallback?: boolean }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return null;
+			const { fallback = true, ...input } = ctx.input;
+			const antiStuck = input.player?.options?.antiStuck;
+			const retries = antiStuck?.enabled === false ? 0 : (antiStuck?.maxRetries ?? 2);
+			const retryDelayMs = antiStuck?.retryDelayMs ?? 1000;
+			const threshold = Math.max(1, antiStuck?.controlledSkipThreshold ?? 3);
+
+			let track = input.track ?? null;
+			for (let failures = 1; track; failures++) {
+				let failure: unknown;
+				for (let attempt = 0; attempt <= retries; attempt++) {
+					try {
+						await ctx.exec("play.start", { ...input, playerId, track });
+						return track;
+					} catch (error) {
+						if (ctx.signal.aborted) throw error;
+						if (isBusExecError(error) && ["LANE_REPLACED", "ABORTED", "DISPOSED"].includes(error.code)) throw error;
+						failure = error;
+					}
+					if (attempt < retries) {
+						const session = this.audio.get(playerId)?.sessionId;
+						await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+						// stop, skip or destroy while waiting: the player belongs to them now
+						if (ctx.signal.aborted || this.audio.get(playerId)?.sessionId !== session) return null;
+					}
+				}
+				if (!fallback) {
+					await ctx.exec("queue.clearCurrent", { playerId });
+					await ctx.exec("idle.begin", { playerId });
+					throw failure;
+				}
+				this.bus.emit(playerId, "track.error", { error: failure, track }, "FlowController");
+				if (failures >= threshold) {
+					await ctx.exec("queue.clearCurrent", { playerId });
+					break;
+				}
+				track = (await ctx.value("next.pick", { playerId, ignoreLoop: true })) ?? null;
+			}
+			await ctx.exec("idle.begin", { playerId });
+			this.bus.emit(playerId, "queue.ended", {}, "FlowController");
+			return null;
+		});
+
 		this.bus.register("FlowController", "skip", async (ctx: ExecContext<PlayFlowState & { index?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return null;
@@ -51,18 +100,12 @@ export class FlowController {
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
 			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
-			if (next) {
-				try {
-					await ctx.exec("play.start", { ...ctx.input, playerId, track: next });
-				} catch (err) {
-					if (isBusExecError(err) && err.code === "LANE_REPLACED") return null;
-					throw err;
-				}
-				return next;
+			try {
+				return await ctx.value("play.startOrSkip", { ...ctx.input, playerId, track: next ?? null });
+			} catch (err) {
+				if (isBusExecError(err) && err.code === "LANE_REPLACED") return null;
+				throw err;
 			}
-			await ctx.exec("idle.begin", { playerId });
-			this.bus.emit(playerId, "queue.ended", {}, "FlowController");
-			return null;
 		});
 
 		this.bus.register("FlowController", "previous", async (ctx: ExecContext<PlayFlowState>) => {
@@ -79,12 +122,11 @@ export class FlowController {
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
 			try {
-				await ctx.exec("play.start", { ...ctx.input, playerId, track: prev });
+				return await ctx.value("play.startOrSkip", { ...ctx.input, playerId, track: prev });
 			} catch (err) {
 				if (isBusExecError(err) && err.code === "LANE_REPLACED") return null;
 				throw err;
 			}
-			return prev;
 		});
 	}
 }

@@ -2,6 +2,7 @@ import { flow } from "../builder";
 import type { FlowDef } from "../types";
 
 export const playRequestFlow: FlowDef = flow("play.request")
+	.timeoutMs(0)
 	.exec("input.normalize", { require: true })
 	.if(
 		(s) => !s.track && (!Array.isArray(s.tracks) || s.tracks.length === 0),
@@ -30,7 +31,7 @@ export const playRequestFlow: FlowDef = flow("play.request")
 				)
 				.if(
 					(s) => !s.alreadyPlaying,
-					(b2) => b2.exec("play.start"),
+					(b2) => b2.exec("play.startOrSkip", { id: "play.start" }),
 					undefined,
 					"if:play-start",
 				),
