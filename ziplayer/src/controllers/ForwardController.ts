@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import type { ForwardHealthStatus } from "../types";
 import type { ConnectionController } from "./ConnectionController";
 
@@ -11,14 +11,12 @@ interface ForwardEntry {
  * Manages leader-follower audio forwarding (`forward.subscribe`).
  */
 export class ForwardController {
-	private readonly b: BusOwner;
 	private readonly entries = new Map<string, ForwardEntry>();
 
 	public constructor(
 		private readonly bus: Bus,
 		private readonly connections: ConnectionController,
 	) {
-		this.b = bus.owner("ForwardController");
 		this.register();
 	}
 
@@ -109,7 +107,7 @@ export class ForwardController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("ForwardController");
 		this.entries.clear();
 	}
 
@@ -134,7 +132,7 @@ export class ForwardController {
 		followerEntry.leaderId = leaderId;
 		leaderEntry.followers.add(followerId);
 
-		this.b.emit(followerId, "forward.started", { leaderId, followerId });
+		this.bus.emit(followerId, "forward.started", { leaderId, followerId }, "ForwardController");
 		return true;
 	}
 
@@ -155,23 +153,27 @@ export class ForwardController {
 				followerSlot.discordSub = followerSlot.discord.subscribe(followerSlot.audioPlayer) ?? null;
 			}
 		}
-		this.b.emit(followerId, "forward.ended", { leaderId, followerId, reason });
+		this.bus.emit(followerId, "forward.ended", { leaderId, followerId, reason }, "ForwardController");
 	}
 
 	private register(): void {
-		this.b.reg("forward.subscribe", (ctx: ExecContext<{ followerId?: string; leaderId: string }>) => {
+		this.bus.register("ForwardController", "forward.subscribe", (ctx: ExecContext<{ followerId?: string; leaderId: string }>) => {
 			const followerId = ctx.input?.followerId ?? ctx.playerId;
 			if (!followerId || !ctx.input?.leaderId) return false;
 			return this.subscribe(followerId, ctx.input.leaderId);
 		});
 
-		this.b.reg("forward.unsubscribe", (ctx: ExecContext<{ followerId?: string; reason?: string }>) => {
-			const followerId = ctx.input?.followerId ?? ctx.playerId;
-			if (!followerId) return;
-			this.unsubscribe(followerId, ctx.input?.reason);
-		});
+		this.bus.register(
+			"ForwardController",
+			"forward.unsubscribe",
+			(ctx: ExecContext<{ followerId?: string; reason?: string }>) => {
+				const followerId = ctx.input?.followerId ?? ctx.playerId;
+				if (!followerId) return;
+				this.unsubscribe(followerId, ctx.input?.reason);
+			},
+		);
 
-		this.b.reg("forward.status", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("ForwardController", "forward.status", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.input?.playerId ?? ctx.playerId;
 			return playerId ? this.getStatus(playerId) : undefined;
 		});

@@ -4,24 +4,28 @@ import { isBusExecError, type Bus } from "../bus";
 import type { ControllerSet, PlayerHandle } from "../controllers";
 import type { FlowRegistry } from "../flows";
 import type { WebAudioConnection } from "../output/WebAudioConnection";
-import type { LegacyPlayerFilter } from "../structures/LegacyPlayerFilter";
-import type { LegacyPlayerQueue } from "../structures/LegacyPlayerQueue";
-import type { FilterRunner } from "../structures/PlayerFilter";
-import { parseLoopMode } from "../structures/PlayerQueue";
+import type { FilterRunner, PlayerFilter } from "../structures/PlayerFilter";
+import { parseLoopMode, type PlayerQueue } from "../structures/PlayerQueue";
 import type {
-	 PlayerSession,
-	 PlayOptions,
-	 ProgressBarOptions,
-	 SaveOptions,
-	 SaveVideoOptions,
-	 SearchOptions,
-	 SearchResult,
-	 SourcePlugin,
-	 SourcePluginLike,
-	 Track,
-	 TrackMiddleware,
-	 Requester,
-	 VoiceChannel,
+	PlaybackMode,
+	AudioFilter,
+	ForwardHealthStatus,
+	LoopMode,
+	LoopModeInput,
+	PlayerOptions,
+	PlayerSession,
+	PlayOptions,
+	ProgressBarOptions,
+	SaveOptions,
+	SaveVideoOptions,
+	SearchOptions,
+	SearchResult,
+	SourcePlugin,
+	SourcePluginLike,
+	Track,
+	TrackMiddleware,
+	Requester,
+	VoiceChannel,
 } from "../types";
 
 export interface PlayerWebAudioRegistration {
@@ -179,7 +183,7 @@ export class Player extends EventEmitter {
 	}
 	public get connection(): VoiceConnection | null {
 		return this.host.controllers.connections.getDiscordConnection(this._id);
-	}	
+	}
 	public get connections(): Array<VoiceConnection | WebAudioConnection> {
 		const discord = this.connection;
 		return [...(discord ? [discord] : []), ...this.getWebAudioSubscribers()];
@@ -237,12 +241,12 @@ export class Player extends EventEmitter {
 	}
 
 	/** The queue object owned by `QueueController`. */
-	public get queue(): LegacyPlayerQueue {
+	public get queue(): PlayerQueue {
 		return this.host.controllers.queue.ensure(this._id);
 	}
 
 	/** The filter object owned by `StreamController`. */
-	public get filter(): LegacyPlayerFilter {
+	public get filter(): PlayerFilter {
 		return this.host.controllers.stream.filter(this._id).bind(this.runFilter);
 	}
 

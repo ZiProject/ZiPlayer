@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import type { SearchResult, Track, TrackMiddleware } from "../types";
 import type { PlayFlowState } from "./types";
 
@@ -6,7 +6,6 @@ import type { PlayFlowState } from "./types";
  * Normalizes `search.resolve` results into `state.tracks` / `state.track` and runs `trackMiddleware` in `track.load`.
  */
 export class ResolveController {
-	private readonly b: BusOwner;
 	private readonly middlewares = new Map<string, TrackMiddleware[]>();
 	private managerMiddlewares: TrackMiddleware[] = [];
 
@@ -14,7 +13,6 @@ export class ResolveController {
 		private readonly bus: Bus,
 		managerMiddlewares: TrackMiddleware[] = [],
 	) {
-		this.b = bus.owner("ResolveController");
 		this.managerMiddlewares = managerMiddlewares;
 		this.register();
 	}
@@ -39,7 +37,7 @@ export class ResolveController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("ResolveController");
 		this.middlewares.clear();
 	}
 
@@ -56,16 +54,20 @@ export class ResolveController {
 	}
 
 	private register(): void {
-		this.b.on("player.created", (payload: { trackMiddlewares?: TrackMiddleware[] | TrackMiddleware | undefined } | undefined, meta) => {
-			if (!meta || !meta.playerId) return;
-			if (payload?.trackMiddlewares) {
-				const middlewares = Array.isArray(payload.trackMiddlewares) ? payload.trackMiddlewares : [payload.trackMiddlewares];
-				this.attach(meta.playerId, middlewares);
-			}
-		});
+		this.bus.on(
+			"player.created",
+			(payload: { trackMiddlewares?: TrackMiddleware[] | TrackMiddleware | undefined } | undefined, meta) => {
+				if (!meta || !meta.playerId) return;
+				if (payload?.trackMiddlewares) {
+					const middlewares = Array.isArray(payload.trackMiddlewares) ? payload.trackMiddlewares : [payload.trackMiddlewares];
+					this.attach(meta.playerId, middlewares);
+				}
+			},
+		);
 
 		// Stage "after" on search.resolve: hydrate state.tracks / state.track from the winning SearchResult
-		this.b.reg(
+		this.bus.register(
+			"ResolveController",
 			"search.resolve",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const state = ctx.input;
@@ -90,12 +92,12 @@ export class ResolveController {
 			{ stage: "after", priority: -100 },
 		);
 
-		this.b.reg("track.load", async (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("ResolveController", "track.load", async (ctx: ExecContext<PlayFlowState>) => {
 			const state = ctx.input;
 			const track = state?.track;
 			if (!track) return undefined;
 			const playerId = ctx.playerId ?? state.playerId;
-			this.b.emit(playerId ?? "", "track.loading", { track });
+			this.bus.emit(playerId ?? "", "track.loading", { track }, "ResolveController");
 			const loaded = await this.applyMiddleware(track, playerId);
 			if (state) state.track = loaded;
 			return loaded;

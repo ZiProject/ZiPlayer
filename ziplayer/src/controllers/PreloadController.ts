@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import type { StreamInfo, Track } from "../types";
 import type { QueueController } from "./QueueController";
 import type { PlayFlowState } from "./types";
@@ -12,14 +12,12 @@ interface PreloadEntry {
  * Preloads the next predicted track (`preload.run`, `preload.cancel`).
  */
 export class PreloadController {
-	private readonly b: BusOwner;
 	private readonly cache = new Map<string, PreloadEntry>();
 
 	public constructor(
 		private readonly bus: Bus,
 		private readonly queue: QueueController,
 	) {
-		this.b = bus.owner("PreloadController");
 		this.register();
 	}
 
@@ -55,12 +53,13 @@ export class PreloadController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("PreloadController");
 		for (const id of [...this.cache.keys()]) this.detach(id);
 	}
 
 	private register(): void {
-		this.b.reg(
+		this.bus.register(
+			"PreloadController",
 			"stream.get",
 			(ctx: ExecContext<PlayFlowState & { usePreload?: boolean }>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -70,7 +69,7 @@ export class PreloadController {
 				if (typeof ctx.input?.position === "number" && ctx.input.position > 0) return undefined;
 				const cached = this.take(playerId, track);
 				if (cached) {
-					this.b.debug(`stream.get preload hit "${track.title}" (player=${playerId})`);
+					this.bus.logLine("debug", "[PreloadController] " + `stream.get preload hit "${track.title}" (player=${playerId})`);
 					return cached;
 				}
 				return undefined;
@@ -78,28 +77,32 @@ export class PreloadController {
 			{ id: "stream.get:preload", stage: "main", priority: 1_000_000, optional: true },
 		);
 
-		this.b.reg(
+		this.bus.register(
+			"PreloadController",
 			"preload.run",
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return;
 				if (ctx.input?.player?.options?.preload?.enabled === false) {
-					this.b.debug(`preload.run skipped (player=${playerId}, preload disabled)`);
+					this.bus.logLine("debug", "[PreloadController] " + `preload.run skipped (player=${playerId}, preload disabled)`);
 					return;
 				}
 				const qEntry = this.queue.get(playerId);
 				const target = qEntry?.tracks[0] ?? qEntry?.willNext ?? null;
 				if (!target) {
-					this.b.debug(`preload.run skipped (player=${playerId}, no next track)`);
+					this.bus.logLine("debug", "[PreloadController] " + `preload.run skipped (player=${playerId}, no next track)`);
 					return;
 				}
 				const existing = this.cache.get(playerId);
 				if (existing && (existing.track.url === target.url || existing.track.id === target.id)) {
-					this.b.debug(`preload.run skipped (player=${playerId}, already cached "${target.title}")`);
+					this.bus.logLine(
+						"debug",
+						"[PreloadController] " + `preload.run skipped (player=${playerId}, already cached "${target.title}")`,
+					);
 					return;
 				}
 				this.detach(playerId);
-				this.b.debug(`preload.run fetching "${target.title}" (player=${playerId})`);
+				this.bus.logLine("debug", "[PreloadController] " + `preload.run fetching "${target.title}" (player=${playerId})`);
 				const res = await ctx.try<StreamInfo>("stream.get", { playerId, track: target, usePreload: false }, { mode: "first" });
 				const sourceTrack = ctx.input?.track;
 				const current = this.queue.get(playerId)?.currentTrack;
@@ -116,23 +119,27 @@ export class PreloadController {
 				}
 				if (res.ok && res.value) {
 					this.cache.set(playerId, { track: target, stream: res.value });
-					this.b.debug(`preload.run ready "${target.title}" (player=${playerId})`);
-					this.b.emit(playerId, "preload.ready", { track: target });
+					this.bus.logLine("debug", "[PreloadController] " + `preload.run ready "${target.title}" (player=${playerId})`);
+					this.bus.emit(playerId, "preload.ready", { track: target }, "PreloadController");
 				} else {
-					this.b.debug(`preload.run miss "${target.title}" (player=${playerId}, ok=${res.ok})`);
+					this.bus.logLine(
+						"debug",
+						"[PreloadController] " + `preload.run miss "${target.title}" (player=${playerId}, ok=${res.ok})`,
+					);
 				}
 			},
 			{ optional: true },
 		);
 
-		this.b.reg(
+		this.bus.register(
+			"PreloadController",
 			"preload.cancel",
 			(ctx: ExecContext<{ playerId?: string }>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (playerId) {
 					const had = this.cache.has(playerId);
 					this.detach(playerId);
-					if (had) this.b.debug(`preload.cancel cleared cache (player=${playerId})`);
+					if (had) this.bus.logLine("debug", "[PreloadController] " + `preload.cancel cleared cache (player=${playerId})`);
 				}
 			},
 			{ optional: true },

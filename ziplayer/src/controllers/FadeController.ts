@@ -1,5 +1,5 @@
 import type { AudioResource } from "@discordjs/voice";
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import type { StreamInfo, Track } from "../types";
 import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
@@ -36,14 +36,12 @@ function getBufferedMs(resource: AudioResource): number {
  * Handles `fade.in`, `fade.out`, and `fade.watch` (including crossfade & smartTransition duration).
  */
 export class FadeController {
-	private readonly b: BusOwner;
 	private readonly watchers = new Map<string, AbortController>();
 
 	public constructor(
 		private readonly bus: Bus,
 		private readonly audio: AudioController,
 	) {
-		this.b = bus.owner("FadeController");
 		this.register();
 	}
 
@@ -63,7 +61,7 @@ export class FadeController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("FadeController");
 		for (const ac of this.watchers.values()) ac.abort();
 		this.watchers.clear();
 	}
@@ -121,7 +119,8 @@ export class FadeController {
 	}
 
 	private register(): void {
-		this.b.reg(
+		this.bus.register(
+			"FadeController",
 			"fade.in",
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -133,19 +132,20 @@ export class FadeController {
 				if (!resource.volume && !stream?.setVolume) return;
 				const durationMs = this.resolveFadeMs(ctx.input);
 				if (durationMs <= 0) {
-					this.b.debug(`fade.in skipped (player=${playerId}, durationMs=0)`);
+					this.bus.logLine("debug", "[FadeController] " + `fade.in skipped (player=${playerId}, durationMs=0)`);
 					const vol = this.audio.computeTargetVolume(playerId, ctx.input?.track, 1);
 					if (resource.volume) resource.volume.setVolume(vol);
 					else if (stream?.setVolume) await Promise.resolve(stream.setVolume(vol)).catch(() => undefined);
 					return;
 				}
-				this.b.debug(`fade.in ramping volume (player=${playerId}, durationMs=${durationMs})`);
+				this.bus.logLine("debug", "[FadeController] " + `fade.in ramping volume (player=${playerId}, durationMs=${durationMs})`);
 				await this.rampVolume(resource, stream, 0, 1, durationMs, playerId, ctx.input?.track, ctx.signal);
 			},
 			{ optional: true },
 		);
 
-		this.b.reg(
+		this.bus.register(
+			"FadeController",
 			"fade.out",
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -169,21 +169,25 @@ export class FadeController {
 			{ optional: true },
 		);
 
-		this.b.reg(
+		this.bus.register(
+			"FadeController",
 			"fade.watch",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				const resource = ctx.input?.resource as AudioResource | undefined;
 				const track = ctx.input?.track;
-				if (!playerId || !resource || !track) return;
-				if (track.isLive || !Number.isFinite(track.duration) || track.duration <= 0) return;
+				if (!playerId || !resource || !track || !track.duration) return;
+				if (track.isLive  || !Number.isFinite(track.duration) || track.duration <= 0) return;
 
 				const fadeMs = this.resolveFadeMs(ctx.input);
 				if (fadeMs <= 0) {
-					this.b.debug(`fade.watch skipped (player=${playerId}, fadeMs=0)`);
+					this.bus.logLine("debug", "[FadeController] " + `fade.watch skipped (player=${playerId}, fadeMs=0)`);
 					return;
 				}
-				this.b.debug(`fade.watch armed (player=${playerId}, fadeMs=${fadeMs}, duration=${track.duration}ms)`);
+				this.bus.logLine(
+					"debug",
+					"[FadeController] " + `fade.watch armed (player=${playerId}, fadeMs=${fadeMs}, duration=${track.duration}ms)`,
+				);
 
 				this.detach(playerId);
 				const ac = new AbortController();
@@ -191,7 +195,7 @@ export class FadeController {
 
 				const timer = setInterval(() => {
 					const slot = this.audio.get(playerId);
-					if (ac.signal.aborted || resource.ended || !slot || slot.disposed) {
+					if (ac.signal.aborted || resource.ended || !slot || slot.disposed || !track.duration) {
 						clearInterval(timer);
 						this.watchers.delete(playerId);
 						return;
@@ -202,10 +206,10 @@ export class FadeController {
 						if (remainingMs <= fadeMs) {
 							clearInterval(timer);
 							this.watchers.delete(playerId);
-							void this.b.try(
+							void this.bus.try(
 								"crossfade.next",
 								{ playerId, player: ctx.input?.player, track, fadeMs, sessionId: slot.sessionId },
-								{ playerId },
+								{ playerId, source: "FadeController" },
 							);
 						}
 						return;
@@ -215,7 +219,7 @@ export class FadeController {
 					if ((remainingMs <= fadeMs && bufferedMs <= fadeMs * 2) || (streamEnded && bufferedMs <= fadeMs)) {
 						clearInterval(timer);
 						this.watchers.delete(playerId);
-						void this.b.try("fade.out", { playerId, resource, track, fadeMs });
+						void this.bus.try("fade.out", { playerId, resource, track, fadeMs }, { source: "FadeController" });
 					}
 				}, 200);
 				ac.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
@@ -223,7 +227,8 @@ export class FadeController {
 			{ optional: true },
 		);
 
-		this.b.reg(
+		this.bus.register(
+			"FadeController",
 			"crossfade.next",
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -234,24 +239,24 @@ export class FadeController {
 				if (slot.sessionId !== expectedSessionId) return;
 
 				const fadeMs = ctx.input?.fadeMs ?? DEFAULT_FADE_MS;
-				const nextTrack = await this.b.value<Track | null>(
+				const nextTrack = await this.bus.value<Track | null>(
 					"next.pick",
 					{ playerId, player: ctx.input?.player, track: ctx.input?.track, reason: "crossfade" },
-					{ playerId },
+					{ playerId, source: "FadeController" },
 				);
 				if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) return;
 				if (!nextTrack) {
-					await this.b.try("fade.out", { playerId, fadeMs }, { playerId });
+					await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
 					return;
 				}
 				// Prevent slotEnd from firing track.end while the next track is still loading
 				slot.suppressEnd = true;
 				let stream: StreamInfo | undefined;
 				try {
-					stream = await this.b.value<StreamInfo | undefined>(
+					stream = await this.bus.value<StreamInfo | undefined>(
 						"stream.get",
 						{ playerId, player: ctx.input?.player, track: nextTrack },
-						{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout },
+						{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout, source: "FadeController" },
 					);
 					if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
 						try {
@@ -262,21 +267,21 @@ export class FadeController {
 					if (!stream) {
 						slot.suppressEnd = false;
 						if (slot.mixerSlotId === null) {
-							void this.b.try(
+							void this.bus.try(
 								"track.end",
 								{ playerId, player: ctx.input?.player, track: ctx.input?.track, sessionId: slot.sessionId, reason: "end" },
-								{ playerId },
+								{ playerId, source: "FadeController" },
 							);
 						} else {
-							await this.b.try("fade.out", { playerId, fadeMs }, { playerId });
+							await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
 						}
 						return;
 					}
-					await this.b.exec("stream.commit", { playerId, stream }, { playerId });
-					const filtered = await this.b.value<StreamInfo | undefined>(
+					await this.bus.exec("stream.commit", { playerId, stream }, { playerId, source: "FadeController" });
+					const filtered = await this.bus.value<StreamInfo | undefined>(
 						"stream.filter",
 						{ playerId, player: ctx.input?.player, track: nextTrack, stream, crossfade: true },
-						{ playerId },
+						{ playerId, source: "FadeController" },
 					);
 					if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
 						try {
@@ -292,22 +297,22 @@ export class FadeController {
 						crossfade: true,
 						crossfadeMs: fadeMs,
 					};
-					await this.b.exec("resource.create", nextState, { playerId });
-					await this.b.exec("audio.play", nextState, { playerId });
-					void this.b.try("fade.watch", nextState, { playerId });
-					void this.b.try("recovery.watch", nextState, { playerId });
+					await this.bus.exec("resource.create", nextState, { playerId, source: "FadeController" });
+					await this.bus.exec("audio.play", nextState, { playerId, source: "FadeController" });
+					void this.bus.try("fade.watch", nextState, { playerId, source: "FadeController" });
+					void this.bus.try("recovery.watch", nextState, { playerId, source: "FadeController" });
 				} catch (error) {
 					try {
 						void stream?.destroy?.();
 					} catch {}
 					if (!slot.disposed && slot.sessionId === expectedSessionId) {
 						slot.suppressEnd = false;
-						this.b.emit(playerId, "track.error", { error, track: nextTrack });
+						this.bus.emit(playerId, "track.error", { error, track: nextTrack }, "FadeController");
 						if (slot.mixerSlotId === null) {
-							void this.b.try(
+							void this.bus.try(
 								"track.end",
 								{ playerId, player: ctx.input?.player, track: nextTrack, sessionId: slot.sessionId, reason: "end" },
-								{ playerId },
+								{ playerId, source: "FadeController" },
 							);
 						}
 					}

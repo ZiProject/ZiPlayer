@@ -11,7 +11,7 @@ function setup(opts = {}) {
 	return { bus, flows, logs };
 }
 /** Handler that records its name and optionally writes into the shared state. */
-const step = (bus, trace, name, fn = () => undefined, opts) => bus.owner("test").reg(name, (ctx) => (trace.push(name), fn(ctx)), opts);
+const step = (bus, trace, name, fn = () => undefined, opts) => bus.register("test", name, (ctx) => (trace.push(name), fn(ctx)), opts);
 
 test("steps run in order; out/outAll/in/when/require/optional behave", async () => {
 	const { bus, flows, logs } = setup();
@@ -202,12 +202,12 @@ test("before/after handlers wrap a flow: rewrite its input, stop it, observe the
 	const trace = [];
 	step(bus, trace, "core", (ctx) => ctx.input.value);
 	flows.define(flow("wrap").exec("core", { out: "result" }).build());
-	bus.owner("ext").reg("wrap", (ctx) => { ctx.input = { ...ctx.input, value: "patched-by-ext" }; }, { stage: "before" });
+	bus.register("ext", "wrap", (ctx) => { ctx.input = { ...ctx.input, value: "patched-by-ext" }; }, { stage: "before" });
 	let seen;
-	bus.owner("ext").reg("wrap", (ctx) => { seen = ctx.results.at(-1).result; }, { stage: "after" });
+	bus.register("ext", "wrap", (ctx) => { seen = ctx.results.at(-1).result; }, { stage: "after" });
 	assert.equal((await flows.run("wrap", { value: "orig" })).result, "patched-by-ext");
 	assert.equal(seen, "patched-by-ext");
-	const off = bus.owner("veto").reg("wrap", (ctx) => ctx.stop(), { stage: "before", priority: 100 });
+	const off = bus.register("veto", "wrap", (ctx) => ctx.stop(), { stage: "before", priority: 100 });
 	await assert.rejects(flows.run("wrap", {}), /no state/);
 	assert.equal((await bus.exec("wrap", {})).length, 1, "stop() ended the chain after the veto handler");
 	off();
@@ -289,8 +289,8 @@ test("invalid patches throw with a helpful message and change nothing", () => {
 
 test("describe prints lane, groups, branches and the handlers registered for each exec; inspect shows the flow steps", () => {
 	const { bus, flows } = setup();
-	bus.owner("StreamController").reg("stream.get", () => 1);
-	bus.owner("lavalink").reg("stream.get", () => 1, { stage: "before", optional: true });
+	bus.register("StreamController", "stream.get", () => 1);
+	bus.register("lavalink", "stream.get", () => 1, { stage: "before", optional: true });
 	flows.define(
 		flow("play.start")
 			.lane({ key: "play", policy: "replace" })

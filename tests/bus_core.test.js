@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { Bus, BusExecError } = require("../ziplayer/dist/bus");
+const { Bus, BusOwner, BusExecError } = require("../ziplayer/dist/bus");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const newBus = (opts = {}) => {
@@ -51,7 +51,7 @@ test("modes: series is sequential, parallel overlaps inside a stage, first stops
 test("optional handler errors are logged and the chain continues; others reject and stop the chain", async () => {
 	const { bus, logs } = newBus();
 	const ran = [];
-	bus.owner("Ext").reg("o", () => { throw new Error("boom"); }, { optional: true, id: "ext-optional" });
+	bus.register("Ext", "o", () => { throw new Error("boom"); }, { optional: true, id: "ext-optional" });
 	bus.reg("o", () => (ran.push("next"), "ok"));
 	assert.deepEqual(await bus.exec("o"), [undefined, "ok"]);
 	assert.ok(logs.some((l) => l.level === "warn" && /ERROR exec o handler=ext-optional owner=Ext/.test(l.message) && /optional/.test(l.message)));
@@ -87,7 +87,7 @@ test("children inherit playerId/signal; ctx.try never rejects; ctx.value picks t
 	bus.reg("child", (ctx) => ({ player: ctx.playerId, source: ctx.source }));
 	bus.reg("fail", () => { throw new Error("x"); });
 	let seen;
-	bus.owner("Parent").reg("parent", async (ctx) => {
+	bus.register("Parent", "parent", async (ctx) => {
 		const [child] = await ctx.exec("child");
 		const t = await ctx.try("fail");
 		const v = await ctx.value("child");
@@ -206,7 +206,7 @@ test("events: sync, filtered by player, wildcard, errors are isolated and logged
 	bus.on("track.started", (p) => seen.push(["p1", p]), { playerId: "p1" });
 	bus.on("*", (_p, meta) => seen.push(["*", meta.type]));
 	bus.on("track.started", () => { throw new Error("listener bug"); });
-	bus.owner("PlayController").emit("p1", "track.started", { id: 1 });
+	bus.emit("p1", "track.started", { id: 1 }, "PlayController");
 	bus.emit("p2", "track.started", { id: 2 });
 	assert.deepEqual(seen, [
 		["all", { id: 1 }, "p1", "PlayController"],
@@ -219,26 +219,26 @@ test("events: sync, filtered by player, wildcard, errors are isolated and logged
 	bus.dispose();
 });
 
-test("owner handles tag trace/log; dispose() removes everything the owner registered", async () => {
+test("direct bus calls carry owner/source metadata and unregOwner removes registered handlers", async () => {
 	const { bus } = newBus();
-	const ext = bus.owner("lyricsExt");
-	ext.reg("a", () => 1);
-	ext.reg("b", () => 2);
+	assert.equal(BusOwner, undefined);
+	bus.register("lyricsExt", "a", () => 1);
+	bus.register("lyricsExt", "b", () => 2);
 	bus.reg("a", () => 3);
-	await ext.exec("a", null, { playerId: "p" });
+	await bus.exec("a", null, { playerId: "p", source: "lyricsExt" });
 	const handler = bus.recent({ kind: "handler", name: "a" })[0];
 	assert.equal(handler.owner, "lyricsExt");
 	assert.equal(bus.recent({ kind: "exec", name: "a" })[0].source, "lyricsExt");
-	assert.equal(ext.dispose(), 2);
+	assert.equal(bus.unregOwner("lyricsExt"), 2);
 	assert.deepEqual(await bus.exec("a"), [3]);
 	bus.dispose();
 });
 
 test("inspect lists handlers in the order a series run executes them, with defaults and meta", () => {
 	const { bus } = newBus();
-	bus.owner("A").reg("s", () => 1, { id: "a1", priority: 1 });
-	bus.owner("B").reg("s", () => 2, { id: "b1", stage: "before" });
-	bus.owner("C").reg("s", () => 3, { id: "c1", priority: 5, optional: true });
+	bus.register("A", "s", () => 1, { id: "a1", priority: 1 });
+	bus.register("B", "s", () => 2, { id: "b1", stage: "before" });
+	bus.register("C", "s", () => 3, { id: "c1", priority: 5, optional: true });
 	bus.setDefaults("s", { timeoutMs: 1234 });
 	bus.setMeta("s", { flow: true });
 	const info = bus.inspect("s");

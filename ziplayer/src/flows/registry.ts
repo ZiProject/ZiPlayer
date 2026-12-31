@@ -185,8 +185,8 @@ export class FlowRegistry {
 
 	private install(name: string): void {
 		if (this.installed.has(name)) return;
-		const owner = this.bus.owner(`flow:${name}`);
-		const unreg = owner.reg(
+		const unreg = this.bus.register(
+			`flow:${name}`,
 			name,
 			async (ctx) => {
 				const def = this.get(name); // snapshot for this run: later patches do not affect it

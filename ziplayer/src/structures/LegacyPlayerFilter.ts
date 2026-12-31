@@ -1,18 +1,13 @@
 import { PREDEFINED_FILTERS, type AudioFilter } from "../types/filter";
-import type { Bus, BusOwner } from "../bus";
+import type { Bus } from "../bus";
 import { PlayerFilter } from "./PlayerFilter";
 
 /** `PlayerFilter` plus the old API, kept until the next major. Delete this file to drop it. */
 export class LegacyPlayerFilter extends PlayerFilter {
 	private readonly warned = new Set<string>();
 
-	public constructor(
-		private readonly bus: Bus,
-		owner: BusOwner,
-		playerId: string,
-		initial?: (string | AudioFilter)[],
-	) {
-		super(owner, playerId, initial);
+	public constructor(bus: Bus, playerId: string, initial?: (string | AudioFilter)[]) {
+		super(bus, playerId, initial);
 	}
 
 	private warn(api: string, replacement: string): void {

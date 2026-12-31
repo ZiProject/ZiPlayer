@@ -69,7 +69,7 @@ export class LegacyPlayerQueue extends PlayerQueue {
 		}
 		this.tracks.push(...tracks);
 		this.bump();
-		if (tracks.length > 0) this.owner.emit(this.playerId, "queue.addList", { tracks });
+		if (tracks.length > 0) this.bus.emit(this.playerId, "queue.addList", { tracks }, "QueueController");
 		return this.tracks.length;
 	};
 	/** @deprecated Use `player.insert(tracks, index)` instead. */
@@ -83,7 +83,7 @@ export class LegacyPlayerQueue extends PlayerQueue {
 		const position = Number.isFinite(rawIdx) ? Math.max(0, Math.min(Math.floor(rawIdx), this.tracks.length)) : this.tracks.length;
 		this.tracks.splice(position, 0, ...tracks);
 		this.bump();
-		this.owner.emit(this.playerId, "queue.addList", { tracks });
+		this.bus.emit(this.playerId, "queue.addList", { tracks }, "QueueController");
 		return this.tracks.length;
 	};
 	/** @deprecated Use `player.queue.remove(index)` instead. */
@@ -96,7 +96,7 @@ export class LegacyPlayerQueue extends PlayerQueue {
 				const [track] = this.tracks.splice(index, 1);
 				if (track) {
 					removed.unshift(track);
-					this.owner.emit(this.playerId, "queue.remove", { track, index });
+					this.bus.emit(this.playerId, "queue.remove", { track, index }, "QueueController");
 				}
 			}
 		}

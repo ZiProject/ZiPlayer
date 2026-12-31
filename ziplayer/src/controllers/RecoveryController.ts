@@ -1,5 +1,5 @@
 import { AudioPlayerStatus } from "@discordjs/voice";
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
 
@@ -12,14 +12,12 @@ interface RecoverySlot {
  * Monitors playback for stalls (`recovery.watch`) and runs bounded recovery (`recovery.run`) in lane `recovery`/`reject`.
  */
 export class RecoveryController {
-	private readonly b: BusOwner;
 	private readonly slots = new Map<string, RecoverySlot>();
 
 	public constructor(
 		private readonly bus: Bus,
 		private readonly audio: AudioController,
 	) {
-		this.b = bus.owner("RecoveryController");
 		this.bus.setDefaults("recovery.run", { lane: { key: "recovery", policy: "reject" } });
 		this.register();
 	}
@@ -47,12 +45,13 @@ export class RecoveryController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("RecoveryController");
 		for (const id of [...this.slots.keys()]) this.detach(id);
 	}
 
 	private register(): void {
-		this.b.reg(
+		this.bus.register(
+			"RecoveryController",
 			"recovery.disarm",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -66,14 +65,15 @@ export class RecoveryController {
 			{ optional: true },
 		);
 
-		this.b.reg(
+		this.bus.register(
+			"RecoveryController",
 			"recovery.watch",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return;
 				const antiStuck = ctx.input?.player?.options?.antiStuck;
 				if (antiStuck?.enabled === false) {
-					this.b.debug(`recovery.watch skipped (player=${playerId}, antiStuck disabled)`);
+					this.bus.logLine("debug", "[RecoveryController] " + `recovery.watch skipped (player=${playerId}, antiStuck disabled)`);
 					return;
 				}
 				const slot = this.ensure(playerId);
@@ -83,29 +83,34 @@ export class RecoveryController {
 				}
 				const timeoutMs = antiStuck?.stuckTimeoutMs ?? 15_000;
 				if (timeoutMs <= 0) {
-					this.b.debug(`recovery.watch skipped (player=${playerId}, timeoutMs=${timeoutMs})`);
+					this.bus.logLine(
+						"debug",
+						"[RecoveryController] " + `recovery.watch skipped (player=${playerId}, timeoutMs=${timeoutMs})`,
+					);
 					return;
 				}
 
 				const audioSlot = this.audio.get(playerId);
 				if (!audioSlot) return;
 				if (audioSlot.activeStream?.remote || audioSlot.activeStream?.handle) {
-					this.b.debug(`recovery.watch skipped (player=${playerId}, remote playback)`);
+					this.bus.logLine("debug", "[RecoveryController] " + `recovery.watch skipped (player=${playerId}, remote playback)`);
 					return;
 				}
 				const armedSessionId = audioSlot.sessionId;
 
-				this.b.debug(`recovery.watch armed (player=${playerId}, timeoutMs=${timeoutMs})`);
+				this.bus.logLine("debug", "[RecoveryController] " + `recovery.watch armed (player=${playerId}, timeoutMs=${timeoutMs})`);
 				slot.watchTimer = setTimeout(() => {
 					slot.watchTimer = null;
 					const cur = this.audio.get(playerId);
 					if (!cur || cur.disposed || cur.sessionId !== armedSessionId) return;
 					if (cur.audioPlayer.state.status === AudioPlayerStatus.Buffering) {
-						this.b.warn(
-							`track stuck in Buffering after ${timeoutMs}ms (player=${playerId}, track="${cur.activeTrack?.title ?? "unknown"}")`,
+						this.bus.logLine(
+							"warn",
+							"[RecoveryController] " +
+								`track stuck in Buffering after ${timeoutMs}ms (player=${playerId}, track="${cur.activeTrack?.title ?? "unknown"}")`,
 						);
-						this.b.emit(playerId, "track.stuck", { track: cur.activeTrack });
-						void this.b.try(
+						this.bus.emit(playerId, "track.stuck", { track: cur.activeTrack }, "RecoveryController");
+						void this.bus.try(
 							"recovery.run",
 							{
 								playerId,
@@ -114,7 +119,7 @@ export class RecoveryController {
 								position: this.audio.getPlaybackDurationMs(playerId),
 								reason: "stuck",
 							},
-							{ playerId },
+							{ playerId, source: "RecoveryController" },
 						);
 					}
 				}, timeoutMs);
@@ -123,17 +128,17 @@ export class RecoveryController {
 			{ optional: true },
 		);
 
-		this.b.reg("recovery.run", async (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("RecoveryController", "recovery.run", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const slot = this.ensure(playerId);
 			const maxRetries = ctx.input?.player?.options?.antiStuck?.maxRetries ?? 2;
 			if (slot.retries >= maxRetries) {
-				this.b.emit(playerId, "recovery.failed", { track: ctx.input?.track, retries: slot.retries });
+				this.bus.emit(playerId, "recovery.failed", { track: ctx.input?.track, retries: slot.retries }, "RecoveryController");
 				return false;
 			}
 			slot.retries++;
-			this.b.emit(playerId, "recovery.started", { track: ctx.input?.track, attempt: slot.retries });
+			this.bus.emit(playerId, "recovery.started", { track: ctx.input?.track, attempt: slot.retries }, "RecoveryController");
 			try {
 				await ctx.exec("stream.reposition", {
 					...ctx.input,
@@ -142,10 +147,10 @@ export class RecoveryController {
 					reason: "stuck",
 				});
 				slot.retries = 0;
-				this.b.emit(playerId, "recovery.succeeded", { track: ctx.input?.track });
+				this.bus.emit(playerId, "recovery.succeeded", { track: ctx.input?.track }, "RecoveryController");
 				return true;
 			} catch (err) {
-				this.b.emit(playerId, "recovery.failed", { track: ctx.input?.track, error: err });
+				this.bus.emit(playerId, "recovery.failed", { track: ctx.input?.track, error: err }, "RecoveryController");
 				return false;
 			}
 		});

@@ -1,4 +1,4 @@
-import { BaseExtension, Bus, BusOwner, Player, PlayerManager, Track, SearchResult, Requester } from "ziplayer";
+import { BaseExtension, Bus, Player, PlayerManager, Track, SearchResult, Requester } from "ziplayer";
 import axios from "axios";
 
 import type { ExtensionContext, ExtensionSearchRequest, ExtensionStreamRequest, StreamInfo } from "ziplayer";
@@ -1219,7 +1219,7 @@ export class lavalinkExt extends BaseExtension {
 	}
 
 	private bus?: Bus;
-	private busOwner?: BusOwner;
+	private busHandlersRegistered = false;
 
 	async active(busOrContext: any, manager?: PlayerManager): Promise<boolean> {
 		if (manager && !this.manager) {
@@ -1227,9 +1227,9 @@ export class lavalinkExt extends BaseExtension {
 		}
 		if (busOrContext && typeof busOrContext.on === "function") {
 			this.bus = busOrContext as Bus;
-			if (!this.busOwner) {
-				this.busOwner = this.bus.owner(this.name);
-				this.registerBusHandlers(this.busOwner);
+			if (!this.busHandlersRegistered) {
+				this.registerBusHandlers();
+				this.busHandlersRegistered = true;
 			}
 			if (this.client) this.bindClient(this.client);
 			const pending = this.pendingPlayer;
@@ -1268,8 +1268,8 @@ export class lavalinkExt extends BaseExtension {
 	}
 
 	async dispose(): Promise<void> {
-		this.busOwner?.dispose();
-		this.busOwner = undefined;
+		this.bus?.unregOwner(this.name);
+		this.busHandlersRegistered = false;
 		for (const player of this.playerStateManager.getAllPlayers()) {
 			await this.detachFromPlayer(player).catch(() => {});
 		}
@@ -1311,10 +1311,11 @@ export class lavalinkExt extends BaseExtension {
 		return Boolean(this.playerStateManager.getAllPlayers().find((p) => p.playerId === playerId));
 	}
 
-	private registerBusHandlers(owner: BusOwner): void {
+	private registerBusHandlers(): void {
 		const prio = (this.priority ?? 0) * 1000;
 
-		owner.reg(
+		this.bus!.register(
+			this.name,
 			"conn.create",
 			async (ctx) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -1382,7 +1383,8 @@ export class lavalinkExt extends BaseExtension {
 			},
 		);
 
-		owner.reg(
+		this.bus!.register(
+			this.name,
 			"conn.destroy",
 			async (ctx) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -1417,7 +1419,8 @@ export class lavalinkExt extends BaseExtension {
 			},
 		);
 
-		owner.reg(
+		this.bus!.register(
+			this.name,
 			"search.resolve",
 			async (ctx) => {
 				const query = typeof ctx.input?.query === "string" ? ctx.input.query : "";
@@ -1436,7 +1439,8 @@ export class lavalinkExt extends BaseExtension {
 			{ id: `${this.name}:search`, stage: "main", priority: prio, optional: true },
 		);
 
-		owner.reg(
+		this.bus!.register(
+			this.name,
 			"stream.get",
 			async (ctx) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;

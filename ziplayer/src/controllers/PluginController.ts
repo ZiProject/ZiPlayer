@@ -1,5 +1,5 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
-import { normalizeStreamInfo } from "../";
+import type { Bus, ExecContext } from "../bus";
+import { normalizeStreamInfo } from "../utils/streaminfo";
 import type { SearchResult, SourcePlugin, SourcePluginLike, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 
@@ -38,14 +38,12 @@ function matchesPluginFilter(pluginName: string, filter?: string | string[]): bo
  * Adapts `SourcePlugin` / `BasePlugin` instances onto the `Bus` (`search.resolve`, `stream.get`, `related.get`).
  */
 export class PluginController {
-	private readonly b: BusOwner;
 	private readonly managerPlugins: RegisteredPlugin[] = [];
 	private readonly playerPlugins = new Map<string, RegisteredPlugin[]>();
 	private readonly searchCache = new Map<string, SearchResult>();
 	private orderCounter = 10_000;
 
 	public constructor(private readonly bus: Bus) {
-		this.b = bus.owner("PluginController");
 		this.registerExecs();
 	}
 
@@ -60,9 +58,10 @@ export class PluginController {
 
 		const scopeMatches = (ctx: ExecContext<any>) => !entry.playerId || ctx.playerId === entry.playerId;
 
-		const pluginBus = this.bus.owner(`plugin:${plugin.name}`);
+		const pluginOwner = `plugin:${plugin.name}`;
 		entry.unregs.push(
-			pluginBus.reg(
+			this.bus.register(
+				pluginOwner,
 				"search.resolve",
 				async (ctx: ExecContext<PlayFlowState | { query?: string; requestedBy?: any; options?: any }>) => {
 					const query = typeof ctx.input?.query === "string" ? ctx.input.query : "";
@@ -72,9 +71,9 @@ export class PluginController {
 					const cacheKey = `${plugin.name}:${query}`;
 					let res = this.searchCache.get(cacheKey);
 					if (res) {
-						pluginBus.debug(`search.resolve cache hit for "${query}" (${res.tracks.length} tracks)`);
+						this.bus.logLine("debug", `[${pluginOwner}] search.resolve cache hit for "${query}" (${res.tracks.length} tracks)`);
 					} else {
-						pluginBus.debug(`search.resolve calling plugin.search("${query}")`);
+						this.bus.logLine("debug", `[${pluginOwner}] search.resolve calling plugin.search("${query}")`);
 						res = await plugin.search(query, requesterId, ctx.signal);
 						if (res && Array.isArray(res.tracks) && res.tracks.length > 0) {
 							this.searchCache.set(cacheKey, res);
@@ -101,20 +100,23 @@ export class PluginController {
 		);
 
 		entry.unregs.push(
-			pluginBus.reg(
+			this.bus.register(
+				pluginOwner,
 				"stream.get",
 				async (ctx: ExecContext<PlayFlowState | { track?: Track }>) => {
 					const track = ctx.input?.track;
 					if (!track) return undefined;
 					let raw: StreamInfo | undefined;
 					try {
-						pluginBus.debug(`stream.get calling plugin.getStream("${track.title}")`);
+						this.bus.logLine("debug", `[${pluginOwner}] stream.get calling plugin.getStream("${track.title}")`);
 						raw = await plugin.getStream(track, ctx.signal);
 					} catch (err) {
 						if (ctx.signal?.aborted) throw err;
 						if (typeof plugin.getFallback === "function") {
-							pluginBus.debug(
-								`stream.get failed (${err instanceof Error ? err.message : String(err)}), trying getFallback("${track.title}")`,
+							this.bus.logLine(
+								"debug",
+								`[${pluginOwner}] ` +
+									`stream.get failed (${err instanceof Error ? err.message : String(err)}), trying getFallback("${track.title}")`,
 							);
 							raw = await plugin.getFallback(track, ctx.signal);
 						} else {
@@ -146,7 +148,8 @@ export class PluginController {
 
 		if (typeof plugin.getVideo === "function") {
 			entry.unregs.push(
-				pluginBus.reg(
+				this.bus.register(
+					pluginOwner,
 					"video.get",
 					async (ctx: ExecContext<PlayFlowState | { track?: Track }>) => {
 						const track = ctx.input?.track;
@@ -178,15 +181,16 @@ export class PluginController {
 
 		if (typeof plugin.getRelatedTracks === "function") {
 			entry.unregs.push(
-				pluginBus.reg(
+				this.bus.register(
+					pluginOwner,
 					"related.get",
 					async (ctx: ExecContext<PlayFlowState>) => {
 						const track = ctx.input?.track;
 						if (!track) return [];
-						pluginBus.debug(`related.get calling plugin.getRelatedTracks("${track.title}")`);
+						this.bus.logLine("debug", `[${pluginOwner}] related.get calling plugin.getRelatedTracks("${track.title}")`);
 						const related = await plugin.getRelatedTracks!(track, { limit: 10 });
 						const count = Array.isArray(related) ? related.length : 0;
-						pluginBus.debug(`related.get returned ${count} tracks for "${track.title}"`);
+						this.bus.logLine("debug", `[${pluginOwner}] related.get returned ${count} tracks for "${track.title}"`);
 						return Array.isArray(related) ? related : [];
 					},
 					{
@@ -246,7 +250,7 @@ export class PluginController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("PluginController");
 		for (const entry of this.managerPlugins) {
 			for (const unreg of entry.unregs) unreg();
 		}
@@ -266,13 +270,17 @@ export class PluginController {
 	}
 
 	private registerExecs(): void {
-		this.b.reg("plugin.add", (ctx: ExecContext<{ plugin: SourcePluginLike; playerId?: string }>) => {
+		this.bus.register("PluginController", "plugin.add", (ctx: ExecContext<{ plugin: SourcePluginLike; playerId?: string }>) => {
 			return this.addPlugin(ctx.input.plugin, ctx.input.playerId ?? ctx.playerId);
 		});
-		this.b.reg("plugin.remove", (ctx: ExecContext<{ plugin: string | SourcePlugin; playerId?: string }>) => {
-			return this.removePlugin(ctx.input.plugin, ctx.input.playerId ?? ctx.playerId);
-		});
-		this.b.reg("plugin.list", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register(
+			"PluginController",
+			"plugin.remove",
+			(ctx: ExecContext<{ plugin: string | SourcePlugin; playerId?: string }>) => {
+				return this.removePlugin(ctx.input.plugin, ctx.input.playerId ?? ctx.playerId);
+			},
+		);
+		this.bus.register("PluginController", "plugin.list", (ctx: ExecContext<{ playerId?: string }>) => {
 			return this.listPlugins(ctx.input?.playerId ?? ctx.playerId);
 		});
 	}

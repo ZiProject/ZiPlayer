@@ -79,7 +79,8 @@ export class ZiNet {
 	private searchProvider?: { allow?: ServeSearchOptions["allow"]; maxResults: number; maxResponseBytes: number };
 	private readonly aliases: Record<string, string>;
 	private allowVoice?: (guildId: string, from: string) => boolean | Promise<boolean>;
-	private busOwner?: { reg: Function; dispose: Function };
+	private bus?: any;
+	private busHandlersRegistered = false;
 
 	constructor(private readonly options: ZiNetOptions) {
 		this.node = new NetNode(options);
@@ -117,10 +118,11 @@ export class ZiNet {
 
 	attachBus(targetBus?: any): void {
 		const bus = targetBus ?? this.manager?.bus;
-		if (!bus?.owner || this.busOwner) return;
-		const owner = bus.owner("ziplayer:net");
-		this.busOwner = owner;
-		owner.reg(
+		if (!bus?.register || this.busHandlersRegistered) return;
+		this.bus = bus;
+		this.busHandlersRegistered = true;
+		bus.register(
+			"ziplayer:net",
 			"stream.get",
 			async (ctx: any) => {
 				const track = ctx.input?.track;
@@ -220,8 +222,9 @@ export class ZiNet {
 	}
 
 	async stop(): Promise<void> {
-		this.busOwner?.dispose();
-		this.busOwner = undefined;
+		this.bus?.unregOwner?.("ziplayer:net");
+		this.bus = undefined;
+		this.busHandlersRegistered = false;
 		this.provider?.closeAll();
 		this.importer.closeAll();
 		for (const g of [...this.delegations.keys()]) this.dropDelegation(g);

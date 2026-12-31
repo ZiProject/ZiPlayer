@@ -1,4 +1,4 @@
-import type { BusOwner } from "../bus";
+import type { Bus } from "../bus";
 import { PREDEFINED_FILTERS, type AudioFilter } from "../types/filter";
 
 const ALLOWED_FILTERS = new Set([
@@ -58,7 +58,7 @@ export class PlayerFilter {
 	private runner?: FilterRunner;
 
 	public constructor(
-		protected readonly owner: BusOwner,
+		protected readonly bus: Bus,
 		/** Updated by `StreamController.rekey()`. */
 		public playerId: string,
 		initial: (string | AudioFilter)[] = [],
@@ -140,7 +140,7 @@ export class PlayerFilter {
 	}
 
 	private changed(payload: Record<string, unknown>): void {
-		this.owner.emit(this.playerId, "filter.changed", payload);
+		this.bus.emit(this.playerId, "filter.changed", payload, "StreamController");
 	}
 
 	private resolveAll(filters: (string | AudioFilter)[]): AudioFilter[] {

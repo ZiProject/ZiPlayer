@@ -24,8 +24,8 @@ test("PlaybackMode.REMOTE: play, pause, resume, seek, setVolume, remote.end, and
 		name: "mockRemote",
 		version: "1.0.0",
 		active(bus) {
-			const owner = bus.owner("mockRemote");
-			owner.reg(
+			bus.register(
+				"mockRemote",
 				"search.resolve",
 				async (ctx) => {
 					const q = String(ctx.input?.query ?? "");
@@ -33,7 +33,8 @@ test("PlaybackMode.REMOTE: play, pause, resume, seek, setVolume, remote.end, and
 				},
 				{ stage: "main", priority: 100, optional: true },
 			);
-			owner.reg(
+			bus.register(
+				"mockRemote",
 				"stream.get",
 				async (ctx) => {
 					const track = ctx.input?.track;
@@ -134,7 +135,7 @@ test("play.request returns null track without crashing when search.resolve finds
 		name: "emptySearch",
 		version: "1.0.0",
 		active(bus) {
-			bus.owner("emptySearch").reg("search.resolve", async () => undefined, { stage: "main", optional: true });
+			bus.register("emptySearch", "search.resolve", async () => undefined, { stage: "main", optional: true });
 			return true;
 		},
 	};

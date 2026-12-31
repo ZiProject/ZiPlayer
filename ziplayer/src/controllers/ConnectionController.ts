@@ -9,7 +9,7 @@ import {
 	VoiceConnectionDisconnectReason,
 	VoiceConnectionStatus,
 } from "@discordjs/voice";
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import { WebAudioConnection } from "../output/WebAudioConnection";
 import type { PlayerOptions, VoiceChannel } from "../types";
 import type { PlayFlowState } from "./types";
@@ -35,11 +35,9 @@ function isWebAudioConnection(value: unknown): value is WebAudioConnection {
  * Manages per-player connections: at most 1 Discord `VoiceConnection` + N `WebAudioConnection`s.
  */
 export class ConnectionController {
-	private readonly b: BusOwner;
 	private readonly slots = new Map<string, ConnectionSlot>();
 
 	public constructor(private readonly bus: Bus) {
-		this.b = bus.owner("ConnectionController");
 		this.register();
 	}
 
@@ -104,7 +102,7 @@ export class ConnectionController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("ConnectionController");
 		for (const playerId of [...this.slots.keys()]) {
 			this.detach(playerId);
 		}
@@ -123,7 +121,7 @@ export class ConnectionController {
 			try {
 				if (conn.state.status !== VoiceConnectionStatus.Destroyed) conn.destroy(!silent);
 			} catch {}
-			this.b.emit(playerId, "conn.closed", { kind: "discord" });
+			this.bus.emit(playerId, "conn.closed", { kind: "discord" }, "ConnectionController");
 		}
 		slot.channel = null;
 	}
@@ -137,7 +135,7 @@ export class ConnectionController {
 				wa.destroy();
 			} catch {}
 			slot.webAudio.delete(id);
-			this.b.emit(playerId, "conn.closed", { kind: "webaudio", id });
+			this.bus.emit(playerId, "conn.closed", { kind: "webaudio", id }, "ConnectionController");
 		}
 	}
 
@@ -207,8 +205,11 @@ export class ConnectionController {
 
 		connection.on("error", (err) => {
 			if (slot.discord !== connection) return;
-			this.b.debug(`discord voice error (player=${playerId}, channel=${channel.id}): ${err?.message ?? err}`);
-			this.b.emit(playerId, "conn.error", { kind: "discord", error: err });
+			this.bus.logLine(
+				"debug",
+				"[ConnectionController] " + `discord voice error (player=${playerId}, channel=${channel.id}): ${err?.message ?? err}`,
+			);
+			this.bus.emit(playerId, "conn.error", { kind: "discord", error: err }, "ConnectionController");
 		});
 
 		connection.on(VoiceConnectionStatus.Disconnected, async (_oldState, newState: any) => {
@@ -218,7 +219,10 @@ export class ConnectionController {
 				typeof reasonCode === "number" ? (VoiceConnectionDisconnectReason[reasonCode] ?? String(reasonCode)) : "unknown";
 			const closeCode = newState?.closeCode;
 			const detail = `reason=${reasonName}${closeCode !== undefined ? `, closeCode=${closeCode}` : ""}`;
-			this.b.debug(`discord voice disconnected (player=${playerId}, channel=${channel.id}, ${detail})`);
+			this.bus.logLine(
+				"debug",
+				"[ConnectionController] " + `discord voice disconnected (player=${playerId}, channel=${channel.id}, ${detail})`,
+			);
 
 			try {
 				await Promise.race([
@@ -227,7 +231,11 @@ export class ConnectionController {
 				]);
 			} catch {
 				if (slot.discord === connection) {
-					this.b.debug(`discord voice disconnect recovery failed; destroying connection (player=${playerId}, ${detail})`);
+					this.bus.logLine(
+						"debug",
+						"[ConnectionController] " +
+							`discord voice disconnect recovery failed; destroying connection (player=${playerId}, ${detail})`,
+					);
 					this.destroyDiscord(playerId, slot);
 				}
 			}
@@ -238,7 +246,7 @@ export class ConnectionController {
 				slot.discordSub = null;
 				slot.discord = null;
 				slot.channel = null;
-				this.b.emit(playerId, "conn.closed", { kind: "discord" });
+				this.bus.emit(playerId, "conn.closed", { kind: "discord" }, "ConnectionController");
 			}
 		});
 
@@ -253,7 +261,7 @@ export class ConnectionController {
 	}
 
 	private register(): void {
-		this.b.on("player.created", (payload: any, meta) => {
+		this.bus.on("player.created", (payload: any, meta) => {
 			if (!meta.playerId) return;
 			this.attach(meta.playerId, {
 				audioPlayer: payload?.audioPlayer ?? payload?.player?.audioPlayer,
@@ -262,7 +270,8 @@ export class ConnectionController {
 		});
 
 		// Discord voice connection factory
-		this.b.reg(
+		this.bus.register(
+			"ConnectionController",
 			"conn.create",
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -285,15 +294,17 @@ export class ConnectionController {
 					} catch (err: any) {
 						const canRetry = attempt < maxRetries && this.slots.has(playerId);
 						if (!canRetry) throw err;
-						this.b.debug(
-							`discord voice initial connect failed, retrying (${attempt + 1}/${maxRetries}) (player=${playerId}, channel=${channel.id}): ${err?.message ?? err}`,
+						this.bus.logLine(
+							"debug",
+							"[ConnectionController] " +
+								`discord voice initial connect failed, retrying (${attempt + 1}/${maxRetries}) (player=${playerId}, channel=${channel.id}): ${err?.message ?? err}`,
 						);
 						await new Promise((resolve) => setTimeout(resolve, 150));
 					}
 				}
 
 				ctx.input.connection = connection;
-				this.b.emit(playerId, "conn.opened", { kind: "discord", channelId: channel.id });
+				this.bus.emit(playerId, "conn.opened", { kind: "discord", channelId: channel.id }, "ConnectionController");
 				return connection;
 			},
 			{
@@ -306,7 +317,8 @@ export class ConnectionController {
 
 		let webAudioSeq = 0;
 		// WebAudio connection factory
-		this.b.reg(
+		this.bus.register(
+			"ConnectionController",
 			"conn.create",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -325,7 +337,7 @@ export class ConnectionController {
 				slot.webAudio.set(id, wa);
 				ctx.input.connection = wa;
 				ctx.input.connectionId = id;
-				this.b.emit(playerId, "conn.opened", { kind: "webaudio", id });
+				this.bus.emit(playerId, "conn.opened", { kind: "webaudio", id }, "ConnectionController");
 				return wa;
 			},
 			{
@@ -335,7 +347,8 @@ export class ConnectionController {
 		);
 
 		// Capture remote Discord connections created by extensions (e.g. lavalinkExt)
-		this.b.reg(
+		this.bus.register(
+			"ConnectionController",
 			"conn.create",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -353,7 +366,7 @@ export class ConnectionController {
 			{ id: "conn.create:remote-after", stage: "after", priority: -100 },
 		);
 
-		this.b.reg("conn.subscribe", (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("ConnectionController", "conn.subscribe", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
@@ -371,29 +384,33 @@ export class ConnectionController {
 			return Boolean(slot.discordSub || isRemoteDiscord || slot.webAudio.size > 0);
 		});
 
-		this.b.reg("conn.destroy", (ctx: ExecContext<{ playerId?: string; id?: string; kind?: string; silent?: boolean }>) => {
-			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			if (!playerId) return;
-			const slot = this.slots.get(playerId);
-			if (!slot) return;
-			const silent = Boolean(ctx.input?.silent);
-			const id = ctx.input?.id;
-			if (id) {
-				const wa = slot.webAudio.get(id);
-				if (wa) {
-					try {
-						wa.destroy();
-					} catch {}
-					slot.webAudio.delete(id);
-					this.b.emit(playerId, "conn.closed", { kind: "webaudio", id });
+		this.bus.register(
+			"ConnectionController",
+			"conn.destroy",
+			(ctx: ExecContext<{ playerId?: string; id?: string; kind?: string; silent?: boolean }>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				if (!playerId) return;
+				const slot = this.slots.get(playerId);
+				if (!slot) return;
+				const silent = Boolean(ctx.input?.silent);
+				const id = ctx.input?.id;
+				if (id) {
+					const wa = slot.webAudio.get(id);
+					if (wa) {
+						try {
+							wa.destroy();
+						} catch {}
+						slot.webAudio.delete(id);
+						this.bus.emit(playerId, "conn.closed", { kind: "webaudio", id }, "ConnectionController");
+					}
+					return;
 				}
-				return;
-			}
-			if (ctx.input?.kind === "discord") {
-				this.destroyDiscord(playerId, slot, silent);
-				return;
-			}
-			this.destroyAll(playerId, silent);
-		});
+				if (ctx.input?.kind === "discord") {
+					this.destroyDiscord(playerId, slot, silent);
+					return;
+				}
+				this.destroyAll(playerId, silent);
+			},
+		);
 	}
 }

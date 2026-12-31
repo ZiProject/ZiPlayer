@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import { PlaybackMode, type Track } from "../types";
 import type { AudioController } from "./AudioController";
 import type { ForwardController } from "./ForwardController";
@@ -18,7 +18,6 @@ function isTrackObject(v: unknown): v is Track {
  * Handles `input.normalize`, `play.stop`, `play.pause`, `play.resume`, `remote.exit`, and `playbackMode`.
  */
 export class PlayController {
-	private readonly b: BusOwner;
 	private readonly slots = new Map<string, PlaySlot>();
 
 	public constructor(
@@ -27,7 +26,6 @@ export class PlayController {
 		private readonly audio: AudioController,
 		private readonly forward: ForwardController,
 	) {
-		this.b = bus.owner("PlayController");
 		this.register();
 	}
 
@@ -65,12 +63,12 @@ export class PlayController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("PlayController");
 		this.slots.clear();
 	}
 
 	private register(): void {
-		this.b.on("player.created", (_payload, meta) => {
+		this.bus.on("player.created", (_payload, meta) => {
 			if (meta.playerId) this.ensure(meta.playerId);
 		});
 
@@ -82,31 +80,31 @@ export class PlayController {
 				this.audio.getAudioPlayer(playerId)?.pause();
 			}
 		};
-		this.b.on("remote.enter", (_payload, meta) => {
+		this.bus.on("remote.enter", (_payload, meta) => {
 			if (!meta.playerId) return;
 			const slot = this.ensure(meta.playerId);
 			if (!this.forward.isForwarding(meta.playerId)) {
 				slot.mode = PlaybackMode.REMOTE;
 			}
 		});
-		this.b.on("remote.exit", (_payload, meta) => {
+		this.bus.on("remote.exit", (_payload, meta) => {
 			if (!meta.playerId) return;
 			const slot = this.ensure(meta.playerId);
 			if (slot.mode === PlaybackMode.REMOTE) {
 				slot.mode = PlaybackMode.NATIVE;
 			}
 		});
-		this.b.on("track.started", pauseIfFlagged);
-		this.b.on("audio.playing", pauseIfFlagged);
+		this.bus.on("track.started", pauseIfFlagged);
+		this.bus.on("audio.playing", pauseIfFlagged);
 
-		this.b.reg("play.clearPause", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("PlayController", "play.clearPause", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
 			if (slot) slot.paused = false;
 		});
 
-		this.b.reg("input.normalize", (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("PlayController", "input.normalize", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) throw new Error("playerId is required");
 			if (this.getMode(playerId) === PlaybackMode.FORWARD) {
@@ -140,7 +138,7 @@ export class PlayController {
 			return state;
 		});
 
-		this.b.reg("play.pause", async (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("PlayController", "play.pause", async (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const audioSlot = this.audio.get(playerId);
@@ -153,13 +151,13 @@ export class PlayController {
 			const vals = await ctx.exec("audio.pause", { playerId });
 			const ok = Boolean(vals.at(-1));
 			if (!ok && !wasPaused && (audioSlot?.activeResource || audioSlot?.activeStream?.handle || track)) {
-				this.b.emit(playerId, "player.paused", { track });
+				this.bus.emit(playerId, "player.paused", { track }, "PlayController");
 				return true;
 			}
 			return ok;
 		});
 
-		this.b.reg("play.resume", async (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("PlayController", "play.resume", async (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const slot = this.ensure(playerId);
@@ -169,13 +167,13 @@ export class PlayController {
 			const ok = Boolean(vals.at(-1));
 			const audioSlot = this.audio.get(playerId);
 			if (!ok && wasPaused && (audioSlot?.activeResource || audioSlot?.activeStream?.handle)) {
-				this.b.emit(playerId, "player.resumed", { track: audioSlot.activeTrack });
+				this.bus.emit(playerId, "player.resumed", { track: audioSlot.activeTrack }, "PlayController");
 				return true;
 			}
 			return ok;
 		});
 
-		this.b.reg("play.stop", async (ctx: ExecContext<{ playerId?: string; clearQueue?: boolean }>) => {
+		this.bus.register("PlayController", "play.stop", async (ctx: ExecContext<{ playerId?: string; clearQueue?: boolean }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.ensure(playerId);
@@ -192,16 +190,16 @@ export class PlayController {
 					qEntry.willNext = null;
 				}
 			}
-			this.b.emit(playerId, "player.stopped", {});
+			this.bus.emit(playerId, "player.stopped", {}, "PlayController");
 		});
 
-		this.b.reg("remote.exit", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("PlayController", "remote.exit", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.ensure(playerId);
 			if (slot.mode === PlaybackMode.REMOTE) {
 				slot.mode = PlaybackMode.NATIVE;
-				this.b.emit(playerId, "remote.exited", {});
+				this.bus.emit(playerId, "remote.exited", {}, "PlayController");
 			}
 		});
 	}

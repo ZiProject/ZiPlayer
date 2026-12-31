@@ -6,7 +6,7 @@ export { PlayerManager, getGlobalManager } from "./player/PlayerManager";
 export { attachEventBridge } from "./player/EventBridge";
 export type { EventBridgeHost } from "./player/EventBridge";
 
-export { Bus, BusOwner, BusExecError, isBusExecError } from "./bus";
+export { Bus, BusExecError, isBusExecError } from "./bus";
 export type {
 	BusErrorCode,
 	BusExecErrorInit,

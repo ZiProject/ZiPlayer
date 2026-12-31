@@ -91,7 +91,6 @@ export class Bus {
 	private readonly lanes = new Map<string, LaneState>();
 	private readonly defaults = new Map<string, NameDefaults>();
 	private readonly metas = new Map<string, unknown>();
-	private readonly owners = new Map<string, BusOwner>();
 	private readonly traceListeners = new Set<(record: TraceRecord) => void>();
 	private readonly traceBuffer: TraceRecord[] = [];
 	private readonly activeRuns = new Set<AbortController>();
@@ -116,16 +115,6 @@ export class Bus {
 		if (options.slowMs !== undefined) this.slowMs = options.slowMs;
 		if (options.traceLimit !== undefined) this.traceLimit = Math.max(0, options.traceLimit);
 		if (options.log) this.log = options.log;
-	}
-
-	/** A handle that tags everything it registers / emits / executes with `owner` (shows up in logs and trace). */
-	public owner(owner: string): BusOwner {
-		let view = this.owners.get(owner);
-		if (!view) {
-			view = new BusOwner(this, owner);
-			this.owners.set(owner, view);
-		}
-		return view;
 	}
 
 	// ───────────────────────────── events ─────────────────────────────
@@ -168,7 +157,7 @@ export class Bus {
 		return this.register(UNKNOWN, name, fn as Handler, options as RegOptions);
 	}
 
-	/** @internal used by `BusOwner`. */
+	/** Register a named handler under an owner label used by inspection, logs, and unregOwner. */
 	public register(owner: string, name: string, fn: Handler, options: RegOptions = {}): () => void {
 		const order = ++this.order;
 		const entry: HandlerEntry = {
@@ -191,7 +180,7 @@ export class Bus {
 		return () => this.removeHandler(entry);
 	}
 
-	/** Remove every handler registered through `owner(owner)`. Returns how many were removed. */
+	/** Remove every handler registered under `owner`. Returns how many were removed. */
 	public unregOwner(owner: string): number {
 		let removed = 0;
 		for (const [name, list] of this.handlers) {
@@ -220,16 +209,14 @@ export class Bus {
 	}
 
 	public inspect(name: string): InspectResult {
-		const handlers = (this.handlers.get(name) ?? []).map(
-			({ id, owner, stage, priority, optional, order }): HandlerInfo => ({
-				id,
-				owner,
-				stage,
-				priority,
-				optional,
-				order,
-			}),
-		);
+		const handlers = (this.handlers.get(name) ?? []).map(({ id, owner, stage, priority, optional, order }): HandlerInfo => ({
+			id,
+			owner,
+			stage,
+			priority,
+			optional,
+			order,
+		}));
 		return { name, defaults: { ...(this.defaults.get(name) ?? {}) }, handlers, meta: this.metas.get(name) };
 	}
 
@@ -619,7 +606,6 @@ export class Bus {
 		this.lanes.clear();
 		this.defaults.clear();
 		this.metas.clear();
-		this.owners.clear();
 		this.traceListeners.clear();
 		this.traceBuffer.length = 0;
 	}
@@ -703,53 +689,6 @@ export class Bus {
 			type,
 			error,
 		});
-	}
-}
-
-/** Handle returned by `bus.owner(name)`: same API, everything tagged with the owner name. */
-export class BusOwner {
-	public constructor(
-		private readonly bus: Bus,
-		public readonly name: string,
-	) {}
-
-	public reg<I = any, R = any>(execName: string, fn: Handler<I, R>, options?: RegOptions<I>): () => void {
-		return this.bus.register(this.name, execName, fn as Handler, options as RegOptions);
-	}
-
-	public on<P = any>(type: string, fn: Listener<P>, options?: ListenOptions): () => void {
-		return this.bus.on(type, fn, options);
-	}
-
-	public emit(playerId: string, type: string, payload?: unknown): number {
-		return this.bus.emit(playerId, type, payload, this.name);
-	}
-
-	public exec<R = any>(execName: string, input?: unknown, options?: ExecOptions): Promise<R[]> {
-		return this.bus.exec<R>(execName, input, { source: this.name, ...options });
-	}
-
-	public try<R = any>(execName: string, input?: unknown, options?: ExecOptions): Promise<TryResult<R>> {
-		return this.bus.try<R>(execName, input, { source: this.name, ...options });
-	}
-
-	public value<R = any>(execName: string, input?: unknown, options?: ExecOptions): Promise<R | undefined> {
-		return this.bus.value<R>(execName, input, { source: this.name, ...options });
-	}
-
-	/** Remove everything this owner registered (extension `detach`, controller dispose). */
-	public dispose(): number {
-		return this.bus.unregOwner(this.name);
-	}
-
-	/** Write a debug line tagged with this owner's name through the bus logger. */
-	public debug(message: string, meta?: Record<string, unknown>): void {
-		this.bus.logLine("debug", `[${this.name}] ${message}`, meta);
-	}
-
-	/** Write a warning line tagged with this owner's name through the bus logger. */
-	public warn(message: string, meta?: Record<string, unknown>): void {
-		this.bus.logLine("warn", `[${this.name}] ${message}`, meta);
 	}
 }
 

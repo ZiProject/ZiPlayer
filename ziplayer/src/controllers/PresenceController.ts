@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import type { PlayerOptions, VoiceChannel } from "../types";
 import type { PlayFlowState } from "./types";
 
@@ -19,11 +19,9 @@ interface PresenceSlot {
  * Manages voice channel presence watching (`leaveOnEmpty`, `pauseOnEmpty`) and idle leave timers (`leaveOnEnd`).
  */
 export class PresenceController {
-	private readonly b: BusOwner;
 	private readonly slots = new Map<string, PresenceSlot>();
 
 	public constructor(private readonly bus: Bus) {
-		this.b = bus.owner("PresenceController");
 		this.register();
 	}
 
@@ -75,7 +73,7 @@ export class PresenceController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("PresenceController");
 		for (const playerId of [...this.slots.keys()]) {
 			this.detach(playerId);
 		}
@@ -102,7 +100,7 @@ export class PresenceController {
 	}
 
 	private register(): void {
-		this.b.on("player.created", (payload: any, meta) => {
+		this.bus.on("player.created", (payload: any, meta) => {
 			if (meta.playerId) this.attach(meta.playerId, payload?.options);
 		});
 
@@ -110,11 +108,12 @@ export class PresenceController {
 			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
 			if (slot) slot.pausedByEmpty = false;
 		};
-		this.b.on("player.resumed", clearPausedByEmpty);
-		this.b.on("player.stopped", clearPausedByEmpty);
-		this.b.on("track.started", clearPausedByEmpty);
+		this.bus.on("player.resumed", clearPausedByEmpty);
+		this.bus.on("player.stopped", clearPausedByEmpty);
+		this.bus.on("track.started", clearPausedByEmpty);
 
-		this.b.reg(
+		this.bus.register(
+			"PresenceController",
 			"presence.watch",
 			(ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
@@ -149,8 +148,8 @@ export class PresenceController {
 					const nonBotCount = this.countNonBotMembers(ch);
 					if (nonBotCount === 0) {
 						if (slot.pauseOnEmpty && !slot.pausedByEmpty) {
-							void this.b
-								.value<boolean>("play.pause", { playerId: currentId }, { playerId: currentId })
+							void this.bus
+								.value<boolean>("play.pause", { playerId: currentId }, { playerId: currentId, source: "PresenceController" })
 								.then((paused) => {
 									if (paused) slot.pausedByEmpty = true;
 								})
@@ -160,7 +159,11 @@ export class PresenceController {
 							slot.emptyTimer = setTimeout(
 								() => {
 									slot.emptyTimer = null;
-									void this.b.try("conn.destroy", { playerId: slot.playerId, kind: "discord" });
+									void this.bus.try(
+										"conn.destroy",
+										{ playerId: slot.playerId, kind: "discord" },
+										{ source: "PresenceController" },
+									);
 								},
 								Math.max(0, slot.leaveTimeout),
 							);
@@ -173,7 +176,7 @@ export class PresenceController {
 						}
 						if (slot.pauseOnEmpty && slot.pausedByEmpty) {
 							slot.pausedByEmpty = false;
-							void this.b.try("play.resume", { playerId: currentId }, { playerId: currentId });
+							void this.bus.try("play.resume", { playerId: currentId }, { playerId: currentId, source: "PresenceController" });
 						}
 					}
 				};
@@ -187,7 +190,7 @@ export class PresenceController {
 			{ optional: true },
 		);
 
-		this.b.reg("idle.begin", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("PresenceController", "idle.begin", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.attach(playerId);
@@ -196,31 +199,34 @@ export class PresenceController {
 				slot.endTimer = null;
 			}
 			if (!slot.leaveOnEnd) {
-				this.b.debug(`idle.begin skipped (player=${playerId}, leaveOnEnd=false)`);
+				this.bus.logLine("debug", "[PresenceController] " + `idle.begin skipped (player=${playerId}, leaveOnEnd=false)`);
 				return;
 			}
 			const delay = Math.max(0, slot.leaveTimeout);
 			if (delay === 0) {
-				this.b.debug(`idle.begin destroying immediately (player=${playerId}, leaveTimeout=0)`);
-				void this.b.try("conn.destroy", { playerId, kind: "discord" });
+				this.bus.logLine(
+					"debug",
+					"[PresenceController] " + `idle.begin destroying immediately (player=${playerId}, leaveTimeout=0)`,
+				);
+				void this.bus.try("conn.destroy", { playerId, kind: "discord" }, { source: "PresenceController" });
 				return;
 			}
-			this.b.debug(`idle.begin armed leave timer (player=${playerId}, delayMs=${delay})`);
+			this.bus.logLine("debug", "[PresenceController] " + `idle.begin armed leave timer (player=${playerId}, delayMs=${delay})`);
 			slot.endTimer = setTimeout(() => {
 				slot.endTimer = null;
-				void this.b.try("conn.destroy", { playerId, kind: "discord" });
+				void this.bus.try("conn.destroy", { playerId, kind: "discord" }, { source: "PresenceController" });
 			}, delay);
 			slot.endTimer.unref?.();
 		});
 
-		this.b.reg("idle.cancel", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("PresenceController", "idle.cancel", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
 			if (slot?.endTimer) {
 				clearTimeout(slot.endTimer);
 				slot.endTimer = null;
-				this.b.debug(`idle.cancel cleared endTimer (player=${playerId})`);
+				this.bus.logLine("debug", "[PresenceController] " + `idle.cancel cleared endTimer (player=${playerId})`);
 			}
 		});
 	}

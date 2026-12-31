@@ -4,16 +4,17 @@ import ffmpegStaticPath from "ffmpeg-static";
 import type { Readable } from "stream";
 import { resolveFfmpegExecutable } from "../audio/ffmpegLimits";
 import { openSafeHttpStream } from "../audio/urlSafety";
-import type { Bus, ExecContext, BusOwner } from "../bus";
-import { normalizeStreamInfo } from "../";
+import type { Bus, ExecContext } from "../bus";
+import { normalizeStreamInfo } from "../utils/streaminfo";
 import type { AudioFilter, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 import { LegacyPlayerFilter } from "../structures/LegacyPlayerFilter";
+import type { PlayerFilter } from "../structures/PlayerFilter";
 export { isSafeCustomFilter } from "../structures/PlayerFilter";
 
 interface PlayerStreamSlot {
 	current: StreamInfo | null;
-	filter: LegacyPlayerFilter;
+	filter: PlayerFilter;
 	ffmpegProcesses: Set<ChildProcess>;
 	ffmpegPath?: string | null;
 }
@@ -22,11 +23,9 @@ interface PlayerStreamSlot {
  * Owns per-player `StreamInfo`, FFmpeg single-pass Ogg Opus filtering/seeking, and `filter.*` state.
  */
 export class StreamController {
-	private readonly b: BusOwner;
 	private readonly slots = new Map<string, PlayerStreamSlot>();
 
 	public constructor(private readonly bus: Bus) {
-		this.b = bus.owner("StreamController");
 		this.register();
 	}
 
@@ -38,7 +37,7 @@ export class StreamController {
 		if (!slot) {
 			slot = {
 				current: null,
-				filter: new LegacyPlayerFilter(this.bus, this.b, playerId, opts.initialFilters),
+				filter: new LegacyPlayerFilter(this.bus, playerId, opts.initialFilters),
 				ffmpegProcesses: new Set(),
 				ffmpegPath: opts.ffmpegPath,
 			};
@@ -53,7 +52,7 @@ export class StreamController {
 		return this.slots.get(playerId);
 	}
 
-	public filter(playerId: string): LegacyPlayerFilter {
+	public filter(playerId: string): PlayerFilter {
 		return this.ensure(playerId).filter;
 	}
 
@@ -83,7 +82,7 @@ export class StreamController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("StreamController");
 		for (const playerId of [...this.slots.keys()]) {
 			this.detach(playerId);
 		}
@@ -163,7 +162,7 @@ export class StreamController {
 		proc.once("error", (error) => {
 			slot.ffmpegProcesses.delete(proc);
 			if (!output.destroyed) output.destroy(error);
-			this.b.warn(`ffmpeg failed to start (${executable}): ${error.message}`);
+			this.bus.logLine("warn", "[StreamController] " + `ffmpeg failed to start (${executable}): ${error.message}`);
 		});
 
 		// pipe() does not forward source errors: fail the output (so the player reports it) and stop ffmpeg.
@@ -208,7 +207,7 @@ export class StreamController {
 	}
 
 	private register(): void {
-		this.b.on("player.created", (payload: any, meta) => {
+		this.bus.on("player.created", (payload: any, meta) => {
 			if (!meta.playerId) return;
 			this.ensure(meta.playerId, {
 				ffmpegPath: payload?.options?.ffmpegPath,
@@ -217,7 +216,8 @@ export class StreamController {
 		});
 
 		// Fallback direct HTTP(S) stream if no plugin handled it
-		this.b.reg(
+		this.bus.register(
+			"StreamController",
 			"stream.get",
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const track = ctx.input?.track as Track | undefined;
@@ -239,18 +239,20 @@ export class StreamController {
 		// Make the resolved stream the player's current one. This is an explicit flow step (play.start /
 		// stream.reposition), NOT an after-handler of `stream.get`: preload, TTS and save also call `stream.get`
 		// and must not replace the stream that is playing.
-		this.b.reg("stream.commit", (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("StreamController", "stream.commit", (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			const stream = ctx.input?.stream as StreamInfo | undefined;
 			if (!playerId || !stream) return undefined;
 			this.ensure(playerId).current = stream;
-			this.b.debug(
-				`stream committed (player=${playerId}, type=${stream.streamType ?? stream.inputType ?? "arbitrary"}, track="${stream.track?.title ?? ctx.input?.track?.title ?? "unknown"}")`,
+			this.bus.logLine(
+				"debug",
+				"[StreamController] " +
+					`stream committed (player=${playerId}, type=${stream.streamType ?? stream.inputType ?? "arbitrary"}, track="${stream.track?.title ?? ctx.input?.track?.title ?? "unknown"}")`,
 			);
 			return stream;
 		});
 
-		this.b.reg("stream.recreate", async (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("StreamController", "stream.recreate", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return undefined;
 			const slot = this.ensure(playerId);
@@ -281,7 +283,7 @@ export class StreamController {
 			return updated;
 		});
 
-		this.b.reg("stream.filter", async (ctx: ExecContext<PlayFlowState>) => {
+		this.bus.register("StreamController", "stream.filter", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return undefined;
 			const slot = this.ensure(playerId);
@@ -294,11 +296,16 @@ export class StreamController {
 				: typeof ctx.input?.position === "number" ? ctx.input.position
 				: -1;
 			if (!filterString && position <= 0 && (!wantPcm || streamInfo.streamType === StreamType.Raw)) {
-				this.b.debug(`stream.filter skipped (player=${playerId}, no filters/seek/pcm needed)`);
+				this.bus.logLine(
+					"debug",
+					"[StreamController] " + `stream.filter skipped (player=${playerId}, no filters/seek/pcm needed)`,
+				);
 				return streamInfo;
 			}
-			this.b.debug(
-				`stream.filter spawning ffmpeg (player=${playerId}, filters="${filterString || "none"}", seekMs=${position}, pcm=${wantPcm})`,
+			this.bus.logLine(
+				"debug",
+				"[StreamController] " +
+					`stream.filter spawning ffmpeg (player=${playerId}, filters="${filterString || "none"}", seekMs=${position}, pcm=${wantPcm})`,
 			);
 			const filtered = await this.runFfmpeg(slot, streamInfo, filterString, position, ctx.signal, {
 				pcm: wantPcm,
@@ -309,35 +316,43 @@ export class StreamController {
 			return filtered;
 		});
 
-		this.b.reg("stream.destroy", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("StreamController", "stream.destroy", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;
 			const had = Boolean(this.slots.get(playerId)?.current);
 			this.destroySlotStream(playerId);
-			this.b.debug(`stream.destroy (player=${playerId}, hadStream=${had})`);
+			this.bus.logLine("debug", "[StreamController] " + `stream.destroy (player=${playerId}, hadStream=${had})`);
 		});
 
-		this.b.reg("filter.get", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("StreamController", "filter.get", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			return playerId ? this.getFilters(playerId) : [];
 		});
 
-		this.b.reg("filter.set", (ctx: ExecContext<{ playerId?: string; filters: (string | AudioFilter)[]; position?: number }>) => {
-			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			return playerId ? this.filter(playerId).setNow(ctx.input?.filters ?? []) : [];
-		});
+		this.bus.register(
+			"StreamController",
+			"filter.set",
+			(ctx: ExecContext<{ playerId?: string; filters: (string | AudioFilter)[]; position?: number }>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				return playerId ? this.filter(playerId).setNow(ctx.input?.filters ?? []) : [];
+			},
+		);
 
-		this.b.reg("filter.add", (ctx: ExecContext<{ playerId?: string; filter: string | AudioFilter }>) => {
-			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			return playerId ? this.filter(playerId).addNow(ctx.input.filter) : [];
-		});
+		this.bus.register(
+			"StreamController",
+			"filter.add",
+			(ctx: ExecContext<{ playerId?: string; filter: string | AudioFilter }>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				return playerId ? this.filter(playerId).addNow(ctx.input.filter) : [];
+			},
+		);
 
-		this.b.reg("filter.remove", (ctx: ExecContext<{ playerId?: string; name: string }>) => {
+		this.bus.register("StreamController", "filter.remove", (ctx: ExecContext<{ playerId?: string; name: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			return playerId ? this.filter(playerId).removeNow(ctx.input.name) : [];
 		});
 
-		this.b.reg("filter.clear", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("StreamController", "filter.clear", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			return playerId ? this.filter(playerId).clearNow() : [];
 		});

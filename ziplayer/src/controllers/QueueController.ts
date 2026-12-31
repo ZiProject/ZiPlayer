@@ -1,4 +1,4 @@
-import type { Bus, BusOwner, ExecContext } from "../bus";
+import type { Bus, ExecContext } from "../bus";
 import { LegacyPlayerQueue } from "../structures/LegacyPlayerQueue";
 import { parseLoopMode, type PlayerQueue } from "../structures/PlayerQueue";
 import type { LoopModeInput, Track } from "../types";
@@ -10,24 +10,22 @@ export type QueueEntry = PlayerQueue;
  * Keeps one `PlayerQueue` per player and maps the queue bus calls to it. All queue rules live in `PlayerQueue`.
  */
 export class QueueController {
-	private readonly b: BusOwner;
-	private readonly queues = new Map<string, LegacyPlayerQueue>();
+	private readonly queues = new Map<string, PlayerQueue>();
 
 	public constructor(private readonly bus: Bus) {
-		this.b = bus.owner("QueueController");
 		this.register();
 	}
 
-	public ensure(playerId: string): LegacyPlayerQueue {
+	public ensure(playerId: string): PlayerQueue {
 		let queue = this.queues.get(playerId);
 		if (!queue) {
-			queue = new LegacyPlayerQueue(this.bus, this.b, playerId);
+			queue = new LegacyPlayerQueue(this.bus, playerId);
 			this.queues.set(playerId, queue);
 		}
 		return queue;
 	}
 
-	public get(playerId: string): LegacyPlayerQueue | undefined {
+	public get(playerId: string): PlayerQueue | undefined {
 		return this.queues.get(playerId);
 	}
 
@@ -44,7 +42,7 @@ export class QueueController {
 	}
 
 	public dispose(): void {
-		this.b.dispose();
+		this.bus.unregOwner("QueueController");
 		this.queues.clear();
 	}
 
@@ -58,7 +56,7 @@ export class QueueController {
 		run: (queue: PlayerQueue, input: T) => unknown,
 		fallback?: unknown,
 	): void {
-		this.b.reg(name, (ctx: ExecContext<T>) => {
+		this.bus.register("QueueController", name, (ctx: ExecContext<T>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			return playerId ? run(this.ensure(playerId), ctx.input) : fallback;
 		});
@@ -95,7 +93,7 @@ export class QueueController {
 	}
 
 	private register(): void {
-		this.b.on("player.created", (_payload, meta) => {
+		this.bus.on("player.created", (_payload, meta) => {
 			if (meta.playerId) this.ensure(meta.playerId);
 		});
 
@@ -109,7 +107,7 @@ export class QueueController {
 		this.on<{ playerId?: string; index: number }>("queue.remove", (queue, input) => queue.removeNow(input?.index ?? -1), null);
 		this.on("queue.clear", (queue) => queue.clearNow());
 		// Does not create a queue for a player that has none.
-		this.b.reg("queue.clearCurrent", (ctx: ExecContext<{ playerId?: string }>) => {
+		this.bus.register("QueueController", "queue.clearCurrent", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (playerId) this.queues.get(playerId)?.clearCurrentNow();
 		});

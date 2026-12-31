@@ -1,4 +1,4 @@
-import type { Bus, BusOwner } from "../bus";
+import type { Bus } from "../bus";
 import type { LoopMode, LoopModeInput, PlayerSession, Track } from "../types";
 
 export const MAX_HISTORY_SIZE = 200;
@@ -33,7 +33,6 @@ export class PlayerQueue {
 
 	public constructor(
 		protected readonly bus: Bus,
-		protected readonly owner: BusOwner,
 		/** Updated by `QueueController.rekey()`. */
 		public playerId: string,
 	) {}
@@ -160,7 +159,7 @@ export class PlayerQueue {
 		if (!this.isValidIndex(index)) return null;
 		const [removed] = this.tracks.splice(index, 1);
 		this.bump();
-		if (removed) this.owner.emit(this.playerId, "queue.remove", { track: removed, index });
+		if (removed) this.bus.emit(this.playerId, "queue.remove", { track: removed, index }, "QueueController");
 		return removed ?? null;
 	}
 
@@ -186,7 +185,7 @@ export class PlayerQueue {
 
 	public addRelatedNow(incoming: Track[]): Track[] {
 		if (incoming.length === 0) {
-			this.owner.debug(`queue.addRelated skipped (player=${this.playerId}, incoming=0)`);
+			this.bus.logLine("debug", `[QueueController] queue.addRelated skipped (player=${this.playerId}, incoming=0)`);
 			return this.suggestions;
 		}
 		const seen = new Set(this.suggestions.map((t) => t.url || t.id));
@@ -200,8 +199,10 @@ export class PlayerQueue {
 			}
 		}
 		if (this.suggestions.length > MAX_RELATED_SIZE) this.suggestions.splice(0, this.suggestions.length - MAX_RELATED_SIZE);
-		this.owner.debug(
-			`queue.addRelated (player=${this.playerId}, incoming=${incoming.length}, added=${added}, total=${this.suggestions.length})`,
+		this.bus.logLine(
+			"debug",
+			`[QueueController] ` +
+				`queue.addRelated (player=${this.playerId}, incoming=${incoming.length}, added=${added}, total=${this.suggestions.length})`,
 		);
 		return this.suggestions;
 	}
@@ -215,11 +216,11 @@ export class PlayerQueue {
 				this.version !== startVersion ? "queue-changed"
 				: this.tracks.length > 0 ? `queue-nonempty(${this.tracks.length})`
 				: "autoPlay=false";
-			this.owner.debug(`next.compute -> null (player=${this.playerId}, reason=${reason})`);
+			this.bus.logLine("debug", `[QueueController] next.compute -> null (player=${this.playerId}, reason=${reason})`);
 			return null;
 		}
 		const candidate = this.pickAutoPlayCandidate();
-		this.owner.debug(`next.compute -> "${candidate?.title ?? "null"}" (player=${this.playerId})`);
+		this.bus.logLine("debug", `[QueueController] next.compute -> "${candidate?.title ?? "null"}" (player=${this.playerId})`);
 		if (candidate) this.announceNext(candidate);
 		else this.willNext = null;
 		return candidate;
@@ -229,7 +230,7 @@ export class PlayerQueue {
 	public pickNext(ignoreLoop = false, skipIndex?: number): Track | null {
 		const who = `player=${this.playerId}`;
 		if (!ignoreLoop && this.loopMode === "track" && this.currentTrack) {
-			this.owner.debug(`next.pick -> "${this.currentTrack.title}" (${who}, source=loop:track)`);
+			this.bus.logLine("debug", `[QueueController] next.pick -> "${this.currentTrack.title}" (${who}, source=loop:track)`);
 			return this.currentTrack;
 		}
 
@@ -253,10 +254,13 @@ export class PlayerQueue {
 		}
 		this.currentTrack = next;
 		this.bump();
-		this.owner.debug(
-			next ?
-				`next.pick -> "${next.title}" (${who}, source=${source}, remaining=${this.tracks.length})`
-			:	`next.pick -> null (${who}, queue empty, autoPlay=${this.autoPlayOn})`,
+		this.bus.logLine(
+			"debug",
+			`[QueueController] ${
+				next ?
+					`next.pick -> "${next.title}" (${who}, source=${source}, remaining=${this.tracks.length})`
+				:	`next.pick -> null (${who}, queue empty, autoPlay=${this.autoPlayOn})`
+			}`,
 		);
 		return next;
 	}
@@ -298,12 +302,12 @@ export class PlayerQueue {
 
 	private announceNext(track: Track): void {
 		this.willNext = track;
-		this.owner.emit(this.playerId, "willPlay", { track, relatedTracks: this.suggestions.slice() });
+		this.bus.emit(this.playerId, "willPlay", { track, relatedTracks: this.suggestions.slice() }, "QueueController");
 	}
 
 	private emitAdded(list: Track[]): void {
-		if (list.length === 1) this.owner.emit(this.playerId, "queue.add", { track: list[0] });
-		else this.owner.emit(this.playerId, "queue.addList", { tracks: list });
+		if (list.length === 1) this.bus.emit(this.playerId, "queue.add", { track: list[0] }, "QueueController");
+		else this.bus.emit(this.playerId, "queue.addList", { tracks: list }, "QueueController");
 	}
 
 	private pickAutoPlayCandidate(reference?: Track | null): Track | null {
