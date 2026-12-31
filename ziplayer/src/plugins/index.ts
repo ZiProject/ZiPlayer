@@ -9,7 +9,7 @@ import type {
 	PluginManagerOptions,
 	RawStreamInfo,
 } from "../types";
-import { normalizeStreamInfo } from "../types";
+import { normalizeStreamInfo } from "../utils/streaminfo";
 import type { PlayerManager } from "../player/PlayerManager";
 import type { Player } from "../player/Player";
 import { StreamManager } from "../structures/StreamManager";

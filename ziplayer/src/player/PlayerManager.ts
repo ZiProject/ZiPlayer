@@ -19,15 +19,18 @@ import {
 import { attachEventBridge } from "./EventBridge";
 import { assertVoiceChannel, Player, type PlayerHost } from "./Player";
 
-let globalManager: PlayerManager | null = null;
+const GLOBAL_MANAGER_KEY = Symbol.for("ziplayer.globalManager");
+
+type GlobalWithManager = typeof globalThis & {
+	[GLOBAL_MANAGER_KEY]?: PlayerManager | null;
+};
 
 export function getGlobalManager(): PlayerManager | null {
-	return globalManager;
+	return (globalThis as GlobalWithManager)[GLOBAL_MANAGER_KEY] ?? null;
 }
 
-
-
 function resolveGuildId(guildOrId: string | { id: string } | { guildId: string }): string {
+	if (typeof guildOrId === "string" && guildOrId === "*") throw new TypeError("Invalid guild or player identifier: *");
 	if (typeof guildOrId === "string") return guildOrId;
 	if (guildOrId && typeof guildOrId === "object") {
 		if (typeof (guildOrId as any).guildId === "string") return (guildOrId as any).guildId;
@@ -75,7 +78,6 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		});
 
 		this.flows = new FlowRegistry(this.bus);
-		registerDefaultFlows(this.flows);
 
 		if (this.options.flows) {
 			for (const [name, fn] of Object.entries(this.options.flows)) {
@@ -131,7 +133,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 			this.cleanupTimer.unref?.();
 		}
 
-		globalManager = this;
+		(globalThis as GlobalWithManager)[GLOBAL_MANAGER_KEY] = this;
 	}
 
 	public get debugEnabled(): boolean {
@@ -207,7 +209,9 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 	public getPlayer(guildOrId: string | { id: string } | { guildId: string }): Player | undefined {
 		return this.get(guildOrId);
 	}
-
+	public listPlayers(): Player[] {
+		return [...this.players.values()];
+	}
 	public has(guildOrId: string | { id: string } | { guildId: string }): boolean {
 		return this.players.has(resolveGuildId(guildOrId));
 	}
@@ -349,6 +353,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		this.players.clear();
 		this.lastActivity.clear();
 		this.cache.clear();
-		if (globalManager === this) globalManager = null;
+		const root = globalThis as GlobalWithManager;
+		if (root[GLOBAL_MANAGER_KEY] === this) root[GLOBAL_MANAGER_KEY] = null;
 	}
 }

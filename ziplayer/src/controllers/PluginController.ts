@@ -1,5 +1,5 @@
 import type { Bus, BusOwner, ExecContext } from "../bus";
-import { normalizeStreamInfo } from "../types";
+import { normalizeStreamInfo } from "../";
 import type { SearchResult, SourcePlugin, SourcePluginLike, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 

@@ -56,8 +56,12 @@ export class ResolveController {
 	}
 
 	private register(): void {
-		this.b.on("player.created", (payload: { trackMiddlewares?: TrackMiddleware[] } | undefined, meta) => {
-			if (meta.playerId) this.attach(meta.playerId, payload?.trackMiddlewares);
+		this.b.on("player.created", (payload: { trackMiddlewares?: TrackMiddleware[] | TrackMiddleware | undefined } | undefined, meta) => {
+			if (!meta || !meta.playerId) return;
+			if (payload?.trackMiddlewares) {
+				const middlewares = Array.isArray(payload.trackMiddlewares) ? payload.trackMiddlewares : [payload.trackMiddlewares];
+				this.attach(meta.playerId, middlewares);
+			}
 		});
 
 		// Stage "after" on search.resolve: hydrate state.tracks / state.track from the winning SearchResult

@@ -4,6 +4,7 @@ import { validateFlow } from "./builder";
 import { applyPatches, FlowPatcher } from "./patch";
 import { flowStates, runFlow } from "./runner";
 import type { FlowDef, FlowState, Node } from "./types";
+import { DEFAULT_FLOWS } from "./definitions";
 
 type PatchFn = (f: FlowPatcher) => void;
 
@@ -17,15 +18,23 @@ interface Entry {
 export class FlowRegistry {
 	private readonly entries = new Map<string, Entry>();
 	private readonly installed = new Map<string, () => void>();
-
-	public constructor(private readonly bus: Bus) {}
+	private readonly bus: Bus;
+	public constructor(bus: Bus) {
+		this.bus = bus;
+		for (const def of DEFAULT_FLOWS) {
+			this.define(def);
+		}
+	}
 
 	/** Register (or replace) a flow. Existing patches are re-applied; if they no longer fit, the definition is rejected. */
 	public define(def: FlowDef): this {
 		validateFlow(def);
 		const previous = this.entries.get(def.name);
 		const patches = previous?.patches ?? [];
-		const effective = applyPatches(def, patches.map((p) => p.fn));
+		const effective = applyPatches(
+			def,
+			patches.map((p) => p.fn),
+		);
 		this.entries.set(def.name, { base: def, patches, effective });
 		this.install(def.name);
 		this.refresh(def.name);
@@ -49,14 +58,20 @@ export class FlowRegistry {
 		const entry = this.mustGet(name);
 		const token = Symbol(name);
 		const patches = [...entry.patches, { token, fn }];
-		entry.effective = applyPatches(entry.base, patches.map((p) => p.fn));
+		entry.effective = applyPatches(
+			entry.base,
+			patches.map((p) => p.fn),
+		);
 		entry.patches = patches;
 		this.refresh(name);
 		return () => {
 			const current = this.entries.get(name);
 			if (!current || !current.patches.some((p) => p.token === token)) return;
 			const rest = current.patches.filter((p) => p.token !== token);
-			current.effective = applyPatches(current.base, rest.map((p) => p.fn));
+			current.effective = applyPatches(
+				current.base,
+				rest.map((p) => p.fn),
+			);
 			current.patches = rest;
 			this.refresh(name);
 		};
@@ -74,7 +89,8 @@ export class FlowRegistry {
 	public async run(name: string, input?: unknown, options?: ExecOptions): Promise<FlowState> {
 		this.mustGet(name);
 		// The player is passed to `exec` (handlers see it as ctx.playerId); default it from the input for convenience.
-		const playerId = options?.playerId ?? (input && typeof input === "object" ? (input as { playerId?: string }).playerId : undefined);
+		const playerId =
+			options?.playerId ?? (input && typeof input === "object" ? (input as { playerId?: string }).playerId : undefined);
 		const values = await this.bus.exec(name, input, { ...options, playerId });
 		for (let i = values.length - 1; i >= 0; i--) {
 			const value = values[i];
@@ -112,7 +128,9 @@ export class FlowRegistry {
 						o.when ? "when" : "",
 						o.retry ? `retry=${o.retry.times}` : "",
 					].filter(Boolean);
-					lines.push(`${prefix}${branch}${node.name}${flags.length ? `  [${flags.join(" ")}]` : ""}  <- ${this.handlersOf(node.name)}`);
+					lines.push(
+						`${prefix}${branch}${node.name}${flags.length ? `  [${flags.join(" ")}]` : ""}  <- ${this.handlersOf(node.name)}`,
+					);
 					break;
 				}
 				case "code": {

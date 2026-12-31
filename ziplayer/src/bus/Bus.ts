@@ -220,14 +220,16 @@ export class Bus {
 	}
 
 	public inspect(name: string): InspectResult {
-		const handlers = (this.handlers.get(name) ?? []).map(({ id, owner, stage, priority, optional, order }): HandlerInfo => ({
-			id,
-			owner,
-			stage,
-			priority,
-			optional,
-			order,
-		}));
+		const handlers = (this.handlers.get(name) ?? []).map(
+			({ id, owner, stage, priority, optional, order }): HandlerInfo => ({
+				id,
+				owner,
+				stage,
+				priority,
+				optional,
+				order,
+			}),
+		);
 		return { name, defaults: { ...(this.defaults.get(name) ?? {}) }, handlers, meta: this.metas.get(name) };
 	}
 

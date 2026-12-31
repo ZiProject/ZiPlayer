@@ -553,3 +553,27 @@ test("deprecated player.filter methods work and emit deprecation warnings", asyn
 		{ debug: true, debugLevel: "warn" },
 	);
 });
+
+test("getManager and getPlayer share singleton across separate ziplayer module loads via globalThis", async (t) => {
+	const distEntry = require.resolve("../ziplayer/dist");
+	const copyA = require(distEntry);
+	delete require.cache[distEntry];
+	const copyB = require(distEntry);
+
+	assert.notEqual(copyA, copyB);
+
+	const mgr = new copyA.PlayerManager();
+	t.after(async () => {
+		await mgr.destroy();
+		delete globalThis[Symbol.for("ziplayer.globalManager")];
+	});
+
+	const player = await mgr.create("shared-guild");
+	assert.equal(copyA.getManager(), mgr);
+	assert.equal(copyB.getManager(), mgr);
+	assert.equal(copyB.getPlayer("shared-guild"), player);
+
+	await mgr.destroy();
+	assert.equal(copyA.getManager(), null);
+	assert.equal(copyB.getManager(), null);
+});

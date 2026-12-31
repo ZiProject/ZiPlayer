@@ -5,7 +5,7 @@ import type { Readable } from "stream";
 import { resolveFfmpegExecutable } from "../audio/ffmpegLimits";
 import { openSafeHttpStream } from "../audio/urlSafety";
 import type { Bus, ExecContext, BusOwner } from "../bus";
-import { normalizeStreamInfo } from "../types";
+import { normalizeStreamInfo } from "../";
 import type { AudioFilter, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 import { LegacyPlayerFilter } from "../structures/LegacyPlayerFilter";

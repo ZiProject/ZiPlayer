@@ -90,7 +90,7 @@ export class PlayerQueue {
 		if (clearWillNext && this.tracks.length > 0 && this.willNext) {
 			this.willNext = null;
 		}
-		this.owner.emit(this.playerId, "queue.changed", {
+		this.bus.emit(this.playerId, "queue.changed", {
 			size: this.tracks.length,
 			currentTrack: this.currentTrack,
 			loopMode: this.loopMode,

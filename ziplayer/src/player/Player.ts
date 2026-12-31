@@ -8,27 +8,20 @@ import type { LegacyPlayerFilter } from "../structures/LegacyPlayerFilter";
 import type { LegacyPlayerQueue } from "../structures/LegacyPlayerQueue";
 import type { FilterRunner } from "../structures/PlayerFilter";
 import { parseLoopMode } from "../structures/PlayerQueue";
-import {
-	normalizeTrackMiddleware,
-	PlaybackMode,
-	type AudioFilter,
-	type ForwardHealthStatus,
-	type LoopMode,
-	type LoopModeInput,
-	type PlayerOptions,
-	type PlayerSession,
-	type PlayOptions,
-	type ProgressBarOptions,
-	type SaveOptions,
-	type SaveVideoOptions,
-	type SearchOptions,
-	type SearchResult,
-	type SourcePlugin,
-	type SourcePluginLike,
-	type Track,
-	type TrackMiddleware,
-	type Requester,
-	type VoiceChannel,
+import type {
+	 PlayerSession,
+	 PlayOptions,
+	 ProgressBarOptions,
+	 SaveOptions,
+	 SaveVideoOptions,
+	 SearchOptions,
+	 SearchResult,
+	 SourcePlugin,
+	 SourcePluginLike,
+	 Track,
+	 TrackMiddleware,
+	 Requester,
+	 VoiceChannel,
 } from "../types";
 
 export interface PlayerWebAudioRegistration {
@@ -93,7 +86,7 @@ export class Player extends EventEmitter {
 	public readonly options: PlayerOptions;
 	public readonly userdata: Record<string, any>;
 	private _destroyed = false;
-	private readonly trackMiddlewares: TrackMiddleware[];
+	private readonly trackMiddlewares: TrackMiddleware[] | TrackMiddleware | undefined;
 	private readonly attachedExtensions = new Map<string, any>();
 	private readonly warnedDeprecations = new Set<string>();
 
@@ -118,7 +111,7 @@ export class Player extends EventEmitter {
 			...options,
 		};
 		this.userdata = { ...(options.userdata ?? {}) };
-		this.trackMiddlewares = normalizeTrackMiddleware(options.trackMiddleware);
+		this.trackMiddlewares = options.trackMiddleware;
 
 		this.host.bus.emit(
 			this._id,
@@ -151,32 +144,58 @@ export class Player extends EventEmitter {
 	public get guildId(): string {
 		return this._id;
 	}
+	public get isDestroyed(): boolean {
+		return this._destroyed;
+	}
+	public get isPaused(): boolean {
+		return this.host.controllers.play.isPaused(this._id);
+	}
+	public get isPlaying(): boolean {
+		return Boolean(this.host.controllers.queue.get(this._id)?.currentTrack && !this.isPaused);
+	}
+	public get isLive(): boolean {
+		return Boolean(this.queue.currentTrack?.isLive);
+	}
+	public get isIdle(): boolean {
+		return !this.isPlaying && !this.isPaused && !this.queue.currentTrack;
+	}
+	public get isBuffering(): boolean {
+		return this.audioPlayer?.state?.status === "buffering";
+	}
+	public get currentTrack(): Track | null {
+		return this.queue.currentTrack;
+	}
 	public get previousTracks(): Track[] {
 		return this.queue.previousTracks;
 	}
-	public get isDestroyed(): boolean {
-		return this._destroyed;
+	public get previousTrack(): Track | null {
+		return this.queue.previousTracks.at(-1) ?? null;
+	}
+	public get volume(): number {
+		return this.host.controllers.audio.get(this._id)?.volume ?? this.options.volume ?? 100;
+	}
+	public get audioPlayer(): AudioPlayer | undefined {
+		return this.host.controllers.audio.getAudioPlayer(this._id);
+	}
+	public get connection(): VoiceConnection | null {
+		return this.host.controllers.connections.getDiscordConnection(this._id);
+	}	
+	public get connections(): Array<VoiceConnection | WebAudioConnection> {
+		const discord = this.connection;
+		return [...(discord ? [discord] : []), ...this.getWebAudioSubscribers()];
+	}
+	public get playbackMode(): PlaybackMode {
+		return this.host.controllers.play.getMode(this._id);
 	}
 	/** @deprecated Use `isDestroyed` instead. */
 	public get destroyed(): boolean {
 		this.warnDeprecated("Player.destroyed", "Use player.isDestroyed instead.");
 		return this._destroyed;
 	}
-	/** @deprecated Use `queue.currentTrack` instead. */
-	public get currentTrack(): Track | null {
-		this.warnDeprecated("Player.currentTrack", "Use player.queue.currentTrack instead.");
-		return this.queue.currentTrack;
-	}
 	/** @deprecated Use `host.controllers.audio` or `audioPlayer` instead. */
 	public get currentResource(): AudioResource | null {
 		this.warnDeprecated("Player.currentResource", "Use audioPlayer state or audio controller instead.");
 		return this.host.controllers.audio.get(this._id)?.activeResource ?? null;
-	}
-	/** @deprecated Use `connection` and `getWebAudioSubscribers()` instead. */
-	public get connections(): Array<VoiceConnection | WebAudioConnection> {
-		this.warnDeprecated("Player.connections", "Use player.connection and player.getWebAudioSubscribers() instead.");
-		const discord = this.connection;
-		return [...(discord ? [discord] : []), ...this.getWebAudioSubscribers()];
 	}
 	/** @deprecated Use `Boolean(player.connection || player.getWebAudioSubscribers().length)` instead. */
 	public get hasOutput(): boolean {
@@ -187,32 +206,6 @@ export class Player extends EventEmitter {
 	public get queueSize(): number {
 		this.warnDeprecated("Player.queueSize", "Use player.queue.size instead.");
 		return this.queue.size;
-	}
-	public get isPaused(): boolean {
-		return this.host.controllers.play.isPaused(this._id);
-	}
-	public get isPlaying(): boolean {
-		return Boolean(this.host.controllers.queue.get(this._id)?.currentTrack && !this.isPaused);
-	}
-	/** @deprecated Use `Boolean(player.queue.currentTrack?.isLive)` instead. */
-	public get isLive(): boolean {
-		this.warnDeprecated("Player.isLive", "Use Boolean(player.queue.currentTrack?.isLive) instead.");
-		return Boolean(this.queue.currentTrack?.isLive);
-	}
-	/** @deprecated Use `!player.isPlaying && !player.isPaused && !player.queue.currentTrack` instead. */
-	public get isIdle(): boolean {
-		this.warnDeprecated("Player.isIdle", "Use !player.isPlaying && !player.isPaused && !player.queue.currentTrack instead.");
-		return !this.isPlaying && !this.isPaused && !this.queue.currentTrack;
-	}
-	/** @deprecated Use `player.audioPlayer?.state.status === "buffering"` instead. */
-	public get isBuffering(): boolean {
-		this.warnDeprecated("Player.isBuffering", 'Use player.audioPlayer?.state.status === "buffering" instead.');
-		return this.audioPlayer?.state?.status === "buffering";
-	}
-	/** @deprecated Use `player.queue.previousTracks.at(-1) ?? null` instead. */
-	public get previousTrack(): Track | null {
-		this.warnDeprecated("Player.previousTrack", "Use player.queue.previousTracks.at(-1) ?? null instead.");
-		return this.queue.previousTracks.at(-1) ?? null;
 	}
 	/** @deprecated Use `player.queue.tracks` instead. */
 	public get upcomingTracks(): Track[] {
@@ -241,18 +234,6 @@ export class Player extends EventEmitter {
 	public get filters(): AudioFilter[] {
 		this.warnDeprecated("Player.filters", "Use player.filter.active instead.");
 		return this.filter.active;
-	}
-	public get volume(): number {
-		return this.host.controllers.audio.get(this._id)?.volume ?? this.options.volume ?? 100;
-	}
-	public get audioPlayer(): AudioPlayer | undefined {
-		return this.host.controllers.audio.getAudioPlayer(this._id);
-	}
-	public get connection(): VoiceConnection | null {
-		return this.host.controllers.connections.getDiscordConnection(this._id);
-	}
-	public get playbackMode(): PlaybackMode {
-		return this.host.controllers.play.getMode(this._id);
 	}
 
 	/** The queue object owned by `QueueController`. */
@@ -679,6 +660,20 @@ export class Player extends EventEmitter {
 			{ playerId: this._id, mode: "first", signal: options.signal },
 		);
 		return res ?? { tracks: [], query };
+	}
+
+	public async getRelatedTracks(track: Track): Promise<Track[]> {
+		const related = this.queue.relatedTracks ?? (await this.refreshRelatedTracks(track));
+		return related;
+	}
+
+	public async refreshRelatedTracks(track?: Track): Promise<Track[]> {
+		const results = await this.host.bus.exec(
+			"related.get",
+			{ track: track ?? this.previousTracks?.at(-1) ?? this.queue.currentTrack },
+			{ playerId: this._id, mode: "parallel" },
+		);
+		return results.flat().filter(Boolean) as Track[];
 	}
 
 	public getTime(): {
