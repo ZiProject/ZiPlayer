@@ -128,6 +128,7 @@ test("PlaybackMode.REMOTE: play, pause, resume, seek, setVolume, remote.end, and
 	assert.equal(player.playbackMode, PlaybackMode.NATIVE);
 
 	await player.destroy();
+	await manager.destroy();
 });
 
 test("play.request returns null track without crashing when search.resolve finds nothing", async () => {
@@ -148,6 +149,7 @@ test("play.request returns null track without crashing when search.resolve finds
 	assert.deepEqual(res.tracks, []);
 
 	await player.destroy();
+	await manager.destroy();
 });
 
 test("TrackResolver.searchLavalink falls back to second node on error and preserves prefixes/URLs", async () => {
@@ -293,5 +295,6 @@ test("lavalinkExt handles conn.create / conn.destroy via Gateway OP 4 and provid
 	assert.ok(playerUpdates.some((p) => p.track?.encoded === "ENCODED_XYZ"));
 
 	await player.destroy();
+	await manager.destroy();
 	assert.ok(gatewayPayloads.some((g) => g.payload.d.channel_id === null));
 });

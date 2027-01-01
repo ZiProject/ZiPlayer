@@ -81,7 +81,7 @@ async function runExec(node: ExecNode, run: Run): Promise<void> {
 					},
 				);
 			}
-			if (opts.out) run.state[opts.out] = opts.outAll ? values : lastDefined(values);
+			if (opts.out) run.state[opts.out] = opts.outAll ? values : run.bus.pickValue(values);
 			return;
 		} catch (error) {
 			throwIfAborted(run.signal);
@@ -117,7 +117,9 @@ async function runCode(node: CodeNode, run: Run): Promise<void> {
 	};
 	const ctx: FlowContext = {
 		state: run.state,
-		playerId: run.bctx.playerId,
+		get playerId() {
+			return run.bctx.playerId;
+		},
 		flow: run.flow,
 		signal: run.signal,
 		exec: (name, input, o) => (check(name), run.bctx.exec(name, input, { signal: run.signal, ...o })),
@@ -307,11 +309,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string, run: Run)
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
 	if (ms <= 0) return Promise.resolve();
 	return abortable(new Promise<void>((resolve) => setTimeout(resolve, ms)), signal);
-}
-
-function lastDefined<T>(values: T[]): T | undefined {
-	for (let i = values.length - 1; i >= 0; i--) if (values[i] !== undefined) return values[i];
-	return undefined;
 }
 
 function message(error: unknown): string {

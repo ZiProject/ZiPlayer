@@ -1,4 +1,4 @@
-import type { Bus, ExecContext } from "../bus";
+import { BusExecError, type Bus, type ExecContext } from "../bus";
 import { PlaybackMode, type Track } from "../types";
 import type { AudioController } from "./AudioController";
 import type { ForwardController } from "./ForwardController";
@@ -29,6 +29,13 @@ export class PlayController {
 		this.register();
 	}
 
+	private readonly stopEpochs = new Map<string, number>();
+
+	/** Bumped by every `play.stop`; a playback request started under an older value must not start audio. */
+	public stopEpoch(playerId: string): number {
+		return this.stopEpochs.get(playerId) ?? 0;
+	}
+
 	public ensure(playerId: string): PlaySlot {
 		let slot = this.slots.get(playerId);
 		if (!slot) {
@@ -53,9 +60,15 @@ export class PlayController {
 
 	public detach(playerId: string): void {
 		this.slots.delete(playerId);
+		this.stopEpochs.delete(playerId);
 	}
 
 	public rekey(oldId: string, newId: string): void {
+		const epoch = this.stopEpochs.get(oldId);
+		if (epoch !== undefined) {
+			this.stopEpochs.delete(oldId);
+			this.stopEpochs.set(newId, epoch);
+		}
 		const slot = this.slots.get(oldId);
 		if (!slot) return;
 		this.slots.delete(oldId);
@@ -65,6 +78,7 @@ export class PlayController {
 	public dispose(): void {
 		this.bus.unregOwner("PlayController");
 		this.slots.clear();
+		this.stopEpochs.clear();
 	}
 
 	private register(): void {
@@ -181,13 +195,14 @@ export class PlayController {
 				if (!playerId) return;
 				const slot = this.ensure(playerId);
 				slot.paused = false;
-				this.bus.abortPlayer(playerId, undefined, {
-					excludeLanes: ctx.input?.excludeLanes,
-					excludeExecs:
-						ctx.input?.excludeLanes?.includes("recovery") ?
-							["play.stop", "player.destroy", "recovery.run"]
-						:	["play.stop", "player.destroy"],
-				});
+				this.stopEpochs.set(playerId, this.stopEpoch(playerId) + 1);
+				const exclude = new Set(ctx.input?.excludeLanes ?? []);
+				const stopReason = new BusExecError("ABORTED", "Playback stopped", { execName: "*", playerId });
+				for (const lane of ["play", "stream", "seek", "related", "recovery", ...(ctx.input?.clearQueue ? ["tts"] : [])]) {
+					if (!exclude.has(lane)) this.bus.abortLane(playerId, lane, stopReason);
+				}
+				this.bus.abortExec(playerId, "play.request", stopReason);
+				this.bus.abortExec(playerId, "play.next", stopReason);
 				await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 				await ctx.exec("stream.destroy", { playerId });
 				await ctx.try("preload.cancel", { playerId }, { playerId });

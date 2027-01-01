@@ -463,11 +463,25 @@ test("once handler runs only once on concurrent execs and is removed even if it 
 	bus.dispose();
 });
 
-test("rekeyPlayer moves player-scoped listeners to the new playerId", () => {
+test("rekeyPlayer moves player-scoped listeners, active runs, and lanes to the new playerId", async () => {
 	const { bus } = newBus();
 	const seen = [];
 	bus.on("evt", (payload, meta) => seen.push({ payload, playerId: meta.playerId }), { playerId: "old" });
 	bus.emit("old", "evt", 1);
+
+	let releaseActive;
+	bus.reg(
+		"work",
+		(ctx) =>
+			new Promise((resolve, reject) => {
+				releaseActive = resolve;
+				ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true });
+			}),
+	);
+	const activeRun = bus.exec("work", null, { playerId: "old" });
+	const queuedLane = bus.exec("work", null, { playerId: "old", lane: { key: "q", policy: "queue" } });
+	await sleep(10);
+
 	bus.rekeyPlayer("old", "new");
 	bus.emit("old", "evt", 2);
 	bus.emit("new", "evt", 3);
@@ -475,5 +489,10 @@ test("rekeyPlayer moves player-scoped listeners to the new playerId", () => {
 		{ payload: 1, playerId: "old" },
 		{ payload: 3, playerId: "new" },
 	]);
+
+	bus.abortPlayer("new");
+	await assert.rejects(activeRun, (e) => e.code === "ABORTED");
+	await assert.rejects(queuedLane, (e) => e.code === "ABORTED");
+	releaseActive?.();
 	bus.dispose();
 });

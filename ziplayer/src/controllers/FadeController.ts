@@ -288,10 +288,41 @@ export class FadeController {
 						}
 						return;
 					}
+					let activeTrack = pickedTrack;
+					const sameTrack = pickedTrack === nextTrack || (pickedTrack.id === nextTrack.id && pickedTrack.url === nextTrack.url);
+					if (!sameTrack) {
+						try {
+							void stream?.destroy?.();
+						} catch {}
+						stream = await this.bus.value<StreamInfo | undefined>(
+							"stream.get",
+							{ playerId, player: ctx.input?.player, track: activeTrack },
+							{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout, source: "FadeController" },
+						);
+						if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
+							try {
+								void stream?.destroy?.();
+							} catch {}
+							return;
+						}
+						if (!stream) {
+							slot.suppressEnd = false;
+							if (slot.mixerSlotId === null) {
+								void this.bus.try(
+									"track.end",
+									{ playerId, player: ctx.input?.player, track: activeTrack, sessionId: slot.sessionId, reason: "end" },
+									{ playerId, source: "FadeController" },
+								);
+							} else {
+								await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
+							}
+							return;
+						}
+					}
 					await this.bus.exec("stream.commit", { playerId, stream }, { playerId, source: "FadeController" });
 					const filtered = await this.bus.value<StreamInfo | undefined>(
 						"stream.filter",
-						{ playerId, player: ctx.input?.player, track: pickedTrack, stream, crossfade: true },
+						{ playerId, player: ctx.input?.player, track: activeTrack, stream, crossfade: true },
 						{ playerId, source: "FadeController" },
 					);
 					if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
@@ -303,7 +334,7 @@ export class FadeController {
 					const nextState: PlayFlowState = {
 						playerId,
 						player: ctx.input?.player,
-						track: pickedTrack,
+						track: activeTrack,
 						stream: filtered ?? stream,
 						crossfade: true,
 						crossfadeMs: fadeMs,

@@ -250,6 +250,25 @@ export class Player extends EventEmitter {
 		return this.host.controllers.stream.filter(this._id).bind(this.runFilter);
 	}
 
+	/** Returns a check that turns true once `stop()` ran after this call. */
+	private stopWatch(): () => boolean {
+		const play = this.host.controllers.play;
+		const epoch = play.stopEpoch(this._id);
+		return () => !this._destroyed && play.stopEpoch(this._id) !== epoch;
+	}
+
+	/** Start a picked track unless `stop()` ran meanwhile. Resolves `false` when it was stopped. */
+	private async startUnlessStopped(stopped: () => boolean, input: Record<string, unknown>, signal?: AbortSignal): Promise<boolean> {
+		if (stopped()) return false;
+		try {
+			await this.host.bus.exec("play.startOrSkip", input, this.execOpts({ signal }));
+		} catch (err) {
+			if (stopped() && !signal?.aborted && isBusExecError(err) && err.code === "ABORTED") return false;
+			throw err;
+		}
+		return !stopped();
+	}
+
 	private execOpts(extra?: ExecOptions): ExecOptions {
 		return { playerId: this._id, source: "Player", ...extra };
 	}
@@ -331,17 +350,26 @@ export class Player extends EventEmitter {
 	}> {
 		if (this._destroyed) throw new Error("Player has been destroyed");
 		const options = this.resolvePlayOptions(optionsOrRequestedBy);
-		const state = await this.host.flows.run(
-			flowName,
-			{
-				playerId: this._id,
-				player: this.handle(),
-				query,
-				requestedBy: options.requestedBy,
-				options,
-			},
-			this.execOpts({ signal: options.signal }),
-		);
+		const stopped = this.stopWatch();
+		let state;
+		try {
+			state = await this.host.flows.run(
+				flowName,
+				{
+					playerId: this._id,
+					player: this.handle(),
+					query,
+					requestedBy: options.requestedBy,
+					options,
+				},
+				this.execOpts({ signal: options.signal }),
+			);
+		} catch (err) {
+			if (stopped() && !options.signal?.aborted && isBusExecError(err) && err.code === "ABORTED") {
+				return { track: null, tracks: [], query, requestedBy: options.requestedBy, player: this };
+			}
+			throw err;
+		}
 		const track = state?.track ?? this.queue.currentTrack;
 		if (track && options.requestedBy !== undefined) {
 			track.requestedBy = options.requestedBy;
@@ -397,6 +425,7 @@ export class Player extends EventEmitter {
 			const audioSlot = this.host.controllers.audio.get(this._id);
 			const hasActiveAudio = Boolean(audioSlot?.activeResource || (audioSlot?.mixer && audioSlot.mixerSlotId));
 			if (!hasActiveAudio) {
+				const stopped = this.stopWatch();
 				const qEntry = this.host.controllers.queue.ensure(this._id);
 				const target =
 					qEntry.currentTrack ?? (await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }, this.execOpts()));
@@ -405,11 +434,12 @@ export class Player extends EventEmitter {
 				}
 				const position = qEntry.restoredPosition ?? 0;
 				qEntry.restoredPosition = undefined;
-				await this.host.bus.exec(
-					"play.startOrSkip",
+				const started = await this.startUnlessStopped(
+					stopped,
 					{ playerId: this._id, player: this.handle(), track: target, fallback: false, ...(position > 0 ? { position } : {}) },
-					this.execOpts({ signal: options.signal }),
+					options.signal,
 				);
+				if (!started) return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 				return {
 					track: target,
 					tracks: [target],
@@ -470,16 +500,18 @@ export class Player extends EventEmitter {
 		if (query === undefined || query === null) {
 			const options = this.resolvePlayOptions(optionsOrRequestedBy);
 			if (this.followerBlocked("playNext")) return { track: null, tracks: [], query: null, player: this };
+			const stopped = this.stopWatch();
 			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }, this.execOpts());
 			if (!next) {
 				return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 			}
 			await this.host.bus.exec("play.clearPause", { playerId: this._id }, this.execOpts());
-			await this.host.bus.exec(
-				"play.startOrSkip",
+			const started = await this.startUnlessStopped(
+				stopped,
 				{ playerId: this._id, player: this.handle(), track: next, fallback: false },
-				this.execOpts({ signal: options.signal }),
+				options.signal,
 			);
+			if (!started) return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 			return {
 				track: next,
 				tracks: [next],

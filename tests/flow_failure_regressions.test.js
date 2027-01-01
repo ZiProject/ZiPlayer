@@ -366,7 +366,7 @@ test("stop() during pending search aborts play() and prevents playback", async (
 		const p = player.play("slow-song");
 		await sleep(15);
 		await player.stop();
-		await assert.rejects(p, (e) => e.code === "ABORTED");
+		assert.equal((await p).track, null);
 		releaseSearch?.();
 		await sleep(20);
 
@@ -527,4 +527,99 @@ test("follower channel switch keeps subscribing to leader, and real disconnect e
 	} finally {
 		await manager.destroy();
 	}
+});
+
+test("stop() does not abort search() or custom commands calling ctx.exec('play.stop')", async () => {
+	const { manager, player } = await managed(async () => audioStream());
+	try {
+		await player.play("a");
+		let releaseSearch;
+		manager.bus.reg("search.resolve", () => new Promise((resolve) => { releaseSearch = resolve; }), { stage: "before" });
+		const searchPromise = player.search("slow-query");
+		await sleep(15);
+		let customFinished = false;
+		manager.bus.reg("custom.cmd", async (ctx) => {
+			await ctx.exec("play.stop", { playerId: player.id });
+			customFinished = true;
+			return "done";
+		});
+		const customResult = await manager.bus.value("custom.cmd", null, { playerId: player.id });
+		assert.equal(customFinished, true);
+		assert.equal(customResult, "done");
+		assert.equal(player.queue.currentTrack, null);
+		releaseSearch?.();
+		const res = await searchPromise;
+		assert.equal(res.tracks.length, 1);
+	} finally {
+		await manager.destroy();
+	}
+});
+
+test("play() -> changePlayerId() -> destroy() still aborts in-flight play()", async () => {
+	const { manager, player } = await managed(async () => audioStream());
+	try {
+		let releaseSearch;
+		manager.bus.reg("search.resolve", () => new Promise((resolve) => { releaseSearch = resolve; }), { stage: "before" });
+		const p = player.play("slow-song");
+		await sleep(15);
+		player.changePlayerId("renamed-before-destroy");
+		await player.destroy();
+		await assert.rejects(p, (e) => e.code === "ABORTED");
+		releaseSearch?.();
+		await sleep(20);
+		assert.equal(manager.controllers.queue.get("renamed-before-destroy"), undefined);
+	} finally {
+		await manager.destroy();
+	}
+});
+
+test("crossfade discards stale stream and reloads when queue changes during stream.get", async () => {
+	let releaseB;
+	let destroyedB = false;
+	const fetched = [];
+	const { manager, player } = await managed(async (t) => {
+		fetched.push(t.id);
+		if (t.id === "B") {
+			await new Promise((r) => { releaseB = r; });
+			const s = audioStream();
+			s.destroy = () => { destroyedB = true; };
+			return s;
+		}
+		return audioStream();
+	});
+	try {
+		await player.play({ id: "A", title: "A", url: "https://ex/A" });
+		await player.play({ id: "B", title: "B", url: "https://ex/B" });
+		const audioSlot = manager.controllers.audio.ensure(player.id);
+		audioSlot.mixer = { add: () => "s1", crossfadeTo: () => "s2", remove: () => {} };
+		const cf = manager.bus.exec(
+			"crossfade.next",
+			{ playerId: player.id, player: player.handle(), track: player.queue.currentTrack, sessionId: audioSlot.sessionId },
+			{ playerId: player.id },
+		);
+		await sleep(15);
+		await player.insert({ id: "X", title: "X", url: "https://ex/X" }, 0);
+		releaseB?.();
+		await cf;
+		assert.equal(destroyedB, true, "stale B stream must be destroyed");
+		assert.equal(player.queue.currentTrack?.id, "X");
+		assert.ok(fetched.includes("X"), "X stream must be fetched");
+	} finally {
+		await manager.destroy();
+	}
+});
+
+test("after stage observer on a flow step does not overwrite step out value", async () => {
+	const { FlowRegistry, flow } = require("../ziplayer/dist/flows/index.js");
+	const { Bus } = require("../ziplayer/dist/bus/index.js");
+	const bus = new Bus();
+	const flows = new FlowRegistry(bus);
+	const log = [];
+	bus.reg("pick", () => ({ id: "track-1" }));
+	bus.reg("pick", () => log.push("seen"), { stage: "after" });
+	flows.define(flow("test.after").exec("pick", { out: "track" }).build());
+	const state = await flows.run("test.after", { playerId: "p1" }, { playerId: "p1" });
+	assert.deepEqual(state.track, { id: "track-1" });
+	assert.deepEqual(log, ["seen"]);
+	bus.dispose();
 });

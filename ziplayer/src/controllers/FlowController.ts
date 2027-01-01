@@ -9,6 +9,7 @@ export class FlowController {
 	public constructor(
 		private readonly bus: Bus,
 		private readonly audio: AudioController,
+		private readonly play: { stopEpoch(playerId: string): number },
 	) {
 		// these span several start attempts; every attempt keeps its own limit
 		for (const name of ["skip", "previous", "play.startOrSkip"]) this.bus.setDefaults(name, { timeoutMs: 0 });
@@ -52,6 +53,7 @@ export class FlowController {
 			const retryDelayMs = antiStuck?.retryDelayMs ?? 1000;
 			const threshold = Math.max(1, antiStuck?.controlledSkipThreshold ?? 3);
 
+			const epoch = this.play.stopEpoch(playerId);
 			let track = input.track ?? null;
 			for (let failures = 1; track; failures++) {
 				let failure: unknown;
@@ -69,6 +71,7 @@ export class FlowController {
 						await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
 						// stop, skip or destroy while waiting: the player belongs to them now
 						if (ctx.signal.aborted || this.audio.get(playerId)?.sessionId !== session) return null;
+						if (this.play.stopEpoch(ctx.playerId ?? playerId) !== epoch) return null;
 					}
 				}
 				if (!fallback) {
@@ -91,6 +94,8 @@ export class FlowController {
 		this.bus.register("FlowController", "skip", async (ctx: ExecContext<PlayFlowState & { index?: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return null;
+			const epoch = this.play.stopEpoch(playerId);
+			const stopped = () => this.play.stopEpoch(ctx.playerId ?? playerId) !== epoch;
 			const reason = new BusExecError("LANE_REPLACED", "Aborted by skip", { execName: "skip", playerId });
 			this.bus.abortLane(playerId, "play", reason);
 			this.bus.abortLane(playerId, "stream", reason);
@@ -100,10 +105,11 @@ export class FlowController {
 			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
 			await ctx.exec("stream.destroy", { playerId });
 			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
+			if (stopped()) return null;
 			try {
 				return await ctx.value("play.startOrSkip", { ...ctx.input, playerId, track: next ?? null });
 			} catch (err) {
-				if (isBusExecError(err) && err.code === "LANE_REPLACED") return null;
+				if (stopped() || (isBusExecError(err) && err.code === "LANE_REPLACED")) return null;
 				throw err;
 			}
 		});
@@ -111,7 +117,9 @@ export class FlowController {
 		this.bus.register("FlowController", "previous", async (ctx: ExecContext<PlayFlowState>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return null;
+			const epoch = this.play.stopEpoch(playerId);
 			const prev = await ctx.value("queue.previous", { playerId });
+			if (this.play.stopEpoch(ctx.playerId ?? playerId) !== epoch) return null;
 			if (!prev) return null;
 			const reason = new BusExecError("LANE_REPLACED", "Aborted by previous", { execName: "previous", playerId });
 			this.bus.abortLane(playerId, "play", reason);

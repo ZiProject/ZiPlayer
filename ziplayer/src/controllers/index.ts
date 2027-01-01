@@ -68,7 +68,7 @@ export function createControllers(bus: Bus): ControllerSet {
 	const stream = new StreamController(bus);
 	const fade = new FadeController(bus, audio);
 	const play = new PlayController(bus, queue, audio, forward);
-	const flow = new FlowController(bus, audio);
+	const flow = new FlowController(bus, audio, play);
 	const recovery = new RecoveryController(bus, audio);
 	const preload = new PreloadController(bus, queue);
 	const tts = new TTSController(bus, audio, connections, forward);
