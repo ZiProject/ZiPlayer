@@ -116,6 +116,15 @@ export class StreamController {
 		}
 	}
 
+	/** Decode a stream to 48 kHz stereo s16le PCM (`StreamType.Raw`) without interrupting the active track's FFmpeg process. */
+	public async toPcm(playerId: string, streamInfo: StreamInfo, signal?: AbortSignal): Promise<StreamInfo> {
+		if (streamInfo.streamType === StreamType.Raw && streamInfo.stream) return streamInfo;
+		return this.runFfmpeg(this.ensure(playerId), streamInfo, "", -1, signal, {
+			pcm: true,
+			keepExisting: true,
+		});
+	}
+
 	private async runFfmpeg(
 		slot: PlayerStreamSlot,
 		streamInfo: StreamInfo,
@@ -289,7 +298,9 @@ export class StreamController {
 			const slot = this.ensure(playerId);
 			const streamInfo = ctx.input?.stream ?? slot.current;
 			if (!streamInfo || streamInfo.remote || streamInfo.handle) return streamInfo;
-			const wantPcm = Boolean(ctx.input?.player?.options?.crossfade?.enabled);
+			const wantPcm = Boolean(
+				ctx.input?.player?.options?.crossfade?.enabled || ctx.input?.player?.options?.tts?.mode === "priority",
+			);
 			const filterString = this.getFilterString(playerId);
 			const position =
 				ctx.input?.recreated ? -1

@@ -6,11 +6,13 @@ import {
 	NoSubscriberBehavior,
 	StreamType,
 } from "@discordjs/voice";
+import type { PcmCrossfadeMixer } from "../audio/PcmCrossfadeMixer";
 import type { Bus, ExecContext } from "../bus";
-import type { StreamInfo, Track } from "../types";
+import type { PlayerOptions, StreamInfo, Track } from "../types";
 import type { AudioController } from "./AudioController";
 import type { ConnectionController } from "./ConnectionController";
 import type { ForwardController } from "./ForwardController";
+import type { StreamController } from "./StreamController";
 
 interface TTSSlot {
 	ttsPlayer: AudioPlayer;
@@ -18,14 +20,21 @@ interface TTSSlot {
 	wasMusicPlaying: boolean;
 	interruptedSessionId: number | null;
 	activeAbort: AbortController | null;
+	activeMixerId: string | null;
+	isDucking: boolean;
+	seq: number;
+	options?: PlayerOptions["tts"];
 }
 
 const DEFAULT_TTS_START_MS = 10_000;
 const DEFAULT_MAX_TTS_MS = 60_000;
+const DEFAULT_BG_VOLUME = 20;
+const DEFAULT_FADE_MS = 300;
 
 /**
- * Handles `tts.play` and `tts.stop` in lane `tts` (`queue` policy) using a dedicated per-player `AudioPlayer`.
- * Pauses the main `AudioPlayer` while TTS speaks, switches subscriptions to `ttsPlayer`, then restores & unpauses.
+ * Handles `tts.play` and `tts.stop` in lane `tts` (`queue` policy).
+ * In `"pause"` mode (default), pauses the main `AudioPlayer` and switches subscriptions to `ttsPlayer`.
+ * In `"priority"` mode, ducks the music slot in `PcmCrossfadeMixer` and mixes TTS PCM on top of it.
  */
 export class TTSController {
 	private readonly slots = new Map<string, TTSSlot>();
@@ -35,6 +44,7 @@ export class TTSController {
 		private readonly audio: AudioController,
 		private readonly connections?: ConnectionController,
 		private readonly forward?: ForwardController,
+		private readonly stream?: StreamController,
 	) {
 		this.bus.setDefaults("tts.play", { lane: { key: "tts", policy: "queue" }, timeoutMs: 0 });
 		this.register();
@@ -61,10 +71,17 @@ export class TTSController {
 				wasMusicPlaying: false,
 				interruptedSessionId: null,
 				activeAbort: null,
+				activeMixerId: null,
+				isDucking: false,
+				seq: 0,
 			};
 			this.slots.set(playerId, slot);
 		}
 		return slot;
+	}
+
+	private getTtsOptions(playerId: string): PlayerOptions["tts"] | undefined {
+		return this.audio.playerResolver?.(playerId)?.options?.tts ?? this.slots.get(playerId)?.options;
 	}
 
 	public getTtsPlayer(playerId: string): AudioPlayer | undefined {
@@ -77,6 +94,16 @@ export class TTSController {
 		slot.disposed = true;
 		slot.activeAbort?.abort();
 		slot.activeAbort = null;
+		if (slot.activeMixerId) {
+			try {
+				this.audio.get(playerId)?.mixer?.removeSlot(slot.activeMixerId);
+			} catch {}
+			slot.activeMixerId = null;
+		}
+		if (slot.isDucking) {
+			slot.isDucking = false;
+			this.audio.setDuckFactor(playerId, 1, 0);
+		}
 		try {
 			slot.ttsPlayer.stop(true);
 		} catch {}
@@ -176,7 +203,46 @@ export class TTSController {
 		});
 	}
 
+	private waitForMixerSlotEnd(mixer: PcmCrossfadeMixer, slotId: string, signal?: AbortSignal, timeoutMs?: number): Promise<void> {
+		if (mixer.destroyed || signal?.aborted || !mixer.activeSlots().includes(slotId)) {
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve) => {
+			let settled = false;
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				if (timer) clearTimeout(timer);
+				mixer.off("slotEnd", onSlotEnd);
+				mixer.off("close", done);
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			const onSlotEnd = (ev: { id: string }) => {
+				if (ev.id === slotId || mixer.destroyed) done();
+			};
+			mixer.on("slotEnd", onSlotEnd);
+			mixer.once("close", done);
+			signal?.addEventListener("abort", done, { once: true });
+			if (timeoutMs && timeoutMs > 0) {
+				timer = setTimeout(() => {
+					try {
+						mixer.removeSlot(slotId);
+					} catch {}
+					done();
+				}, timeoutMs);
+				timer.unref?.();
+			}
+		});
+	}
+
 	private register(): void {
+		this.bus.on("player.created", (payload: any, meta) => {
+			if (!meta.playerId || !payload?.options?.tts) return;
+			this.ensure(meta.playerId).options = payload.options.tts;
+		});
+
 		this.bus.register(
 			"TTSController",
 			"tts.play",
@@ -190,6 +256,23 @@ export class TTSController {
 
 				const ttsSlot = this.ensure(playerId);
 				if (ttsSlot.disposed) return false;
+
+				const ttsOpts = this.getTtsOptions(playerId);
+				const mode = ttsOpts?.mode ?? "pause";
+				const bgVolume =
+					typeof ttsOpts?.backgroundVolume === "number" && Number.isFinite(ttsOpts.backgroundVolume) ?
+						Math.max(0, Math.min(100, ttsOpts.backgroundVolume))
+					:	DEFAULT_BG_VOLUME;
+				const fadeMs =
+					typeof ttsOpts?.FadeMs === "number" && Number.isFinite(ttsOpts.FadeMs) ? Math.max(0, ttsOpts.FadeMs) : DEFAULT_FADE_MS;
+				const ttsGain =
+					typeof ttsOpts?.volume === "number" && Number.isFinite(ttsOpts.volume) ?
+						Math.max(0, Math.min(200, ttsOpts.volume)) / 100
+					:	1;
+				const maxTtsMs =
+					typeof ttsOpts?.maxTimeTts === "number" && Number.isFinite(ttsOpts.maxTimeTts) && ttsOpts.maxTimeTts > 0 ?
+						ttsOpts.maxTimeTts
+					:	DEFAULT_MAX_TTS_MS;
 
 				const track: Track = ctx.input.track ?? {
 					id: `tts:${Date.now()}`,
@@ -207,7 +290,9 @@ export class TTSController {
 				else ctx.signal?.addEventListener("abort", onParentAbort, { once: true });
 
 				let streamInfo = ctx.input.stream;
+				let pcmStreamInfo: StreamInfo | undefined;
 				let started = false;
+				let usedMixer = false;
 				try {
 					if (!streamInfo) {
 						const res = await ctx.try<StreamInfo>(
@@ -218,6 +303,50 @@ export class TTSController {
 						if (res.ok) streamInfo = res.value;
 					}
 					if (!streamInfo?.stream || itemAc.signal.aborted || ttsSlot.disposed) return false;
+
+					const canPriorityMix =
+						mode === "priority" &&
+						!this.forward?.getLeaderId(playerId) &&
+						Boolean(audioSlot.mixer && !audioSlot.mixer.destroyed && audioSlot.mixerSlotId) &&
+						audioSlot.audioPlayer.state.status === AudioPlayerStatus.Playing &&
+						!audioSlot.activeStream?.remote &&
+						!audioSlot.activeStream?.handle &&
+						(streamInfo.streamType === StreamType.Raw || Boolean(this.stream));
+
+					if (canPriorityMix && audioSlot.mixer) {
+						pcmStreamInfo =
+							streamInfo.streamType === StreamType.Raw ?
+								streamInfo
+							:	await this.stream!.toPcm(playerId, streamInfo, itemAc.signal);
+						if (
+							!pcmStreamInfo?.stream ||
+							itemAc.signal.aborted ||
+							ttsSlot.disposed ||
+							audioSlot.disposed ||
+							!audioSlot.mixer ||
+							audioSlot.mixer.destroyed
+						) {
+							return false;
+						}
+
+						usedMixer = true;
+						if (!ttsSlot.isDucking) {
+							ttsSlot.isDucking = true;
+							this.audio.setDuckFactor(playerId, bgVolume / 100, fadeMs);
+						}
+
+						const ttsMixerId = `tts:${Date.now()}:${++ttsSlot.seq}`;
+						ttsSlot.activeMixerId = ttsMixerId;
+						started = true;
+						this.bus.emit(playerId, "tts.started", { text: ctx.input.text, track }, "TTSController");
+						audioSlot.mixer.play(pcmStreamInfo.stream, {
+							id: ttsMixerId,
+							fadeInMs: Math.min(fadeMs, 100),
+							gain: ttsGain,
+						});
+						await this.waitForMixerSlotEnd(audioSlot.mixer, ttsMixerId, itemAc.signal, maxTtsMs);
+						return !itemAc.signal.aborted;
+					}
 
 					if (ttsSlot.interruptedSessionId === null) {
 						ttsSlot.wasMusicPlaying = audioSlot.audioPlayer.state.status === AudioPlayerStatus.Playing;
@@ -247,22 +376,38 @@ export class TTSController {
 						ctx.input?.startTimeoutMs ?? DEFAULT_TTS_START_MS,
 					);
 					if (!ttsSlot.disposed && !itemAc.signal.aborted && ttsSlot.ttsPlayer.state.status === AudioPlayerStatus.Playing) {
-						await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Idle, itemAc.signal, DEFAULT_MAX_TTS_MS);
+						await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Idle, itemAc.signal, maxTtsMs);
 					}
 					return !itemAc.signal.aborted;
 				} finally {
 					ctx.signal?.removeEventListener("abort", onParentAbort);
 					if (ttsSlot.activeAbort === itemAc) ttsSlot.activeAbort = null;
+					if (ttsSlot.activeMixerId) {
+						try {
+							audioSlot.mixer?.removeSlot(ttsSlot.activeMixerId);
+						} catch {}
+						ttsSlot.activeMixerId = null;
+					}
+					if (!usedMixer) {
+						try {
+							ttsSlot.ttsPlayer.stop(true);
+						} catch {}
+					}
 					try {
-						ttsSlot.ttsPlayer.stop(true);
-					} catch {}
-					try {
+						if (pcmStreamInfo && pcmStreamInfo !== streamInfo) void pcmStreamInfo.destroy?.();
 						void streamInfo?.destroy?.();
 					} catch {}
 					if (started && !ttsSlot.disposed) {
 						this.bus.emit(playerId, "tts.ended", { track }, "TTSController");
 					}
-					this.restoreMainPlayer(playerId, ttsSlot);
+					if (usedMixer) {
+						if (ttsSlot.isDucking && !ttsSlot.disposed) {
+							ttsSlot.isDucking = false;
+							this.audio.setDuckFactor(playerId, 1, fadeMs);
+						}
+					} else {
+						this.restoreMainPlayer(playerId, ttsSlot);
+					}
 				}
 			},
 		);
@@ -274,10 +419,24 @@ export class TTSController {
 			if (!ttsSlot || ttsSlot.disposed) return;
 			const hadActive = Boolean(ttsSlot.activeAbort);
 			ttsSlot.activeAbort?.abort();
+			if (ttsSlot.activeMixerId) {
+				try {
+					this.audio.get(playerId)?.mixer?.removeSlot(ttsSlot.activeMixerId);
+				} catch {}
+				ttsSlot.activeMixerId = null;
+			}
 			try {
 				ttsSlot.ttsPlayer.stop(true);
 			} catch {}
 			if (!hadActive) {
+				if (ttsSlot.isDucking) {
+					ttsSlot.isDucking = false;
+					const fadeMs =
+						typeof this.getTtsOptions(playerId)?.FadeMs === "number" ?
+							Math.max(0, this.getTtsOptions(playerId)!.FadeMs!)
+						:	DEFAULT_FADE_MS;
+					this.audio.setDuckFactor(playerId, 1, fadeMs);
+				}
 				this.restoreMainPlayer(playerId, ttsSlot);
 			}
 		});

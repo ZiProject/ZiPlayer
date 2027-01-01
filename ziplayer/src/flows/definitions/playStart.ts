@@ -24,6 +24,7 @@ export const playStartFlow: FlowDef = flow("play.start")
 						when: (s) =>
 							Boolean(s.player?.hasFilters) ||
 							Boolean(s.player?.options?.crossfade?.enabled) ||
+							s.player?.options?.tts?.mode === "priority" ||
 							(typeof s.position === "number" && s.position > 0),
 						out: "stream",
 					})

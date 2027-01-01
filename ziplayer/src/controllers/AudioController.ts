@@ -38,6 +38,7 @@ interface AudioSlot {
 	mixer: PcmCrossfadeMixer | null;
 	mixerResource: AudioResource | null;
 	mixerSlotId: string | null;
+	duckFactor: number;
 	volume: number;
 	loudness?: PlayerOptions["loudnessNormalization"];
 	sessionId: number;
@@ -119,6 +120,7 @@ export class AudioController {
 				mixer: null,
 				mixerResource: null,
 				mixerSlotId: null,
+				duckFactor: 1,
 				volume: this.clampVolume(opts.volume ?? 100),
 				loudness: opts.loudness,
 				sessionId: 0,
@@ -162,6 +164,18 @@ export class AudioController {
 
 	public getAudioPlayer(playerId: string): AudioPlayer | undefined {
 		return this.slots.get(playerId)?.audioPlayer;
+	}
+
+	/** Apply a temporary ducking multiplier (0..1) to the active music slot in `PcmCrossfadeMixer`. */
+	public setDuckFactor(playerId: string, factor: number, fadeMs = 300): void {
+		const slot = this.slots.get(playerId);
+		if (!slot) return;
+		const clamped = Number.isFinite(factor) ? Math.max(0, Math.min(1, factor)) : 1;
+		slot.duckFactor = clamped;
+		if (slot.mixer && !slot.mixer.destroyed && slot.mixerSlotId) {
+			const targetGain = this.computeLoudnessFactor(playerId, slot.activeTrack) * clamped;
+			slot.mixer.setSlotGain(slot.mixerSlotId, targetGain, fadeMs);
+		}
 	}
 
 	public computeLoudnessFactor(playerId: string, track?: Track | null): number {
@@ -500,8 +514,9 @@ export class AudioController {
 			}
 			const inputType = streamInfo.streamType ?? streamInfo.inputType ?? StreamType.Arbitrary;
 			const crossfadeEnabled = Boolean(ctx.input?.player?.options?.crossfade?.enabled);
+			const useMixer = Boolean(crossfadeEnabled || ctx.input?.player?.options?.tts?.mode === "priority");
 			if (String(inputType).toLowerCase() === "raw") {
-				if (!crossfadeEnabled) {
+				if (!useMixer) {
 					if (!streamInfo.stream.destroyed) streamInfo.stream.destroy();
 					throw new TypeError("Raw audio input is unsupported; provide encoded audio");
 				}
@@ -734,7 +749,7 @@ export class AudioController {
 
 			if (slot.mixer && ctx.input?.pcmStream && resource === slot.mixerResource) {
 				const slotId = `${track?.id ?? "track"}:${slot.sessionId}`;
-				const lufs = this.computeLoudnessFactor(playerId, track);
+				const lufs = this.computeLoudnessFactor(playerId, track) * slot.duckFactor;
 				const crossfadeMs = typeof ctx.input?.crossfadeMs === "number" ? ctx.input.crossfadeMs : 0;
 				const fadeInMs =
 					typeof ctx.input?.fadeInMs === "number" ? ctx.input.fadeInMs
@@ -742,10 +757,15 @@ export class AudioController {
 					: 0;
 				if (ctx.input?.crossfade && slot.mixer.activeSlots().length > 0) {
 					slot.mixerSlotId = slotId;
-					slot.mixer.crossfadeTo(ctx.input.pcmStream, { id: slotId, ms: crossfadeMs, gain: lufs });
+					slot.mixer.crossfadeTo(ctx.input.pcmStream, {
+						id: slotId,
+						ms: crossfadeMs,
+						gain: lufs,
+						exclude: (id) => id.startsWith("tts:"),
+					});
 				} else {
 					for (const oldId of slot.mixer.activeSlots()) {
-						slot.mixer.removeSlot(oldId);
+						if (!oldId.startsWith("tts:")) slot.mixer.removeSlot(oldId);
 					}
 					slot.mixerSlotId = slotId;
 					slot.mixer.play(ctx.input.pcmStream, { id: slotId, fadeInMs, gain: lufs });

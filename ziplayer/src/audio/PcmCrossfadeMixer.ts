@@ -52,6 +52,8 @@ export interface PlaySlotOptions {
 export interface CrossfadeOptions extends PlaySlotOptions {
 	/** Length of the overlap: the playing slots fade out while the new one fades in. */
 	ms: number;
+	/** Optional predicate to keep specific slots (e.g. active TTS) out of the crossfade fade-out. */
+	exclude?: (id: string) => boolean;
 }
 
 interface Ramp {
@@ -134,6 +136,7 @@ export class PcmCrossfadeMixer extends Readable {
 	public crossfadeTo(source: Readable, options: CrossfadeOptions): void {
 		for (const slot of [...this.slots]) {
 			if (slot.removeWhenRampDone) continue;
+			if (options.exclude?.(slot.id)) continue;
 			if (options.ms <= 0) {
 				this.finishSlot(slot, "removed");
 				continue;
@@ -142,6 +145,20 @@ export class PcmCrossfadeMixer extends Readable {
 			slot.removeWhenRampDone = true;
 		}
 		this.play(source, { id: options.id, fadeInMs: options.ms, gain: options.gain });
+	}
+
+	/** Ramp an existing slot's gain without removing it (e.g. ducking music under TTS). */
+	public setSlotGain(id: string, gain: number, rampMs = 300): boolean {
+		const slot = this.slots.find((s) => s.id === id);
+		if (!slot) return false;
+		const target = Number.isFinite(gain) ? Math.max(0, gain) : slot.gain;
+		if (rampMs <= 0) {
+			slot.gain = target;
+			slot.ramp = null;
+			return true;
+		}
+		this.startRamp(slot, slot.gain, target, rampMs);
+		return true;
 	}
 
 	/** Fade all slots to silence and remove them. */

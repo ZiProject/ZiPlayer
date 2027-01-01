@@ -23,7 +23,7 @@ export type TrackRequester = Requester;
 export interface Track {
 	id: string;
 	title: string;
-	url: string;	
+	url: string;
 	source: string;
 	duration?: number;
 	thumbnail?: string;
@@ -46,7 +46,6 @@ export interface SearchResult {
 	source?: string;
 	requestedBy?: Requester;
 }
-
 
 /**
  * Raw streaming information returned by plugins or custom resolvers.
@@ -143,6 +142,9 @@ export interface PlayerOptions {
 		interrupt?: boolean;
 		volume?: number;
 		maxTimeTts?: number;
+		mode?: "pause" | "priority";
+		backgroundVolume?: number;
+		FadeMs?: number;
 	};
 	extensions?: any[] | string[];
 	filters?: (string | AudioFilter)[];
