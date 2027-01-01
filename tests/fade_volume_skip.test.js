@@ -188,3 +188,33 @@ test("with the PCM mixer, skip() fades the slots and setVolume() ramps the maste
 		await t.manager.destroy();
 	}
 });
+
+test("with crossfade off, the track after a skip fades in from silence", async () => {
+	const t = await playing({ volumeMs: 0, skipMs: 150 });
+	try {
+		const { PassThrough } = require("node:stream");
+		await t.player.skip();
+		const state = {
+			playerId: "g1",
+			player: t.player.handle(),
+			track: { id: "B", title: "B" },
+			stream: { stream: new PassThrough(), streamType: "ogg/opus" },
+		};
+		const run = (name) => t.manager.bus.exec(name, state, { playerId: "g1" });
+		await run("resource.create");
+		const gains = [];
+		const set = state.resource.volume.setVolume.bind(state.resource.volume);
+		assert.equal(state.resource.volume.volume, 0, "created silent");
+		state.resource.volume.setVolume = (v) => (gains.push(v), set(v));
+		t.slot.audioPlayer.play = () => {};
+		await run("audio.play");
+		await run("fade.in");
+		assert.ok(gains.length >= 3, "several steps");
+		assert.ok(gains.every((v, i) => i === 0 || v >= gains[i - 1] - 1e-9), "rising");
+		assert.equal(state.resource.volume.volume, 1);
+		state.resource.playStream.destroy(); // closes the FFmpeg process this resource started
+		state.stream.stream.end();
+	} finally {
+		await t.manager.destroy();
+	}
+});

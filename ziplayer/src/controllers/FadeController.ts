@@ -131,7 +131,7 @@ export class FadeController {
 				if (slot?.mixer) return; // PcmCrossfadeMixer handles fade-in per slot
 				const stream = (ctx.input?.stream as StreamInfo | undefined) ?? slot?.activeStream;
 				if (!resource.volume && !stream?.setVolume) return;
-				const durationMs = this.resolveFadeMs(ctx.input);
+				const durationMs = ctx.input?.fadeInMs ?? this.resolveFadeMs(ctx.input);
 				if (durationMs <= 0) {
 					this.bus.logLine("debug", "[FadeController] " + `fade.in skipped (player=${playerId}, durationMs=0)`);
 					const vol = this.audio.computeTargetVolume(playerId, ctx.input?.track, 1);

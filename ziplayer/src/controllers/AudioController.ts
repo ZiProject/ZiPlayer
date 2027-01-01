@@ -49,6 +49,8 @@ interface AudioSlot {
 	fade: { volumeMs: number; skipMs: number };
 	/** Volume (percent) currently applied while a volume ramp is running. */
 	rampingVolume?: number;
+	/** Set by `skip`: the next resource starts silent and fades in over this many ms. */
+	fadeInNext?: number;
 	volumeTimer?: ReturnType<typeof setInterval>;
 	/** A skipped track that is still fading out. */
 	retiring?: { timer: ReturnType<typeof setTimeout>; ramp?: ReturnType<typeof setInterval>; release: () => void };
@@ -215,7 +217,12 @@ export class AudioController {
 		if (!audible || slot.fade.volumeMs <= 0 || from === to || !slot.activeResource?.volume) return apply();
 		slot.rampingVolume = from;
 		slot.volumeTimer = runRamp(slot.fade.volumeMs, (t) => {
-			slot.rampingVolume = t >= 1 ? undefined : from + (to - from) * t;
+			const phi = (1 + Math.sqrt(5)) / 2;
+			const eased = Math.pow(t, phi) / (Math.pow(t, phi) + Math.pow(1 - t, phi));
+
+			const value = from + (to - from) * eased;
+			console.log(`[AudioController] ramp volume: ${t >= 1 ? undefined : value} (from=${from}, to=${to}, t=${t})`);
+			slot.rampingVolume = t >= 1 ? undefined : value;
 			apply();
 		});
 	}
@@ -243,6 +250,7 @@ export class AudioController {
 		slot.sessionId++;
 		slot.loadingTrack = null;
 		slot.pendingSeekMs = null;
+		slot.fadeInNext = ms;
 
 		let ramp: ReturnType<typeof setInterval> | undefined;
 		if (mixer) {
@@ -506,6 +514,13 @@ export class AudioController {
 				resource.volume.setVolume(crossfadeEnabled ? 0 : this.computeTargetVolume(playerId, track));
 			}
 			if (ctx.input) ctx.input.resource = resource;
+			// with crossfade on, fade.in already ramps; after a skip it must ramp even with crossfade off
+			if (slot.fadeInNext && !crossfadeEnabled && resource.volume && ctx.input) {
+				resource.volume.setVolume(0);
+				this.envelopes.set(resource, 0);
+				ctx.input.fadeInMs = slot.fadeInNext;
+			}
+			slot.fadeInNext = undefined;
 			this.bus.logLine(
 				"debug",
 				"[AudioController] " +
@@ -778,6 +793,7 @@ export class AudioController {
 				const slot = this.slots.get(playerId);
 				if (!slot) return false;
 				this.endRetire(slot);
+				slot.fadeInNext = undefined;
 				if (ctx.input?.suppressEnd !== false) slot.suppressEnd = true;
 				slot.sessionId++;
 				slot.loadingTrack = null;
