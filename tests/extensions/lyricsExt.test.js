@@ -367,7 +367,10 @@ test("lastwave, amll, and lyricsdb parse word-sync and TTML correctly", async ()
 		if (url.startsWith("https://api.amll.dev/v1/lyrics/search")) {
 			return {
 				status: 200,
-				data: [{ id: 1249815885922391, musicNames: ["Remember"], artistNames: ["Artist"], isrcs: ["ISRC1"] }],
+				data: {
+					items: [{ id: 1249815885922391, musicNames: ["Remember"], artistNames: ["Artist"], isrcs: ["ISRC1"] }],
+					pagination: { page: 1, pageSize: 50, total: 1, totalPages: 1, hasMore: false },
+				},
 			};
 		}
 		if (url === "https://api.amll.dev/v1/lyrics/get?id=1249815885922391") {
@@ -559,4 +562,25 @@ test("lyricsExt cleans pipe-separated album/track YouTube titles when metadata.m
 	assert.ok(seen);
 	assert.equal(seen.title, "LƯU NIÊN");
 	assert.equal(seen.artist, "J97");
+});
+
+test("lyricsExt strips beat, karaoke, instrumental, and speed-up labels from titles", async () => {
+	const ext = new lyricsExt(null, { provider: "lrclib" });
+	let seen = null;
+	ext.queryLRCLIB = async (input) => {
+		seen = input;
+		return { plainLyrics: "lyrics", syncedLyrics: null };
+	};
+
+	await ext.fetch(makeTrack("b1", "JACK - J97 | LƯU NIÊN | Beat Chuẩn | Tone Nam", "Jack - J97"));
+	assert.equal(seen.title, "LƯU NIÊN");
+
+	await ext.fetch(makeTrack("b2", "LƯU NIÊN - Beat Karaoke Instrumental", "Jack - J97"));
+	assert.equal(seen.title, "LƯU NIÊN");
+
+	await ext.fetch(makeTrack("b3", "Beat It", "Michael Jackson"));
+	assert.equal(seen.title, "Beat It");
+
+	await ext.fetch(makeTrack("b4", "Lưu Niên | Nhạc Trẻ Remix TikTok Triệu View 🎼 Top 20 Nhạc Hay Nhất 2027", "Jack - J97"));
+	assert.equal(seen.title, "Lưu Niên");
 });

@@ -135,6 +135,21 @@ if (result) {
 }
 ```
 
+#### Credit & Attribution
+
+Every `LyricsResult` includes `source` (display name) and `url` (provider homepage). When displaying lyrics in your app or bot,
+credit the provider and link back to `result.url` wherever its data is shown (especially required by providers such as
+[lrc.red](https://lrc.red/)).
+
+| Provider (`provider`) | Credit (`source`) | Link (`url`)                   |
+| --------------------- | ----------------- | ------------------------------ |
+| `lastwave`            | `LastWave`        | `https://clashgram.org/`       |
+| `lrcred`              | `lrc.red`         | `https://lrc.red/`             |
+| `amll`                | `AMLL`            | `https://amll.dev/`            |
+| `lyricsdb`            | `LyricsDB`        | `https://lyricsdb.kollod.dev/` |
+| `lrclib`              | `LRCLIB`          | `https://lrclib.net/`          |
+| `lyricsovh`           | `Lyrics.ovh`      | `https://lyrics.ovh/`          |
+
 #### Options (`LyricsOptions`)
 
 - `provider`: `"auto" | LyricsProvider | LyricsProvider[]` (default: `"auto"`). `"auto"` tries providers in priority order; a

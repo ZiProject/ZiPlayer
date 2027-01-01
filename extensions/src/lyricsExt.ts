@@ -54,7 +54,7 @@ export interface LyricsResult {
 	syncType?: LyricsSyncType;
 	/** Human-readable source name */
 	source?: string;
-	/** Provider page URL if available */
+	/** Provider credit / homepage URL to link back to wherever lyrics data is shown */
 	url?: string;
 	/** Plain lyrics text */
 	text?: string | null;
@@ -400,6 +400,7 @@ export class lyricsExt extends BaseExtension {
 		const duration = this.normalizeDuration(track.duration);
 		const isrc = this.extractISRC(track);
 		const trackIds = this.extractTrackIds(track);
+		const platformIds = this.extractPlatformIds(track);
 		const includeSynced = !!use.includeSynced;
 		const cut = (s?: string | null) => (use.maxLength && s && s.length > use.maxLength ? s.slice(0, use.maxLength) : (s ?? null));
 
@@ -424,6 +425,7 @@ export class lyricsExt extends BaseExtension {
 			duration,
 			isrc,
 			trackIds,
+			platformIds,
 			url: track.url,
 			includeSynced,
 		};
@@ -694,6 +696,12 @@ export class lyricsExt extends BaseExtension {
 			duration: number | null;
 			isrc?: string;
 			trackIds: string[];
+			platformIds?: {
+				spotifyId?: string;
+				appleMusicId?: string;
+				ncmMusicId?: string;
+				qqMusicId?: string;
+			};
 			url?: string;
 			includeSynced: boolean;
 		},
@@ -971,40 +979,77 @@ export class lyricsExt extends BaseExtension {
 		duration: number | null;
 		isrc?: string;
 		trackIds: string[];
+		platformIds?: {
+			spotifyId?: string;
+			appleMusicId?: string;
+			ncmMusicId?: string;
+			qqMusicId?: string;
+		};
 		includeSynced: boolean;
 	}): Promise<LyricsResult | null> {
-		if (!ctx.title) return null;
+		let payload: any = null;
+		let matchedBy = "search";
 
-		const buildUrl = (withArtist: boolean) => {
-			const params = new URLSearchParams({ musicName: ctx.title });
-			if (withArtist && ctx.artist) params.set("artistName", ctx.artist);
-			return `https://api.amll.dev/v1/lyrics/search?${params.toString()}`;
-		};
-
-		let search = await this.httpGet<any>(buildUrl(true));
-		let items: any[] = Array.isArray(search?.data) ? search.data : [];
-		if (!items.length && ctx.artist) {
-			search = await this.httpGet<any>(buildUrl(false));
-			items = Array.isArray(search?.data) ? search.data : [];
+		// 1. Direct lookup via /v1/lyrics/get by ISRC or platform ID when available
+		const directParams: Array<[string, string | undefined, string]> = [
+			["isrc", ctx.isrc, "isrc"],
+			["spotifyId", ctx.platformIds?.spotifyId, "spotifyId"],
+			["appleMusicId", ctx.platformIds?.appleMusicId, "appleMusicId"],
+			["ncmMusicId", ctx.platformIds?.ncmMusicId, "ncmMusicId"],
+			["qqMusicId", ctx.platformIds?.qqMusicId, "qqMusicId"],
+		];
+		for (const [param, value, sourceTag] of directParams) {
+			if (!value) continue;
+			const direct = await this.httpGet<any>(`https://api.amll.dev/v1/lyrics/get?${param}=${encodeURIComponent(value)}`);
+			if (direct?.status === 200 && typeof direct?.data?.lyrics === "string" && direct.data.lyrics.trim()) {
+				payload = direct.data;
+				matchedBy = sourceTag;
+				break;
+			}
 		}
-		if (!items.length) return null;
 
-		const best = this.pickScoredCandidate(items, ctx, (item) => ({
-			title: Array.isArray(item?.musicNames) ? item.musicNames[0] : item?.musicName,
-			artist: Array.isArray(item?.artistNames) ? item.artistNames.join(", ") : item?.artistName,
-			isrc: Array.isArray(item?.isrcs) ? item.isrcs[0] : item?.isrc,
-			trackIds: [
-				...(Array.isArray(item?.spotifyIds) ? item.spotifyIds : []),
-				...(Array.isArray(item?.appleMusicIds) ? item.appleMusicIds : []),
-				...(Array.isArray(item?.ncmMusicIds) ? item.ncmMusicIds : []),
-				...(Array.isArray(item?.qqMusicIds) ? item.qqMusicIds : []),
-			].map(String),
-			syncType: "word",
-		}));
-		if (!best?.id) return null;
+		// 2. Fallback to /v1/lyrics/search -> { status: 200, data: { items: SongItem[], pagination } }
+		if (!payload) {
+			if (!ctx.title) return null;
 
-		const detail = await this.httpGet<any>(`https://api.amll.dev/v1/lyrics/get?id=${encodeURIComponent(String(best.id))}`);
-		const payload = detail?.data;
+			const buildUrl = (withArtist: boolean) => {
+				const params = new URLSearchParams({ musicName: ctx.title });
+				if (withArtist && ctx.artist) params.set("artistName", ctx.artist);
+				return `https://api.amll.dev/v1/lyrics/search?${params.toString()}`;
+			};
+
+			let search = await this.httpGet<any>(buildUrl(true));
+			let items: any[] =
+				Array.isArray(search?.data?.items) ? search.data.items
+				: Array.isArray(search?.data) ? search.data
+				: [];
+			if (!items.length && ctx.artist) {
+				search = await this.httpGet<any>(buildUrl(false));
+				items =
+					Array.isArray(search?.data?.items) ? search.data.items
+					: Array.isArray(search?.data) ? search.data
+					: [];
+			}
+			if (!items.length) return null;
+
+			const best = this.pickScoredCandidate(items, ctx, (item) => ({
+				title: Array.isArray(item?.musicNames) ? item.musicNames[0] : item?.musicName,
+				artist: Array.isArray(item?.artistNames) ? item.artistNames.join(", ") : item?.artistName,
+				isrc: Array.isArray(item?.isrcs) ? item.isrcs[0] : item?.isrc,
+				trackIds: [
+					...(Array.isArray(item?.spotifyIds) ? item.spotifyIds : []),
+					...(Array.isArray(item?.appleMusicIds) ? item.appleMusicIds : []),
+					...(Array.isArray(item?.ncmMusicIds) ? item.ncmMusicIds : []),
+					...(Array.isArray(item?.qqMusicIds) ? item.qqMusicIds : []),
+				].map(String),
+				syncType: "word",
+			}));
+			if (!best?.id) return null;
+
+			const detail = await this.httpGet<any>(`https://api.amll.dev/v1/lyrics/get?id=${encodeURIComponent(String(best.id))}`);
+			payload = detail?.data;
+		}
+
 		const ttml = payload?.lyrics;
 		if (typeof ttml !== "string" || !ttml.trim()) return null;
 
@@ -1034,7 +1079,7 @@ export class lyricsExt extends BaseExtension {
 			artistName,
 			albumName,
 			isrc,
-			matchedBy: ctx.isrc && isrc === ctx.isrc ? "isrc" : "search",
+			matchedBy: ctx.isrc && isrc === ctx.isrc ? "isrc" : matchedBy,
 			lang: parsed.lang ?? null,
 			score: this.scoreResult(ctx, {
 				title: trackName,
@@ -1239,7 +1284,7 @@ export class lyricsExt extends BaseExtension {
 			artistName: matchedArtist,
 			albumName: matchedAlbum,
 			durationSec: matchedDuration,
-			url,
+			url: "https://lyrics.ovh/",
 			matchedBy,
 		};
 	}
@@ -1663,6 +1708,23 @@ export class lyricsExt extends BaseExtension {
 		return typeof raw === "string" && raw.trim() ? raw.trim().toUpperCase() : undefined;
 	}
 
+	private extractPlatformIds(track: Track): {
+		spotifyId?: string;
+		appleMusicId?: string;
+		ncmMusicId?: string;
+		qqMusicId?: string;
+	} {
+		const meta = (track.metadata || {}) as Record<string, any>;
+		const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+		const spotifyFromUrl = track.url?.match(/open\.spotify\.com\/track\/([A-Za-z0-9]+)/)?.[1];
+		return {
+			spotifyId: str(meta.spotifyId) || spotifyFromUrl,
+			appleMusicId: str(meta.appleMusicId),
+			ncmMusicId: str(meta.ncmMusicId),
+			qqMusicId: str(meta.qqMusicId),
+		};
+	}
+
 	private extractTrackIds(track: Track): string[] {
 		const meta = (track.metadata || {}) as Record<string, any>;
 		const ids = new Set<string>();
@@ -1734,7 +1796,7 @@ export class lyricsExt extends BaseExtension {
 	private isNoiseSegment(segment: string): boolean {
 		const s = segment.trim();
 		if (!s) return true;
-		return /^(?:album\b|track\s*(?:no\.?|#)?\s*\d+|disc\s*\d+|cd\s*\d+|ep\b|ost\b|official\s+(?:music\s+)?(?:video|audio)|lyric(?:s)?\s+video|mv\b|full\b|hd\b|4k\b)/i.test(
+		return /^(?:album\b|track\s*(?:no\.?|#)?\s*\d+|disc\s*\d+|cd\s*\d+|ep\b|ost\b|official\s+(?:music\s+)?(?:video|audio)|lyric(?:s)?\s+video|mv\b|full\b|hd\b|4k\b|(?:type\s+)?beat\b|bản\s+(?:beat|full|đầy\s+đủ|gốc|remix|cover|live|acoustic|lofi)\b|instrumental\b|karaoke\b|off\s*vocal\b|no\s*vocal\b|backing\s*track\b|playback\b|nhạc\s+(?:nền|không\s+lời|trẻ|remix|tiktok|tik\s*tok|sàn|bay|chill|lofi|buồn|tâm\s+trạng|hay|hot|mới|phim)\b|bxh\b|top\s+\d+\b|tuyển\s+tập\b|liên\s+khúc\b|nonstop\b|vinahouse\b|triệu\s+view\b|vietsub\b|tone\s+(?:nam|nữ)\b|sped\s*up\b|speed\s*up\b|slowed\b|nightcore\b)/i.test(
 			s,
 		);
 	}
@@ -1798,19 +1860,21 @@ export class lyricsExt extends BaseExtension {
 	}
 
 	private cleanTitle(t: string): string {
-		let s = t.normalize("NFKC");
+		let s = t.normalize("NFKC").replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, " ");
 		// Strip parenthetical/bracketed tags
 		s = s.replace(/\s*(?:\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\})\s*/g, " ");
-		// Strip trailing "- Track No.4", "- Remaster...", "- Official Video" suffixes
+		// Strip trailing "- Track No.4", "- Remaster...", "- Official Video", "- Beat...", "- BXH / Top..." suffixes
 		s = s.replace(
-			/\s+-\s+(?:track\s*(?:no\.?|#)?\s*\d+|(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?|official\s+(?:music\s+)?(?:video|audio)|lyric(?:s)?\s+video|mv|visualizer)\s*$/i,
+			/\s+-\s+(?:track\s*(?:no\.?|#)?\s*\d+|(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?|official\s+(?:music\s+)?(?:video|audio)|lyric(?:s)?\s+video|mv|visualizer|(?:type\s+)?beat(?:\s+.*)?|bản\s+(?:beat|full|đầy\s+đủ|gốc|remix|cover|live|acoustic|lofi)(?:\s+.*)?|instrumental|karaoke|off\s*vocal|no\s*vocal|backing\s*track|playback|nhạc\s+(?:nền|không\s+lời|trẻ|remix|tiktok|tik\s*tok|sàn|bay|chill|lofi|buồn|tâm\s+trạng|hay|hot|mới|phim)(?:\s+.*)?|bxh(?:\s+.*)?|top\s+\d+(?:\s+.*)?|tuyển\s+tập(?:\s+.*)?|liên\s+khúc(?:\s+.*)?|nonstop(?:\s+.*)?|vinahouse(?:\s+.*)?|tone\s+(?:nam|nữ)|sped\s*up|speed\s*up|slowed(?:\s*(?:\+|&)?\s*reverb)?|nightcore)\s*$/i,
 			"",
 		);
-		// Strip standalone media/quality labels
+		// Strip standalone media, quality, beat/karaoke, and Vietnamese compilation/remix labels
 		s = s.replace(
-			/\b(?:official\s+(?:music\s+)?video|official\s+audio|lyric(?:s)?\s+video|music\s+video|lyrics?|visualizer|audio\s+only|full\s+(?:album|mv|audio|video)|mv|hd|4k)\b/gi,
+			/\b(?:official\s+(?:music\s+)?video|official\s+audio|lyric(?:s)?\s+video|music\s+video|lyrics?|visualizer|audio\s+only|full\s+(?:album|mv|audio|video|beat|hd)|mv|hd|4k|vietsub|type\s+beat|bản\s+(?:beat|full|đầy\s+đủ|gốc|remix|cover|live|acoustic|lofi)|beat\s+(?:chuẩn|gốc|karaoke|remix|acoustic|tone\s+(?:nam|nữ))|instrumental|karaoke|off\s*vocal|no\s*vocal|backing\s*track|playback|nhạc\s+(?:nền|không\s+lời|trẻ|remix|tiktok|tik\s*tok|sàn|bay|chill|lofi|buồn|tâm\s+trạng|hay(?:\s+nhất)?|hot|mới(?:\s+nhất)?|phim)|bxh|top\s+\d+|tuyển\s+tập|liên\s+khúc|nonstop|vinahouse|tik\s*tok|triệu\s+view|hay\s+nhất(?:\s+hiện\s+nay)?|mới\s+nhất(?:\s+hiện\s+nay)?|tone\s+(?:nam|nữ)|sped\s*up|speed\s*up|slowed(?:\s*(?:\+|&)?\s*reverb)?|nightcore)\b/gi,
 			"",
 		);
+		// Strip trailing "beat" or standalone "remix" / year suffix left at the end
+		s = s.replace(/\s+\b(?:beat|remix)\b(?:\s+\d{4})?\s*$/i, "");
 		// Strip trailing featuring clauses
 		s = s.replace(/\b(?:ft\.?|feat\.?|featuring)\s+[^|\-–]+/gi, "");
 		// Normalize separators and trim edges
