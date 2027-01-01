@@ -73,6 +73,24 @@ function runRamp(durationMs: number, step: (t: number) => void): ReturnType<type
 }
 
 /**
+ * Discard any pre-encrypted Opus packet buffered on subscribed Discord VoiceConnections
+ * when the AudioPlayer stops abruptly or swaps resources, so stale audio from the
+ * previous resource is not dispatched on the next cycle.
+ */
+function clearPreparedPackets(audioPlayer: AudioPlayer): void {
+	const subscribers = (audioPlayer as unknown as { subscribers?: Array<{ connection?: any }> }).subscribers;
+	if (!Array.isArray(subscribers)) return;
+	try {
+		for (const sub of subscribers) {
+			const netState = sub?.connection?.state?.networking?.state;
+			if (netState && netState.preparedPacket !== undefined) {
+				netState.preparedPacket = undefined;
+			}
+		}
+	} catch {}
+}
+
+/**
  * Owns `AudioPlayer`, `AudioResource` creation, volume/loudness application, and passive `AudioPlayer` idle -> `track.end`.
  */
 export class AudioController {
@@ -389,6 +407,17 @@ export class AudioController {
 	private attachListeners(slot: AudioSlot): void {
 		slot.audioPlayer.on("stateChange", (oldState, newState) => {
 			if (slot.disposed) return;
+			if (oldState.status !== AudioPlayerStatus.Idle) {
+				const oldResource = "resource" in oldState ? oldState.resource : undefined;
+				const newResource = "resource" in newState ? newState.resource : undefined;
+				if (newState.status === AudioPlayerStatus.Idle) {
+					if (oldResource && !oldResource.playStream?.readableEnded) {
+						clearPreparedPackets(slot.audioPlayer);
+					}
+				} else if (newResource && newResource !== oldResource) {
+					clearPreparedPackets(slot.audioPlayer);
+				}
+			}
 			const playerId = slot.playerId;
 			this.bus.logLine(
 				"debug",
