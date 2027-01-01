@@ -177,7 +177,7 @@ export class FadeController {
 				const resource = ctx.input?.resource as AudioResource | undefined;
 				const track = ctx.input?.track;
 				if (!playerId || !resource || !track || !track.duration) return;
-				if (track.isLive  || !Number.isFinite(track.duration) || track.duration <= 0) return;
+				if (track.isLive || !Number.isFinite(track.duration) || track.duration <= 0) return;
 
 				const fadeMs = this.resolveFadeMs(ctx.input);
 				if (fadeMs <= 0) {
@@ -239,11 +239,7 @@ export class FadeController {
 				if (slot.sessionId !== expectedSessionId) return;
 
 				const fadeMs = ctx.input?.fadeMs ?? DEFAULT_FADE_MS;
-				const nextTrack = await this.bus.value<Track | null>(
-					"next.pick",
-					{ playerId, player: ctx.input?.player, track: ctx.input?.track, reason: "crossfade" },
-					{ playerId, source: "FadeController" },
-				);
+				const nextTrack = await this.bus.value<Track | null>("next.peek", { playerId }, { playerId, source: "FadeController" });
 				if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) return;
 				if (!nextTrack) {
 					await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
@@ -277,10 +273,25 @@ export class FadeController {
 						}
 						return;
 					}
+					const pickedTrack = await this.bus.value<Track | null>(
+						"next.pick",
+						{ playerId, player: ctx.input?.player, track: ctx.input?.track, reason: "crossfade" },
+						{ playerId, source: "FadeController" },
+					);
+					if (!pickedTrack || slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
+						try {
+							void stream?.destroy?.();
+						} catch {}
+						slot.suppressEnd = false;
+						if (!pickedTrack && !slot.disposed && slot.sessionId === expectedSessionId) {
+							await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
+						}
+						return;
+					}
 					await this.bus.exec("stream.commit", { playerId, stream }, { playerId, source: "FadeController" });
 					const filtered = await this.bus.value<StreamInfo | undefined>(
 						"stream.filter",
-						{ playerId, player: ctx.input?.player, track: nextTrack, stream, crossfade: true },
+						{ playerId, player: ctx.input?.player, track: pickedTrack, stream, crossfade: true },
 						{ playerId, source: "FadeController" },
 					);
 					if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
@@ -292,7 +303,7 @@ export class FadeController {
 					const nextState: PlayFlowState = {
 						playerId,
 						player: ctx.input?.player,
-						track: nextTrack,
+						track: pickedTrack,
 						stream: filtered ?? stream,
 						crossfade: true,
 						crossfadeMs: fadeMs,

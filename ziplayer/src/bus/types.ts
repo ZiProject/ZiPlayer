@@ -82,7 +82,7 @@ export interface ExecContext<I = any> {
 	exec<R = any>(name: string, input?: unknown, opts?: ExecOptions): Promise<R[]>;
 	/** Like `exec` but never rejects. */
 	try<R = any>(name: string, input?: unknown, opts?: ExecOptions): Promise<TryResult<R>>;
-	/** Like `exec`, resolves the last value that is not `undefined`. */
+	/** Like `exec`, resolves the last value from `before`/`main` that is not `undefined` (`after` handlers are excluded). */
 	value<R = any>(name: string, input?: unknown, opts?: ExecOptions): Promise<R | undefined>;
 }
 

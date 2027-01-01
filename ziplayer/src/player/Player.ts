@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { AudioPlayer, AudioResource, VoiceConnection } from "@discordjs/voice";
-import { isBusExecError, type Bus } from "../bus";
+import { isBusExecError, type Bus, type ExecOptions } from "../bus";
 import type { ControllerSet, PlayerHandle } from "../controllers";
 import type { FlowRegistry } from "../flows";
 import type { WebAudioConnection } from "../output/WebAudioConnection";
@@ -250,6 +250,10 @@ export class Player extends EventEmitter {
 		return this.host.controllers.stream.filter(this._id).bind(this.runFilter);
 	}
 
+	private execOpts(extra?: ExecOptions): ExecOptions {
+		return { playerId: this._id, source: "Player", ...extra };
+	}
+
 	private readonly runFilter: FilterRunner = async (action, extra, apply) => {
 		const stream = this.host.controllers.stream;
 		const id = this._id;
@@ -258,7 +262,7 @@ export class Player extends EventEmitter {
 			const state = await this.host.flows.run(
 				"filter.apply",
 				{ playerId: id, player: this.handle(), action, reposition: apply, ...extra },
-				{ playerId: id },
+				this.execOpts({ playerId: id }),
 			);
 			return (state?.filters as AudioFilter[] | undefined) ?? stream.getFilters(id);
 		} catch (err) {
@@ -336,7 +340,7 @@ export class Player extends EventEmitter {
 				requestedBy: options.requestedBy,
 				options,
 			},
-			{ playerId: this._id, signal: options.signal },
+			this.execOpts({ signal: options.signal }),
 		);
 		const track = state?.track ?? this.queue.currentTrack;
 		if (track && options.requestedBy !== undefined) {
@@ -394,7 +398,8 @@ export class Player extends EventEmitter {
 			const hasActiveAudio = Boolean(audioSlot?.activeResource || (audioSlot?.mixer && audioSlot.mixerSlotId));
 			if (!hasActiveAudio) {
 				const qEntry = this.host.controllers.queue.ensure(this._id);
-				const target = qEntry.currentTrack ?? (await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }));
+				const target =
+					qEntry.currentTrack ?? (await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }, this.execOpts()));
 				if (!target) {
 					return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 				}
@@ -403,7 +408,7 @@ export class Player extends EventEmitter {
 				await this.host.bus.exec(
 					"play.startOrSkip",
 					{ playerId: this._id, player: this.handle(), track: target, fallback: false, ...(position > 0 ? { position } : {}) },
-					{ playerId: this._id, signal: options.signal },
+					this.execOpts({ signal: options.signal }),
 				);
 				return {
 					track: target,
@@ -431,11 +436,7 @@ export class Player extends EventEmitter {
 			const track = normalizeTrackMetadata(resource, resource.metadata, options.requestedBy);
 			resource.metadata = track;
 			this.host.controllers.queue.ensure(this._id).currentTrack = track;
-			await this.host.bus.exec(
-				"audio.play",
-				{ playerId: this._id, resource, track },
-				{ playerId: this._id, signal: options.signal },
-			);
+			await this.host.bus.exec("audio.play", { playerId: this._id, resource, track }, this.execOpts({ signal: options.signal }));
 			return {
 				track,
 				tracks: [track],
@@ -469,15 +470,15 @@ export class Player extends EventEmitter {
 		if (query === undefined || query === null) {
 			const options = this.resolvePlayOptions(optionsOrRequestedBy);
 			if (this.followerBlocked("playNext")) return { track: null, tracks: [], query: null, player: this };
-			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id });
+			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id }, this.execOpts());
 			if (!next) {
 				return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
 			}
-			await this.host.bus.exec("play.clearPause", { playerId: this._id });
+			await this.host.bus.exec("play.clearPause", { playerId: this._id }, this.execOpts());
 			await this.host.bus.exec(
 				"play.startOrSkip",
 				{ playerId: this._id, player: this.handle(), track: next, fallback: false },
-				{ playerId: this._id, signal: options.signal },
+				this.execOpts({ signal: options.signal }),
 			);
 			return {
 				track: next,
@@ -499,17 +500,17 @@ export class Player extends EventEmitter {
 
 	public async pause(): Promise<boolean> {
 		if (this._destroyed || this.followerBlocked("pause")) return false;
-		return Boolean(await this.host.bus.value("play.pause", { playerId: this._id }));
+		return Boolean(await this.host.bus.value("play.pause", { playerId: this._id }, this.execOpts()));
 	}
 
 	public async resume(): Promise<boolean> {
 		if (this.followerBlocked("resume")) return false;
-		return Boolean(await this.host.bus.value("play.resume", { playerId: this._id }));
+		return Boolean(await this.host.bus.value("play.resume", { playerId: this._id }, this.execOpts()));
 	}
 
 	public async stop(): Promise<boolean> {
 		if (this.followerBlocked("stop")) return false;
-		await this.host.bus.exec("play.stop", { playerId: this._id, clearQueue: true });
+		await this.host.bus.exec("play.stop", { playerId: this._id, clearQueue: true }, this.execOpts());
 		return true;
 	}
 
@@ -537,24 +538,23 @@ export class Player extends EventEmitter {
 			(await this.host.bus.value<Track | null>(
 				"skip",
 				{ playerId: this._id, player: this.handle(), index },
-				{ playerId: this._id, signal },
+				this.execOpts({ signal }),
 			)) ?? null
 		);
 	}
 
 	public async previous(): Promise<Track | null> {
 		if (this.followerBlocked("previous")) return null;
-		return (await this.host.bus.value<Track | null>("previous", { playerId: this._id, player: this.handle() })) ?? null;
+		return (
+			(await this.host.bus.value<Track | null>("previous", { playerId: this._id, player: this.handle() }, this.execOpts())) ??
+			null
+		);
 	}
 
 	public async seek(position: number): Promise<boolean> {
 		if (this._destroyed || this.followerBlocked("seek")) return false;
 		try {
-			const state = await this.host.flows.run(
-				"seek",
-				{ playerId: this._id, player: this.handle(), position },
-				{ playerId: this._id },
-			);
+			const state = await this.host.flows.run("seek", { playerId: this._id, player: this.handle(), position }, this.execOpts());
 			return Boolean(state?.ok);
 		} catch (err) {
 			if (isBusExecError(err) && (err.code === "LANE_REPLACED" || err.code === "ABORTED")) return false;
@@ -578,7 +578,7 @@ export class Player extends EventEmitter {
 		}
 		const parsed = parseLoopMode(mode);
 		if (parsed === undefined) throw new RangeError(`Invalid loop mode: ${mode}`);
-		return (await this.host.bus.value<LoopMode>("queue.loop", { playerId: this._id, mode: parsed })) ?? parsed;
+		return (await this.host.bus.value<LoopMode>("queue.loop", { playerId: this._id, mode: parsed }, this.execOpts())) ?? parsed;
 	}
 
 	public autoPlay(enabled?: boolean): boolean {
@@ -589,7 +589,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async shuffle(): Promise<void> {
-		await this.host.bus.exec("queue.shuffle", { playerId: this._id });
+		await this.host.bus.exec("queue.shuffle", { playerId: this._id }, this.execOpts());
 	}
 
 	public async insert(query: string | Track | Track[] | SearchResult, index?: number, requestedBy?: Requester): Promise<number> {
@@ -606,16 +606,19 @@ export class Player extends EventEmitter {
 
 		if (list.length === 0) return this.queue.size;
 		const tracks = list.map((t) => (by !== undefined && !t.requestedBy ? { ...t, requestedBy: by } : t));
-		return (await this.host.bus.value<number>("queue.insert", { playerId: this._id, tracks, index })) ?? this.queue.size;
+		return (
+			(await this.host.bus.value<number>("queue.insert", { playerId: this._id, tracks, index }, this.execOpts())) ??
+			this.queue.size
+		);
 	}
 
 	public async remove(index: number): Promise<Track | null> {
-		return (await this.host.bus.value<Track | null>("queue.remove", { playerId: this._id, index })) ?? null;
+		return (await this.host.bus.value<Track | null>("queue.remove", { playerId: this._id, index }, this.execOpts())) ?? null;
 	}
 
 	public async clearQueue(): Promise<void> {
 		if (this.followerBlocked("clearQueue")) return;
-		await this.host.bus.exec("queue.clear", { playerId: this._id });
+		await this.host.bus.exec("queue.clear", { playerId: this._id }, this.execOpts());
 	}
 
 	public connect(channel: VoiceChannel, options?: { deaf?: boolean; mute?: boolean; group?: string }): Promise<VoiceConnection>;
@@ -637,7 +640,7 @@ export class Player extends EventEmitter {
 				connection: isWeb ? channelOrWebAudio : undefined,
 				options,
 			},
-			{ playerId: this._id },
+			this.execOpts(),
 		);
 		if (isWeb) {
 			const id = state.connectionId ?? options?.id ?? (channelOrWebAudio as WebAudioConnection).sessionId ?? "webaudio";
@@ -653,11 +656,11 @@ export class Player extends EventEmitter {
 	}
 
 	public async disconnect(options?: { silent?: boolean }): Promise<void> {
-		await this.host.bus.exec("conn.destroy", { playerId: this._id, silent: options?.silent });
+		await this.host.bus.exec("conn.destroy", { playerId: this._id, silent: options?.silent }, this.execOpts());
 	}
 
 	public async disconnectWebAudio(id: string): Promise<boolean> {
-		await this.host.bus.exec("conn.destroy", { playerId: this._id, id });
+		await this.host.bus.exec("conn.destroy", { playerId: this._id, id }, this.execOpts());
 		return true;
 	}
 
@@ -678,7 +681,7 @@ export class Player extends EventEmitter {
 		const res = await this.host.bus.value<SearchResult>(
 			"search.resolve",
 			{ playerId: this._id, query, requestedBy: options.requestedBy, options },
-			{ playerId: this._id, mode: "first", signal: options.signal },
+			this.execOpts({ mode: "first", signal: options.signal }),
 		);
 		return res ?? { tracks: [], query };
 	}
@@ -692,7 +695,7 @@ export class Player extends EventEmitter {
 		const results = await this.host.bus.exec(
 			"related.get",
 			{ track: track ?? this.previousTracks?.at(-1) ?? this.queue.currentTrack },
-			{ playerId: this._id, mode: "parallel" },
+			this.execOpts({ mode: "parallel" }),
 		);
 		return results.flat().filter(Boolean) as Track[];
 	}
@@ -830,19 +833,11 @@ export class Player extends EventEmitter {
 	}
 
 	public async saveAudio(track: Track, options: SaveOptions = {}): Promise<any> {
-		return this.host.bus.value(
-			"save.audio",
-			{ playerId: this._id, track, options },
-			{ playerId: this._id, signal: options.signal },
-		);
+		return this.host.bus.value("save.audio", { playerId: this._id, track, options }, this.execOpts({ signal: options.signal }));
 	}
 
 	public async saveVideo(track: Track, options: SaveVideoOptions = {}): Promise<any> {
-		return this.host.bus.value(
-			"save.video",
-			{ playerId: this._id, track, options },
-			{ playerId: this._id, signal: options.signal },
-		);
+		return this.host.bus.value("save.video", { playerId: this._id, track, options }, this.execOpts({ signal: options.signal }));
 	}
 
 	public changePlayerId(newPlayerId: string | { id: string }): this {
@@ -857,11 +852,11 @@ export class Player extends EventEmitter {
 
 	public async subscribeTo(leader: Player | string): Promise<boolean> {
 		const leaderId = typeof leader === "string" ? leader : leader.id;
-		return Boolean(await this.host.bus.value("forward.subscribe", { followerId: this._id, leaderId }, { playerId: this._id }));
+		return Boolean(await this.host.bus.value("forward.subscribe", { followerId: this._id, leaderId }, this.execOpts()));
 	}
 
 	public async unsubscribeForward(reason?: string): Promise<void> {
-		await this.host.bus.exec("forward.unsubscribe", { followerId: this._id, reason }, { playerId: this._id });
+		await this.host.bus.exec("forward.unsubscribe", { followerId: this._id, reason }, this.execOpts());
 	}
 
 	public getForwardHealthStatus(): ForwardHealthStatus {
@@ -898,7 +893,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async exitRemoteMode(): Promise<void> {
-		await this.host.bus.exec("remote.exit", { playerId: this._id }, { playerId: this._id });
+		await this.host.bus.exec("remote.exit", { playerId: this._id }, this.execOpts());
 	}
 
 	public async destroy(): Promise<void> {
@@ -908,7 +903,7 @@ export class Player extends EventEmitter {
 		for (const name of [...this.attachedExtensions.keys()]) {
 			await this.detachExtension(name).catch(() => {});
 		}
-		await this.host.flows.run("player.destroy", { playerId: this._id }, { playerId: this._id }).catch(() => {});
+		await this.host.flows.run("player.destroy", { playerId: this._id }, this.execOpts()).catch(() => {});
 		this.host.controllers.detachPlayer(this._id);
 		this.host.onPlayerDestroyed(this._id);
 		this.removeAllListeners();

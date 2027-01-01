@@ -51,12 +51,29 @@ test("modes: series is sequential, parallel overlaps inside a stage, first stops
 test("optional handler errors are logged and the chain continues; others reject and stop the chain", async () => {
 	const { bus, logs } = newBus();
 	const ran = [];
-	bus.register("Ext", "o", () => { throw new Error("boom"); }, { optional: true, id: "ext-optional" });
+	bus.register(
+		"Ext",
+		"o",
+		() => {
+			throw new Error("boom");
+		},
+		{ optional: true, id: "ext-optional" },
+	);
 	bus.reg("o", () => (ran.push("next"), "ok"));
 	assert.deepEqual(await bus.exec("o"), [undefined, "ok"]);
-	assert.ok(logs.some((l) => l.level === "warn" && /ERROR exec o handler=ext-optional owner=Ext/.test(l.message) && /optional/.test(l.message)));
+	assert.ok(
+		logs.some(
+			(l) => l.level === "warn" && /ERROR exec o handler=ext-optional owner=Ext/.test(l.message) && /optional/.test(l.message),
+		),
+	);
 
-	bus.reg("r", () => { throw new Error("fatal"); }, { id: "bad" });
+	bus.reg(
+		"r",
+		() => {
+			throw new Error("fatal");
+		},
+		{ id: "bad" },
+	);
 	bus.reg("r", () => ran.push("never"));
 	await assert.rejects(bus.exec("r", undefined, { playerId: "p1" }), (e) => {
 		assert.ok(e instanceof BusExecError);
@@ -73,7 +90,13 @@ test("optional handler errors are logged and the chain continues; others reject 
 
 test("ctx.input can be rewritten by a before handler; ctx.stop() ends the chain without an error", async () => {
 	const { bus } = newBus();
-	bus.reg("p", (ctx) => { ctx.input = { ...ctx.input, patched: true }; }, { stage: "before" });
+	bus.reg(
+		"p",
+		(ctx) => {
+			ctx.input = { ...ctx.input, patched: true };
+		},
+		{ stage: "before" },
+	);
 	bus.reg("p", (ctx) => ctx.input);
 	bus.reg("p", (ctx) => ctx.stop(), { stage: "main", priority: -1 });
 	bus.reg("p", () => "after-never", { stage: "after" });
@@ -85,7 +108,9 @@ test("ctx.input can be rewritten by a before handler; ctx.stop() ends the chain 
 test("children inherit playerId/signal; ctx.try never rejects; ctx.value picks the last defined value", async () => {
 	const { bus } = newBus();
 	bus.reg("child", (ctx) => ({ player: ctx.playerId, source: ctx.source }));
-	bus.reg("fail", () => { throw new Error("x"); });
+	bus.reg("fail", () => {
+		throw new Error("x");
+	});
 	let seen;
 	bus.register("Parent", "parent", async (ctx) => {
 		const [child] = await ctx.exec("child");
@@ -101,7 +126,16 @@ test("children inherit playerId/signal; ctx.try never rejects; ctx.value picks t
 test("timeouts: exec-level aborts handlers (signal) and rejects; handler-level timeout on an optional handler only logs", async () => {
 	const { bus, logs } = newBus();
 	let aborted = false;
-	bus.reg("slow", (ctx) => new Promise((_, reject) => ctx.signal.addEventListener("abort", () => { aborted = true; reject(ctx.signal.reason); })));
+	bus.reg(
+		"slow",
+		(ctx) =>
+			new Promise((_, reject) =>
+				ctx.signal.addEventListener("abort", () => {
+					aborted = true;
+					reject(ctx.signal.reason);
+				}),
+			),
+	);
 	await assert.rejects(bus.exec("slow", null, { timeoutMs: 30 }), (e) => e.code === "TIMEOUT");
 	assert.equal(aborted, true);
 
@@ -137,9 +171,24 @@ test("an external abort signal rejects the run with ABORTED", async () => {
 test("a failing handler of a parallel stage aborts its siblings", async () => {
 	const { bus } = newBus();
 	let siblingAborted = false;
-	bus.reg("par", (ctx) => new Promise((_, reject) => ctx.signal.addEventListener("abort", () => { siblingAborted = true; reject(ctx.signal.reason); })));
-	bus.reg("par", async () => { await sleep(10); throw new Error("down"); });
-	await assert.rejects(bus.exec("par", null, { mode: "parallel" }), (e) => e.code === "HANDLER_ERROR" && e.cause.message === "down");
+	bus.reg(
+		"par",
+		(ctx) =>
+			new Promise((_, reject) =>
+				ctx.signal.addEventListener("abort", () => {
+					siblingAborted = true;
+					reject(ctx.signal.reason);
+				}),
+			),
+	);
+	bus.reg("par", async () => {
+		await sleep(10);
+		throw new Error("down");
+	});
+	await assert.rejects(
+		bus.exec("par", null, { mode: "parallel" }),
+		(e) => e.code === "HANDLER_ERROR" && e.cause.message === "down",
+	);
 	assert.equal(siblingAborted, true);
 	bus.dispose();
 });
@@ -169,11 +218,17 @@ test("lanes: replace aborts the running run, reject refuses, queue serialises; l
 
 	order.length = 0;
 	const queue = { key: "q", policy: "queue" };
-	await Promise.all([bus.exec("job", "q1", { playerId: "g1", lane: queue }), bus.exec("job", "q2", { playerId: "g1", lane: queue })]);
+	await Promise.all([
+		bus.exec("job", "q1", { playerId: "g1", lane: queue }),
+		bus.exec("job", "q2", { playerId: "g1", lane: queue }),
+	]);
 	assert.deepEqual(order, ["start:q1", "end:q1", "start:q2", "end:q2"]);
 
 	order.length = 0;
-	await Promise.all([bus.exec("job", "a", { playerId: "g1", lane: reject }), bus.exec("job", "b", { playerId: "g2", lane: reject })]);
+	await Promise.all([
+		bus.exec("job", "a", { playerId: "g1", lane: reject }),
+		bus.exec("job", "b", { playerId: "g2", lane: reject }),
+	]);
 	assert.deepEqual(order.slice(0, 2), ["start:a", "start:b"], "another player has its own lane");
 	bus.dispose();
 });
@@ -205,7 +260,9 @@ test("events: sync, filtered by player, wildcard, errors are isolated and logged
 	bus.on("track.started", (p, meta) => seen.push(["all", p, meta.playerId, meta.source]));
 	bus.on("track.started", (p) => seen.push(["p1", p]), { playerId: "p1" });
 	bus.on("*", (_p, meta) => seen.push(["*", meta.type]));
-	bus.on("track.started", () => { throw new Error("listener bug"); });
+	bus.on("track.started", () => {
+		throw new Error("listener bug");
+	});
 	bus.emit("p1", "track.started", { id: 1 }, "PlayController");
 	bus.emit("p2", "track.started", { id: 2 });
 	assert.deepEqual(seen, [
@@ -242,7 +299,10 @@ test("inspect lists handlers in the order a series run executes them, with defau
 	bus.setDefaults("s", { timeoutMs: 1234 });
 	bus.setMeta("s", { flow: true });
 	const info = bus.inspect("s");
-	assert.deepEqual(info.handlers.map((h) => h.id), ["b1", "c1", "a1"]);
+	assert.deepEqual(
+		info.handlers.map((h) => h.id),
+		["b1", "c1", "a1"],
+	);
 	assert.equal(info.handlers[1].optional, true);
 	assert.equal(info.defaults.timeoutMs, 1234);
 	assert.deepEqual(info.meta, { flow: true });
@@ -293,4 +353,127 @@ test("dispose aborts running execs and refuses new ones", async () => {
 	bus.dispose();
 	await assert.rejects(run, (e) => e.code === "DISPOSED");
 	await assert.rejects(bus.exec("d"), (e) => e.code === "DISPOSED");
+});
+
+test("abortPlayer, abortLane, and dispose cancel queued lane runs before they start", async () => {
+	const { bus } = newBus();
+	const ran = [];
+	let releaseFirst;
+	bus.reg("q", (ctx) => {
+		ran.push(ctx.input);
+		if (ctx.input === "first") {
+			return new Promise((resolve) => {
+				releaseFirst = resolve;
+				ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+			});
+		}
+		return ctx.input;
+	});
+	const lane = { key: "q", policy: "queue" };
+
+	const r1 = bus.exec("q", "first", { playerId: "p1", lane });
+	const r2 = bus.exec("q", "second", { playerId: "p1", lane });
+	await sleep(10);
+	bus.abortPlayer("p1");
+	await assert.rejects(r1, (e) => e.code === "ABORTED");
+	await assert.rejects(r2, (e) => e.code === "ABORTED");
+	releaseFirst?.();
+	await sleep(10);
+	assert.deepEqual(ran, ["first"], "queued run must not execute after abortPlayer");
+
+	// abortLane cancels queued runs, but new runs afterwards still work
+	ran.length = 0;
+	const a1 = bus.exec("q", "first", { playerId: "p2", lane });
+	const a2 = bus.exec("q", "second", { playerId: "p2", lane });
+	await sleep(10);
+	bus.abortLane("p2", "q");
+	await assert.rejects(a1, (e) => e.code === "ABORTED");
+	await assert.rejects(a2, (e) => e.code === "ABORTED");
+	assert.deepEqual(await bus.exec("q", "third", { playerId: "p2", lane }), ["third"]);
+	assert.deepEqual(ran, ["first", "third"]);
+
+	// dispose cancels queued runs too
+	ran.length = 0;
+	const d1 = bus.exec("q", "first", { playerId: "p3", lane });
+	const d2 = bus.exec("q", "second", { playerId: "p3", lane });
+	await sleep(10);
+	bus.dispose();
+	await assert.rejects(d1, (e) => e.code === "DISPOSED");
+	await assert.rejects(d2, (e) => e.code === "DISPOSED");
+	assert.deepEqual(ran, ["first"]);
+});
+
+test("after stage handlers do not alter bus.value() or bus.try().value", async () => {
+	const { bus } = newBus();
+	const log = [];
+	bus.reg("x", () => "main");
+	bus.reg("x", () => log.push("seen"), { stage: "after" });
+	assert.deepEqual(await bus.exec("x"), ["main", 1]);
+	assert.equal(await bus.value("x"), "main");
+	const t = await bus.try("x");
+	assert.equal(t.ok, true);
+	assert.equal(t.value, "main");
+	assert.deepEqual(t.values, ["main", 3]);
+
+	const log2 = [];
+	bus.reg("y", () => log2.push("seen"), { stage: "after" });
+	assert.equal(await bus.value("y"), undefined);
+	assert.deepEqual(log, ["seen", "seen", "seen"]);
+	assert.deepEqual(log2, ["seen"]);
+	bus.dispose();
+});
+
+test("once handler runs only once on concurrent execs and is removed even if it throws", async () => {
+	const { bus } = newBus();
+	let count = 0;
+	bus.reg(
+		"c",
+		async () => {
+			count++;
+			await sleep(20);
+			return "only";
+		},
+		{ once: true },
+	);
+	const [r1, r2] = await Promise.all([bus.exec("c"), bus.exec("c")]);
+	assert.equal(count, 1);
+	assert.deepEqual(r1, ["only"]);
+	assert.deepEqual(r2, []);
+
+	// Even when preceded by an async handler in series mode
+	let secondCount = 0;
+	bus.reg("s", () => sleep(15), { priority: 10 });
+	bus.reg("s", () => (++secondCount, "once"), { once: true });
+	await Promise.all([bus.exec("s"), bus.exec("s")]);
+	assert.equal(secondCount, 1);
+
+	// Removed even when it throws
+	let errCount = 0;
+	bus.reg(
+		"e",
+		() => {
+			errCount++;
+			throw new Error("boom");
+		},
+		{ once: true },
+	);
+	await assert.rejects(bus.exec("e"), /boom/);
+	assert.deepEqual(await bus.exec("e"), []);
+	assert.equal(errCount, 1);
+	bus.dispose();
+});
+
+test("rekeyPlayer moves player-scoped listeners to the new playerId", () => {
+	const { bus } = newBus();
+	const seen = [];
+	bus.on("evt", (payload, meta) => seen.push({ payload, playerId: meta.playerId }), { playerId: "old" });
+	bus.emit("old", "evt", 1);
+	bus.rekeyPlayer("old", "new");
+	bus.emit("old", "evt", 2);
+	bus.emit("new", "evt", 3);
+	assert.deepEqual(seen, [
+		{ payload: 1, playerId: "old" },
+		{ payload: 3, playerId: "new" },
+	]);
+	bus.dispose();
 });

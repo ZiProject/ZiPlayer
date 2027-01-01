@@ -246,7 +246,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		const res = await this.bus.value<SearchResult>(
 			"search.resolve",
 			{ query, requestedBy: options.requestedBy, options },
-			{ mode: "first", signal: options.signal },
+			{ mode: "first", signal: options.signal, source: "PlayerManager" },
 		);
 		return res ?? { tracks: [], query };
 	}
@@ -258,7 +258,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		const info = await this.bus.value<StreamInfo>(
 			"stream.get",
 			{ playerId: options?.playerId, track, usePreload: options?.fresh ? false : undefined },
-			{ mode: "first", signal: options?.signal, playerId: options?.playerId },
+			{ mode: "first", signal: options?.signal, playerId: options?.playerId, source: "PlayerManager" },
 		);
 		return info ?? null;
 	}
@@ -286,6 +286,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 			throw new Error(`Player ID "${newId}" already exists`);
 		}
 		this.controllers.rekeyPlayer(oldId, newId);
+		this.bus.rekeyPlayer(oldId, newId);
 		this.players.delete(oldId);
 		this.players.set(newId, player);
 		const act = this.lastActivity.get(oldId);

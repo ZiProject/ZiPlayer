@@ -157,6 +157,13 @@ export class ForwardController {
 	}
 
 	private register(): void {
+		this.bus.on("conn.closed", (payload: { kind?: string; replacing?: boolean } | undefined, meta) => {
+			if (payload?.kind !== "discord" || payload?.replacing) return;
+			if (meta.playerId && this.isForwarding(meta.playerId)) {
+				this.unsubscribe(meta.playerId, "disconnected");
+			}
+		});
+
 		this.bus.register("ForwardController", "forward.subscribe", (ctx: ExecContext<{ followerId?: string; leaderId: string }>) => {
 			const followerId = ctx.input?.followerId ?? ctx.playerId;
 			if (!followerId || !ctx.input?.leaderId) return false;

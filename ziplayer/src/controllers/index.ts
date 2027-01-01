@@ -64,6 +64,7 @@ export function createControllers(bus: Bus): ControllerSet {
 	const connections = new ConnectionController(bus);
 	const presence = new PresenceController(bus);
 	const forward = new ForwardController(bus, connections);
+	connections.setForward(forward);
 	const stream = new StreamController(bus);
 	const fade = new FadeController(bus, audio);
 	const play = new PlayController(bus, queue, audio, forward);

@@ -189,7 +189,7 @@ export class RecoveryController {
 			slot.skips = (slot.skips ?? 0) + 1;
 			if (slot.skips >= Math.max(1, antiStuck?.controlledSkipThreshold ?? 3)) {
 				slot.skips = 0;
-				await ctx.exec("play.stop", { playerId });
+				await ctx.exec("play.stop", { playerId, excludeLanes: ["recovery"] });
 				await ctx.exec("idle.begin", { playerId });
 				this.bus.emit(playerId, "queue.ended", {}, "RecoveryController");
 				return false;

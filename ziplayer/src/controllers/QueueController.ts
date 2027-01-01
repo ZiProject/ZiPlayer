@@ -123,6 +123,7 @@ export class QueueController {
 			queue.addRelatedNow(Array.isArray(input?.related) ? input.related : []),
 		);
 		this.on<PlayFlowState>("next.compute", (queue, input) => queue.computeNext(input?.queueVersion), null);
+		this.on("next.peek", (queue) => queue.peekNext(), null);
 		this.on<{ playerId?: string; ignoreLoop?: boolean; index?: number }>(
 			"next.pick",
 			(queue, input) => queue.pickNext(Boolean(input?.ignoreLoop), input?.index),

@@ -36,9 +36,14 @@ function isWebAudioConnection(value: unknown): value is WebAudioConnection {
  */
 export class ConnectionController {
 	private readonly slots = new Map<string, ConnectionSlot>();
+	private forward?: { getLeaderId(playerId: string): string | null };
 
 	public constructor(private readonly bus: Bus) {
 		this.register();
+	}
+
+	public setForward(forward: { getLeaderId(playerId: string): string | null }): void {
+		this.forward = forward;
 	}
 
 	public attach(
@@ -108,7 +113,7 @@ export class ConnectionController {
 		}
 	}
 
-	private destroyDiscord(playerId: string, slot: ConnectionSlot, silent = false): void {
+	private destroyDiscord(playerId: string, slot: ConnectionSlot, silent = false, replacing = false): void {
 		if (slot.discordSub) {
 			try {
 				slot.discordSub.unsubscribe();
@@ -121,7 +126,12 @@ export class ConnectionController {
 			try {
 				if (conn.state.status !== VoiceConnectionStatus.Destroyed) conn.destroy(!silent);
 			} catch {}
-			this.bus.emit(playerId, "conn.closed", { kind: "discord" }, "ConnectionController");
+			this.bus.emit(
+				playerId,
+				"conn.closed",
+				{ kind: "discord", ...(replacing ? { replacing: true } : {}) },
+				"ConnectionController",
+			);
 		}
 		slot.channel = null;
 	}
@@ -139,11 +149,12 @@ export class ConnectionController {
 		}
 	}
 
-	private ensureDiscordSubscribed(slot: ConnectionSlot): void {
-		if (!slot.discord || !slot.audioPlayer) return;
+	private ensureDiscordSubscribed(slot: ConnectionSlot, targetPlayer?: AudioPlayer): void {
+		const player = targetPlayer ?? slot.audioPlayer;
+		if (!slot.discord || !player) return;
 		if (typeof (slot.discord as any).subscribe !== "function") return;
 		if (slot.discordSub) return;
-		slot.discordSub = slot.discord.subscribe(slot.audioPlayer) ?? null;
+		slot.discordSub = slot.discord.subscribe(player) ?? null;
 	}
 
 	private async waitForReady(connection: VoiceConnection, timeoutMs: number): Promise<void> {
@@ -182,7 +193,7 @@ export class ConnectionController {
 		channel: VoiceChannel,
 		options?: any,
 	): Promise<VoiceConnection> {
-		this.destroyDiscord(playerId, slot);
+		this.destroyDiscord(playerId, slot, false, true);
 		const guildId = channel.guildId || playerId;
 		const existing = getVoiceConnection(guildId, slot.group);
 		if (existing) {
@@ -253,7 +264,13 @@ export class ConnectionController {
 		try {
 			await this.waitForReady(connection, slot.readyTimeoutMs);
 		} catch (err) {
-			this.destroyDiscord(playerId, slot);
+			if (slot.discord === connection) {
+				this.destroyDiscord(playerId, slot);
+			} else {
+				try {
+					if (connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();
+				} catch {}
+			}
 			throw err;
 		}
 
@@ -357,7 +374,7 @@ export class ConnectionController {
 				if (!conn || isWebAudioConnection(conn)) return undefined;
 				const slot = this.attach(playerId);
 				if (slot.discord !== conn) {
-					this.destroyDiscord(playerId, slot);
+					this.destroyDiscord(playerId, slot, false, true);
 					slot.discord = conn;
 					slot.channel = (ctx.input?.channel as VoiceChannel | undefined) ?? null;
 				}
@@ -371,14 +388,16 @@ export class ConnectionController {
 			if (!playerId) return;
 			const slot = this.slots.get(playerId);
 			if (!slot || !slot.audioPlayer) return;
+			const leaderId = this.forward?.getLeaderId(playerId) ?? null;
+			const targetPlayer = (leaderId ? this.slots.get(leaderId)?.audioPlayer : undefined) ?? slot.audioPlayer;
 			const conn = ctx.input?.connection;
 			if (isWebAudioConnection(conn)) {
-				conn.subscribe(slot.audioPlayer);
+				conn.subscribe(targetPlayer);
 				return true;
 			}
-			this.ensureDiscordSubscribed(slot);
+			this.ensureDiscordSubscribed(slot, targetPlayer);
 			for (const wa of slot.webAudio.values()) {
-				wa.subscribe(slot.audioPlayer);
+				wa.subscribe(targetPlayer);
 			}
 			const isRemoteDiscord = Boolean(slot.discord && typeof (slot.discord as any).subscribe !== "function");
 			return Boolean(slot.discordSub || isRemoteDiscord || slot.webAudio.size > 0);

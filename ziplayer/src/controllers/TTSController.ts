@@ -20,6 +20,7 @@ interface TTSSlot {
 	activeAbort: AbortController | null;
 }
 
+const DEFAULT_TTS_START_MS = 10_000;
 const DEFAULT_MAX_TTS_MS = 60_000;
 
 /**
@@ -179,7 +180,9 @@ export class TTSController {
 		this.bus.register(
 			"TTSController",
 			"tts.play",
-			async (ctx: ExecContext<{ playerId?: string; text?: string; track?: Track; stream?: StreamInfo }>) => {
+			async (
+				ctx: ExecContext<{ playerId?: string; text?: string; track?: Track; stream?: StreamInfo; startTimeoutMs?: number }>,
+			) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return false;
 				const audioSlot = this.audio.get(playerId);
@@ -241,6 +244,7 @@ export class TTSController {
 						ttsSlot,
 						(s) => s === AudioPlayerStatus.Playing || s === AudioPlayerStatus.Idle,
 						itemAc.signal,
+						ctx.input?.startTimeoutMs ?? DEFAULT_TTS_START_MS,
 					);
 					if (!ttsSlot.disposed && !itemAc.signal.aborted && ttsSlot.ttsPlayer.state.status === AudioPlayerStatus.Playing) {
 						await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Idle, itemAc.signal, DEFAULT_MAX_TTS_MS);
@@ -268,12 +272,14 @@ export class TTSController {
 			if (!playerId) return;
 			const ttsSlot = this.slots.get(playerId);
 			if (!ttsSlot || ttsSlot.disposed) return;
+			const hadActive = Boolean(ttsSlot.activeAbort);
 			ttsSlot.activeAbort?.abort();
 			try {
 				ttsSlot.ttsPlayer.stop(true);
 			} catch {}
-			this.restoreMainPlayer(playerId, ttsSlot);
-			this.bus.emit(playerId, "tts.ended", {}, "TTSController");
+			if (!hadActive) {
+				this.restoreMainPlayer(playerId, ttsSlot);
+			}
 		});
 	}
 }

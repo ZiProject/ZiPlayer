@@ -173,25 +173,35 @@ export class PlayController {
 			return ok;
 		});
 
-		this.bus.register("PlayController", "play.stop", async (ctx: ExecContext<{ playerId?: string; clearQueue?: boolean }>) => {
-			const playerId = ctx.playerId ?? ctx.input?.playerId;
-			if (!playerId) return;
-			const slot = this.ensure(playerId);
-			slot.paused = false;
-			this.bus.abortPlayer(playerId);
-			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
-			await ctx.exec("stream.destroy", { playerId });
-			await ctx.try("preload.cancel", { playerId }, { playerId });
-			const qEntry = this.queue.get(playerId);
-			if (qEntry) {
-				qEntry.currentTrack = null;
-				if (ctx.input?.clearQueue) {
-					qEntry.tracks = [];
-					qEntry.willNext = null;
+		this.bus.register(
+			"PlayController",
+			"play.stop",
+			async (ctx: ExecContext<{ playerId?: string; clearQueue?: boolean; excludeLanes?: readonly string[] }>) => {
+				const playerId = ctx.playerId ?? ctx.input?.playerId;
+				if (!playerId) return;
+				const slot = this.ensure(playerId);
+				slot.paused = false;
+				this.bus.abortPlayer(playerId, undefined, {
+					excludeLanes: ctx.input?.excludeLanes,
+					excludeExecs:
+						ctx.input?.excludeLanes?.includes("recovery") ?
+							["play.stop", "player.destroy", "recovery.run"]
+						:	["play.stop", "player.destroy"],
+				});
+				await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
+				await ctx.exec("stream.destroy", { playerId });
+				await ctx.try("preload.cancel", { playerId }, { playerId });
+				const qEntry = this.queue.get(playerId);
+				if (qEntry) {
+					qEntry.currentTrack = null;
+					if (ctx.input?.clearQueue) {
+						qEntry.tracks = [];
+						qEntry.willNext = null;
+					}
 				}
-			}
-			this.bus.emit(playerId, "player.stopped", {}, "PlayController");
-		});
+				this.bus.emit(playerId, "player.stopped", {}, "PlayController");
+			},
+		);
 
 		this.bus.register("PlayController", "remote.exit", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;

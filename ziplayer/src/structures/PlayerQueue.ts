@@ -226,6 +226,14 @@ export class PlayerQueue {
 		return candidate;
 	}
 
+	/** Peeks at the next track without modifying the queue (`next.peek`). */
+	public peekNext(): Track | null {
+		if (this.loopMode === "track" && this.currentTrack) return this.currentTrack;
+		if (this.tracks.length > 0) return this.tracks[0];
+		if (this.autoPlayOn) return this.willNext ?? this.pickAutoPlayCandidate(this.currentTrack);
+		return null;
+	}
+
 	/** Advances to the next track (`next.pick`). */
 	public pickNext(ignoreLoop = false, skipIndex?: number): Track | null {
 		const who = `player=${this.playerId}`;

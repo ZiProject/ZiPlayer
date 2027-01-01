@@ -30,18 +30,20 @@ interface HandlerEntry extends HandlerInfo {
 	readonly name: string;
 	readonly fn: Handler;
 	readonly once: boolean;
+	consumed?: boolean;
 	readonly when?: (ctx: ExecContext) => boolean;
 	readonly timeoutMs?: number;
 }
 
 interface ListenerEntry {
 	readonly fn: Listener;
-	readonly playerId?: string;
+	playerId?: string;
 	readonly once: boolean;
 }
 
 interface LaneState {
 	active: AbortController | null;
+	queued: Set<AbortController>;
 	pending: number;
 	tail: Promise<unknown>;
 }
@@ -93,7 +95,8 @@ export class Bus {
 	private readonly metas = new Map<string, unknown>();
 	private readonly traceListeners = new Set<(record: TraceRecord) => void>();
 	private readonly traceBuffer: TraceRecord[] = [];
-	private readonly activeRuns = new Set<AbortController>();
+	private readonly activeRuns = new Map<AbortController, { playerId?: string; execName: string; laneKey?: string }>();
+	private readonly nonAfterCounts = new WeakMap<readonly unknown[], number>();
 	private seq = 0;
 	private order = 0;
 	private disposed = false;
@@ -241,49 +244,80 @@ export class Bus {
 		return this.execInLane<R>(lane, name, input, options);
 	}
 
-	public abortPlayer(playerId: string, reason?: unknown): void {
+	/** Rekey player-scoped event listeners when a player changes its ID. */
+	public rekeyPlayer(oldId: string, newId: string): void {
+		for (const set of this.listeners.values()) {
+			for (const entry of set) {
+				if (entry.playerId === oldId) entry.playerId = newId;
+			}
+		}
+	}
+
+	public abortPlayer(
+		playerId: string,
+		reason?: unknown,
+		options?: { excludeLanes?: readonly string[]; excludeExecs?: readonly string[] },
+	): void {
 		const prefix = `${playerId}::`;
+		const excludeLanes = options?.excludeLanes?.length ? new Set(options.excludeLanes) : null;
+		const excludeExecs = options?.excludeExecs?.length ? new Set(options.excludeExecs) : null;
+		const abortReason = reason ?? new BusExecError("ABORTED", `Player ${playerId} destroyed`, { execName: "*", playerId });
 		for (const [key, laneState] of this.lanes.entries()) {
 			if (!key.startsWith(prefix)) continue;
+			if (excludeLanes && excludeLanes.has(key.slice(prefix.length))) continue;
 			if (laneState.active && !laneState.active.signal.aborted) {
-				laneState.active.abort(
-					reason ?? new BusExecError("ABORTED", `Player ${playerId} destroyed`, { execName: "*", playerId }),
-				);
+				laneState.active.abort(abortReason);
 			}
+			for (const queued of [...laneState.queued]) {
+				if (!queued.signal.aborted) queued.abort(abortReason);
+			}
+		}
+		for (const [controller, meta] of [...this.activeRuns.entries()]) {
+			if (meta.playerId !== playerId) continue;
+			if (meta.laneKey && excludeLanes?.has(meta.laneKey)) continue;
+			if (excludeExecs?.has(meta.execName)) continue;
+			if (!controller.signal.aborted) controller.abort(abortReason);
 		}
 	}
 
 	public abortLane(playerId: string, laneKey: string, reason?: unknown): void {
 		const key = `${playerId}::${laneKey}`;
 		const laneState = this.lanes.get(key);
-		if (laneState?.active && !laneState.active.signal.aborted) {
-			laneState.active.abort(
-				reason ??
-					new BusExecError("ABORTED", `Lane "${laneKey}" aborted for player ${playerId}`, {
-						execName: "*",
-						playerId,
-					}),
-			);
+		if (!laneState) return;
+		const abortReason =
+			reason ??
+			new BusExecError("ABORTED", `Lane "${laneKey}" aborted for player ${playerId}`, {
+				execName: "*",
+				playerId,
+			});
+		if (laneState.active && !laneState.active.signal.aborted) {
+			laneState.active.abort(abortReason);
+		}
+		for (const queued of [...laneState.queued]) {
+			if (!queued.signal.aborted) queued.abort(abortReason);
 		}
 	}
 
 	public async try<R = any>(name: string, input?: unknown, options?: ExecOptions): Promise<TryResult<R>> {
 		try {
 			const values = await this.exec<R>(name, input, options);
-			return { ok: true, values, value: lastDefined(values) };
+			const end = this.nonAfterCounts.get(values) ?? values.length;
+			return { ok: true, values, value: lastDefined(values, end) };
 		} catch (error) {
 			return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
 		}
 	}
 
 	public async value<R = any>(name: string, input?: unknown, options?: ExecOptions): Promise<R | undefined> {
-		return lastDefined(await this.exec<R>(name, input, options));
+		const values = await this.exec<R>(name, input, options);
+		const end = this.nonAfterCounts.get(values) ?? values.length;
+		return lastDefined(values, end);
 	}
 
 	private execInLane<R>(lane: LaneSpec, name: string, input: unknown, options: ExecOptions): Promise<R[]> {
 		const key = `${options.playerId ?? "*"}::${lane.key}`;
 		let state = this.lanes.get(key);
-		if (!state) this.lanes.set(key, (state = { active: null, pending: 0, tail: Promise.resolve() }));
+		if (!state) this.lanes.set(key, (state = { active: null, queued: new Set(), pending: 0, tail: Promise.resolve() }));
 		const laneState = state;
 		if (laneState.active && lane.policy === "reject") {
 			this.log("warn", `[bus:lane] ${name} rejected (lane="${lane.key}" busy)${fmtPlayer(options.playerId)}`);
@@ -303,10 +337,9 @@ export class Bus {
 				}),
 			);
 		}
-		const start = () => {
-			const controller = new AbortController();
+		const start = (controller = new AbortController()) => {
 			laneState.active = controller;
-			return this.execute<R>(name, input, options, controller).finally(() => {
+			return this.execute<R>(name, input, options, controller, lane.key).finally(() => {
 				if (laneState.active === controller) laneState.active = null;
 				if (--laneState.pending === 0 && !laneState.active) this.lanes.delete(key);
 			});
@@ -319,14 +352,48 @@ export class Bus {
 					`[bus:lane] ${name} queued in lane="${lane.key}" pending=${laneState.pending}${fmtPlayer(options.playerId)}`,
 				);
 			}
-			const run = laneState.tail.then(start, start);
+			const controller = new AbortController();
+			laneState.queued.add(controller);
+			const external = options.signal;
+			const onExternalAbort = () => {
+				if (controller.signal.aborted) return;
+				const reason = external?.reason;
+				controller.abort(
+					isBusExecError(reason) ? reason : (
+						new BusExecError("ABORTED", `exec ${name} aborted`, {
+							execName: name,
+							playerId: options.playerId,
+							cause: reason,
+						})
+					),
+				);
+			};
+			if (external) {
+				if (external.aborted) onExternalAbort();
+				else external.addEventListener("abort", onExternalAbort, { once: true });
+			}
+			const run = laneState.tail.then(() => {
+				laneState.queued.delete(controller);
+				external?.removeEventListener("abort", onExternalAbort);
+				if (controller.signal.aborted) {
+					if (--laneState.pending === 0 && !laneState.active) this.lanes.delete(key);
+					return Promise.reject(this.wrap(controller.signal.reason, name, options.playerId));
+				}
+				return start(controller);
+			});
 			laneState.tail = run.catch(() => undefined);
-			return run;
+			return raceAbort(run, controller.signal);
 		}
 		return start();
 	}
 
-	private async execute<R>(name: string, input: unknown, options: ExecOptions, controller: AbortController): Promise<R[]> {
+	private async execute<R>(
+		name: string,
+		input: unknown,
+		options: ExecOptions,
+		controller: AbortController,
+		laneKey?: string,
+	): Promise<R[]> {
 		const defaults = this.defaults.get(name);
 		const mode: ExecMode = options.mode ?? defaults?.mode ?? "series";
 		const timeoutMs = options.timeoutMs ?? defaults?.timeoutMs ?? this.defaultTimeoutMs;
@@ -334,7 +401,7 @@ export class Bus {
 		const seq = ++this.seq;
 		const startedAt = Date.now();
 		const t0 = now();
-		this.activeRuns.add(controller);
+		this.activeRuns.set(controller, { playerId: options.playerId, execName: name, laneKey });
 		const parentTag = options.parent !== undefined ? ` parent=${options.parent}` : "";
 		const handlerCount = (this.handlers.get(name) ?? []).length;
 		this.log(
@@ -374,6 +441,7 @@ export class Bus {
 		}
 
 		const state: RunState = { input, stopped: false, results: [], data: {} };
+		let nonAfterCount = 0;
 		let found = false; // mode "first": a handler already produced a value
 		let status: TraceStatus = "ok";
 		let errorText: string | undefined;
@@ -406,8 +474,10 @@ export class Bus {
 						if (mode === "first" && stage !== "after" && outcome.value !== undefined) found = true;
 					}
 				}
+				if (stage !== "after") nonAfterCount = state.results.length;
 			}
 			if (state.stopped) status = "stopped";
+			this.nonAfterCounts.set(state.results, nonAfterCount);
 			return state.results as R[];
 		} catch (error) {
 			const reason = controller.signal.aborted ? controller.signal.reason : error;
@@ -474,9 +544,18 @@ export class Bus {
 			});
 
 		try {
+			if (own.signal.aborted) throw own.signal.reason;
 			if (handler.when && !handler.when(ctx)) {
 				done("skipped");
 				return { ran: false, value: undefined, stopped: false };
+			}
+			if (handler.once) {
+				if (handler.consumed) {
+					done("skipped");
+					return { ran: false, value: undefined, stopped: false };
+				}
+				handler.consumed = true;
+				this.removeHandler(handler);
 			}
 			this.log(
 				"debug",
@@ -509,7 +588,6 @@ export class Bus {
 			const duration = now() - t0;
 			done("ok");
 			this.warnIfSlow(handler, name, options.playerId, duration);
-			if (handler.once) this.removeHandler(handler);
 			return { ran: true, value, stopped: stoppedHere };
 		} catch (error) {
 			const wrapped = this.wrap(error, name, options.playerId, handler);
@@ -598,8 +676,14 @@ export class Bus {
 	public dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
-		for (const controller of [...this.activeRuns]) {
-			controller.abort(new BusExecError("DISPOSED", "Bus disposed", { execName: "*" }));
+		const reason = new BusExecError("DISPOSED", "Bus disposed", { execName: "*" });
+		for (const controller of [...this.activeRuns.keys()]) {
+			controller.abort(reason);
+		}
+		for (const laneState of this.lanes.values()) {
+			for (const queued of [...laneState.queued]) {
+				if (!queued.signal.aborted) queued.abort(reason);
+			}
 		}
 		this.handlers.clear();
 		this.listeners.clear();
@@ -692,8 +776,8 @@ export class Bus {
 	}
 }
 
-function lastDefined<R>(values: R[]): R | undefined {
-	for (let i = values.length - 1; i >= 0; i--) if (values[i] !== undefined) return values[i];
+function lastDefined<R>(values: R[], end = values.length): R | undefined {
+	for (let i = Math.min(end, values.length) - 1; i >= 0; i--) if (values[i] !== undefined) return values[i];
 	return undefined;
 }
 
