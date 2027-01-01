@@ -110,9 +110,10 @@ export class FadeController {
 		const steps = Math.max(1, Math.round(durationMs / STEP_MS));
 		const stepMs = durationMs / steps;
 		for (let i = 1; i <= steps; i++) {
-			if (signal?.aborted || resource.ended) return;
+			if (signal?.aborted || resource.ended || this.audio.isRetired(resource)) return;
 			const t = i / steps;
 			const gain = fromGain + (toGain - fromGain) * t;
+			this.audio.setEnvelope(resource, gain);
 			applyGain(this.audio.computeTargetVolume(playerId, track, gain));
 			await sleep(stepMs, signal).catch(() => undefined);
 		}
@@ -291,28 +292,17 @@ export class FadeController {
 					let activeTrack = pickedTrack;
 					const sameTrack = pickedTrack === nextTrack || (pickedTrack.id === nextTrack.id && pickedTrack.url === nextTrack.url);
 					if (!sameTrack) {
-						try {
-							void stream?.destroy?.();
-						} catch {}
-						stream = await this.bus.value<StreamInfo | undefined>(
-							"stream.get",
-							{ playerId, player: ctx.input?.player, track: activeTrack },
-							{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout, source: "FadeController" },
-						);
+						try { void stream?.destroy?.(); } catch {}
+						stream = await this.bus.value<StreamInfo | undefined>("stream.get", { playerId, player: ctx.input?.player, track: activeTrack },
+							{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout, source: "FadeController" });
 						if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
-							try {
-								void stream?.destroy?.();
-							} catch {}
+							try { void stream?.destroy?.(); } catch {}
 							return;
 						}
 						if (!stream) {
 							slot.suppressEnd = false;
 							if (slot.mixerSlotId === null) {
-								void this.bus.try(
-									"track.end",
-									{ playerId, player: ctx.input?.player, track: activeTrack, sessionId: slot.sessionId, reason: "end" },
-									{ playerId, source: "FadeController" },
-								);
+								void this.bus.try("track.end", { playerId, player: ctx.input?.player, track: activeTrack, sessionId: slot.sessionId, reason: "end" }, { playerId, source: "FadeController" });
 							} else {
 								await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
 							}

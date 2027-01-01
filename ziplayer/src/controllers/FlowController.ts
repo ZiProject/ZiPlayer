@@ -102,8 +102,13 @@ export class FlowController {
 			this.bus.abortLane(playerId, "seek", reason);
 			this.bus.abortLane(playerId, "related", reason);
 			await ctx.exec("play.clearPause", { playerId });
-			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
-			await ctx.exec("stream.destroy", { playerId });
+			// Fade the old track out without waiting for it; cut as before when it cannot be faded.
+			const release = (await ctx.value<() => void>("stream.detach", { playerId })) ?? (() => {});
+			if (!(await ctx.value<boolean>("audio.retire", { playerId, release }))) {
+				release();
+				await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
+				await ctx.exec("stream.destroy", { playerId });
+			}
 			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
 			if (stopped()) return null;
 			try {

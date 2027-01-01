@@ -148,6 +148,8 @@ export interface PlayerOptions {
 	filters?: (string | AudioFilter)[];
 	lowPerformance?: boolean;
 	preload?: { enabled?: boolean; autoDisableInLowPerformance?: boolean };
+	/** Ramp lengths in ms for `setVolume` (default 400) and `skip` (default 500). `0` changes instantly. */
+	fade?: { volumeMs?: number; skipMs?: number };
 	crossfade?: { enabled?: boolean; autoEnable?: boolean; autoDisableInLowPerformance?: boolean; durationMs?: number };
 	smartTransition?: {
 		enabled?: boolean;

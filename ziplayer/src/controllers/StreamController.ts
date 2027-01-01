@@ -316,6 +316,20 @@ export class StreamController {
 			return filtered;
 		});
 
+		// Hand the current stream over to the caller without closing it (it is still being faded out).
+		this.bus.register("StreamController", "stream.detach", (ctx: ExecContext<{ playerId?: string }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			const current = slot?.current;
+			if (!slot || !current) return () => {};
+			slot.current = null;
+			return () => {
+				try {
+					void current.destroy?.();
+				} catch {}
+			};
+		});
+
 		this.bus.register("StreamController", "stream.destroy", (ctx: ExecContext<{ playerId?: string }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return;

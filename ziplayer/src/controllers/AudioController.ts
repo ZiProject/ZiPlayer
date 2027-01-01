@@ -45,6 +45,29 @@ interface AudioSlot {
 	startOffsetMs: number;
 	suppressEnd: boolean;
 	disposed: boolean;
+	/** Ramp lengths for live volume changes and for `skip`; `0` switches the ramp off. */
+	fade: { volumeMs: number; skipMs: number };
+	/** Volume (percent) currently applied while a volume ramp is running. */
+	rampingVolume?: number;
+	volumeTimer?: ReturnType<typeof setInterval>;
+	/** A skipped track that is still fading out. */
+	retiring?: { timer: ReturnType<typeof setTimeout>; ramp?: ReturnType<typeof setInterval>; release: () => void };
+}
+
+const DEFAULT_VOLUME_FADE_MS = 400;
+const DEFAULT_SKIP_FADE_MS = 500;
+const RAMP_STEP_MS = 20;
+
+/** Call `step(t)` with `t` going from 0 to 1 over `durationMs`. */
+function runRamp(durationMs: number, step: (t: number) => void): ReturnType<typeof setInterval> {
+	const startedAt = Date.now();
+	const timer = setInterval(() => {
+		const t = Math.min(1, (Date.now() - startedAt) / durationMs);
+		if (t >= 1) clearInterval(timer);
+		step(t);
+	}, RAMP_STEP_MS);
+	timer.unref?.();
+	return timer;
 }
 
 /**
@@ -82,6 +105,7 @@ export class AudioController {
 				startOffsetMs: 0,
 				suppressEnd: false,
 				disposed: false,
+				fade: { volumeMs: DEFAULT_VOLUME_FADE_MS, skipMs: DEFAULT_SKIP_FADE_MS },
 			};
 			this.slots.set(playerId, slot);
 			this.attachListeners(slot);
@@ -90,6 +114,26 @@ export class AudioController {
 			if (opts.loudness !== undefined) slot.loudness = opts.loudness;
 		}
 		return slot;
+	}
+
+	/** Fade level (0..1) of each resource, so a volume ramp and a fade never overwrite each other. */
+	private readonly envelopes = new WeakMap<AudioResource, number>();
+	private readonly retired = new WeakSet<AudioResource>();
+
+	public configureFade(playerId: string, fade?: { volumeMs?: number; skipMs?: number }): void {
+		const slot = this.ensure(playerId);
+		const pick = (value: number | undefined, fallback: number) =>
+			typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : fallback;
+		slot.fade = { volumeMs: pick(fade?.volumeMs, DEFAULT_VOLUME_FADE_MS), skipMs: pick(fade?.skipMs, DEFAULT_SKIP_FADE_MS) };
+	}
+
+	public setEnvelope(resource: AudioResource, gain: number): void {
+		this.envelopes.set(resource, gain);
+	}
+
+	/** True once `skip` started fading this resource out: other ramps must leave it alone. */
+	public isRetired(resource: AudioResource): boolean {
+		return this.retired.has(resource);
 	}
 
 	public get(playerId: string): AudioSlot | undefined {
@@ -118,7 +162,7 @@ export class AudioController {
 
 	public computeTargetVolume(playerId: string, track?: Track | null, gain = 1): number {
 		const slot = this.slots.get(playerId);
-		const base = (slot?.volume ?? 100) / 100;
+		const base = (slot?.rampingVolume ?? slot?.volume ?? 100) / 100;
 		const factor = this.computeLoudnessFactor(playerId, track);
 		return Math.max(0, base * factor * Math.max(0, Math.min(1, gain)));
 	}
@@ -145,14 +189,90 @@ export class AudioController {
 		if (slot.activeStream?.handle?.setVolume) {
 			void Promise.resolve(slot.activeStream.handle.setVolume(slot.volume)).catch(() => {});
 		} else if (slot.mixer) {
-			slot.mixer.setMasterGain(slot.volume / 100);
-		} else if (slot.activeResource?.volume) {
-			slot.activeResource.volume.setVolume(this.computeTargetVolume(playerId, slot.activeTrack));
+			slot.mixer.setMasterGain(slot.volume / 100, slot.fade.volumeMs);
+		} else {
+			this.rampToVolume(slot, slot.rampingVolume ?? oldVolume);
 		}
 		if (slot.volume !== oldVolume) {
 			this.bus.emit(playerId, "volume.changed", { oldVolume, newVolume: slot.volume }, "AudioController");
 		}
 		return true;
+	}
+
+	/** Move the active resource from `from` percent to `slot.volume`, replacing any ramp still running. */
+	private rampToVolume(slot: AudioSlot, from: number): void {
+		if (slot.volumeTimer) clearInterval(slot.volumeTimer);
+		slot.volumeTimer = undefined;
+		slot.rampingVolume = undefined;
+		const apply = () => {
+			const resource = slot.activeResource;
+			if (!resource?.volume) return;
+			const target = this.computeTargetVolume(slot.playerId, slot.activeTrack);
+			resource.volume.setVolume(target * (this.envelopes.get(resource) ?? 1));
+		};
+		const to = slot.volume;
+		const audible = slot.audioPlayer.state.status === AudioPlayerStatus.Playing;
+		if (!audible || slot.fade.volumeMs <= 0 || from === to || !slot.activeResource?.volume) return apply();
+		slot.rampingVolume = from;
+		slot.volumeTimer = runRamp(slot.fade.volumeMs, (t) => {
+			slot.rampingVolume = t >= 1 ? undefined : from + (to - from) * t;
+			apply();
+		});
+	}
+
+	/**
+	 * Fade the current track out in the background and return at once, so the next one can be fetched meanwhile.
+	 * `audio.play` overwrites it whenever it is ready. Returns `false` when there is nothing that can be faded.
+	 */
+	private retire(slot: AudioSlot, release: () => void): boolean {
+		if (slot.retiring) {
+			// skipped again while still fading: keep the running fade
+			slot.sessionId++;
+			slot.loadingTrack = null;
+			release();
+			return true;
+		}
+		const ms = slot.fade.skipMs;
+		const resource = slot.activeResource;
+		const mixer = slot.mixer;
+		if (ms <= 0 || !resource || (!mixer && !resource.volume) || slot.activeStream?.handle) return false;
+		if (slot.audioPlayer.state.status !== AudioPlayerStatus.Playing) return false;
+
+		this.retired.add(resource);
+		slot.suppressEnd = true;
+		slot.sessionId++;
+		slot.loadingTrack = null;
+		slot.pendingSeekMs = null;
+
+		let ramp: ReturnType<typeof setInterval> | undefined;
+		if (mixer) {
+			slot.mixerSlotId = null;
+			mixer.fadeOut(ms);
+		} else {
+			const from = resource.volume!.volume;
+			ramp = runRamp(ms, (t) => resource.volume?.setVolume(from * (1 - t)));
+		}
+		slot.activeTrack = null;
+		slot.activeResource = null;
+		slot.activeStream = null;
+
+		// nothing replaced it in time: stop for real. A later `audio.play` or `audio.stop` clears this timer.
+		const timer = setTimeout(() => {
+			this.endRetire(slot);
+			if (slot.mixer) this.destroyMixer(slot);
+			slot.audioPlayer.stop(true);
+		}, ms + RAMP_STEP_MS);
+		slot.retiring = { timer, ramp, release };
+		return true;
+	}
+
+	private endRetire(slot: AudioSlot): void {
+		const retiring = slot.retiring;
+		if (!retiring) return;
+		slot.retiring = undefined;
+		clearTimeout(retiring.timer);
+		if (retiring.ramp) clearInterval(retiring.ramp);
+		retiring.release();
 	}
 
 	private destroyMixer(slot: AudioSlot): void {
@@ -172,6 +292,8 @@ export class AudioController {
 		if (!slot) return;
 		slot.disposed = true;
 		slot.suppressEnd = true;
+		this.endRetire(slot);
+		if (slot.volumeTimer) clearInterval(slot.volumeTimer);
 		if (slot.activeStream?.handle?.destroy) {
 			void Promise.resolve(slot.activeStream.handle.destroy()).catch(() => {});
 		}
@@ -323,6 +445,7 @@ export class AudioController {
 				volume: payload?.options?.volume,
 				loudness: payload?.options?.loudnessNormalization,
 			});
+			this.configureFade(meta.playerId, payload?.options?.fade);
 			if (payload && typeof payload === "object") {
 				payload.audioPlayer = slot.audioPlayer;
 			}
@@ -557,6 +680,7 @@ export class AudioController {
 				throw new Error("audio.play: resource is required");
 			}
 			this.bus.emit(playerId, "remote.exit", {}, "AudioController");
+			this.endRetire(slot);
 			slot.sessionId++;
 			if (ctx.input) ctx.input.sessionId = slot.sessionId;
 			slot.startOffsetMs = Math.max(0, Number(ctx.input?.position) || 0);
@@ -653,6 +777,7 @@ export class AudioController {
 				if (!playerId) return false;
 				const slot = this.slots.get(playerId);
 				if (!slot) return false;
+				this.endRetire(slot);
 				if (ctx.input?.suppressEnd !== false) slot.suppressEnd = true;
 				slot.sessionId++;
 				slot.loadingTrack = null;
@@ -716,6 +841,12 @@ export class AudioController {
 				);
 			},
 		);
+
+		this.bus.register("AudioController", "audio.retire", (ctx: ExecContext<{ playerId?: string; release?: () => void }>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			const slot = playerId ? this.slots.get(playerId) : undefined;
+			return slot ? this.retire(slot, ctx.input?.release ?? (() => {})) : false;
+		});
 
 		this.bus.register("AudioController", "volume.set", (ctx: ExecContext<{ playerId?: string; volume: number }>) => {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
