@@ -200,3 +200,84 @@ test("continuing playback with play() throws when the track cannot start", async
 		await manager.destroy();
 	}
 });
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const audioStream = () => {
+	const stream = new Readable({ read() {} });
+	stream.push(Buffer.alloc(4000));
+	return { stream, type: "ogg/opus" };
+};
+
+async function managed(getStream, options = {}) {
+	const manager = new PlayerManager({
+		plugins: [{ name: "mock", version: "1", priority: 1, canHandle: () => true, search: byQuery, getStream }],
+	});
+	const player = await manager.create("managed-guild", { preload: { enabled: false }, ...options });
+	return { manager, player };
+}
+
+test("two concurrent play() calls on an idle player start only one track and queue the other", async () => {
+	const { manager, player } = await managed(async () => audioStream());
+	try {
+		const started = [];
+		player.on("trackStart", (t) => started.push(t.id));
+		manager.bus.reg("search.resolve", () => sleep(30), { stage: "before" });
+		await Promise.all([player.play("a"), player.play("b")]);
+		assert.deepEqual(started, [player.queue.currentTrack.id]);
+		assert.equal(player.queue.size, 1);
+		assert.notEqual(player.queue.tracks[0].id, player.queue.currentTrack.id);
+	} finally {
+		await manager.destroy();
+	}
+});
+
+for (const next of [["b"], []]) {
+	test(`a permanently stalled track is given up after maxRetries (${next.length} queued)`, async () => {
+		const calls = {};
+		const { manager, player } = await managed(
+			async (t) => {
+				calls[t.id] = (calls[t.id] ?? 0) + 1;
+				return t.id === "a" ? { stream: new Readable({ read() {} }), type: "ogg/opus" } : audioStream();
+			},
+			{ antiStuck: { stuckTimeoutMs: 50, maxRetries: 2 } },
+		);
+		try {
+			const errors = [];
+			player.on("playerError", (_err, t) => errors.push(t.id));
+			await player.play("a");
+			for (const id of next) await player.play(id);
+			await sleep(800);
+			assert.equal(calls.a, 3, "the first start plus two recoveries");
+			assert.deepEqual(errors, ["a"]);
+			assert.equal(player.queue.currentTrack?.id ?? null, next[0] ?? null);
+		} finally {
+			await manager.destroy();
+		}
+	});
+}
+
+test("a follower cannot drive playback or the queue", async () => {
+	const { manager, player } = await managed(async () => audioStream());
+	try {
+		await player.play("a");
+		await player.play("b");
+		manager.controllers.forward.isForwarding = () => true;
+		assert.equal(await player.pause(), false);
+		assert.equal(await player.resume(), false);
+		assert.equal(await player.stop(), false);
+		assert.equal(await player.skip(), null);
+		assert.equal(await player.previous(), null);
+		assert.equal(await player.seek(1000), false);
+		assert.equal(player.setVolume(10), false);
+		assert.equal(await player.insert("c"), 1);
+		await player.clearQueue();
+		assert.equal((await player.play()).track, null);
+		assert.equal((await player.playNext()).track, null);
+		await assert.rejects(player.play("c"), /forward mode/);
+		assert.equal(player.isPaused, false);
+		assert.equal(player.queue.currentTrack.id, "a");
+		assert.equal(player.queue.size, 1);
+	} finally {
+		await manager.destroy();
+	}
+});

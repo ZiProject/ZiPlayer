@@ -1,11 +1,16 @@
 import { AudioPlayerStatus } from "@discordjs/voice";
-import type { Bus, ExecContext } from "../bus";
+import { isBusExecError, type Bus, type ExecContext } from "../bus";
 import type { AudioController } from "./AudioController";
+import type { Track } from "../types";
 import type { PlayFlowState } from "./types";
 
 interface RecoverySlot {
 	retries: number;
 	watchTimer: ReturnType<typeof setTimeout> | null;
+	/** Track `retries` belongs to. */
+	track?: Track | null;
+	/** Tracks given up in a row. */
+	skips?: number;
 }
 
 /**
@@ -18,7 +23,8 @@ export class RecoveryController {
 		private readonly bus: Bus,
 		private readonly audio: AudioController,
 	) {
-		this.bus.setDefaults("recovery.run", { lane: { key: "recovery", policy: "reject" } });
+		// covers several attempts and possibly a skip; every step keeps its own limit
+		this.bus.setDefaults("recovery.run", { lane: { key: "recovery", policy: "reject" }, timeoutMs: 0 });
 		this.register();
 	}
 
@@ -50,6 +56,14 @@ export class RecoveryController {
 	}
 
 	private register(): void {
+		// only audio that is really heard ends a stall; a rebuilt stream that stays in Buffering does not count
+		this.bus.on("audio.playing", (_payload, meta) => {
+			const slot = meta.playerId ? this.slots.get(meta.playerId) : undefined;
+			if (!slot) return;
+			slot.retries = 0;
+			slot.skips = 0;
+		});
+
 		this.bus.register(
 			"RecoveryController",
 			"recovery.disarm",
@@ -132,27 +146,56 @@ export class RecoveryController {
 			const playerId = ctx.playerId ?? ctx.input?.playerId;
 			if (!playerId) return false;
 			const slot = this.ensure(playerId);
-			const maxRetries = ctx.input?.player?.options?.antiStuck?.maxRetries ?? 2;
-			if (slot.retries >= maxRetries) {
-				this.bus.emit(playerId, "recovery.failed", { track: ctx.input?.track, retries: slot.retries }, "RecoveryController");
-				return false;
-			}
-			slot.retries++;
-			this.bus.emit(playerId, "recovery.started", { track: ctx.input?.track, attempt: slot.retries }, "RecoveryController");
-			try {
-				await ctx.exec("stream.reposition", {
-					...ctx.input,
-					playerId,
-					position: ctx.input?.position ?? 0,
-					reason: "stuck",
-				});
+			const track = ctx.input?.track;
+			if (slot.track !== track) {
+				slot.track = track;
 				slot.retries = 0;
-				this.bus.emit(playerId, "recovery.succeeded", { track: ctx.input?.track }, "RecoveryController");
-				return true;
-			} catch (err) {
-				this.bus.emit(playerId, "recovery.failed", { track: ctx.input?.track, error: err }, "RecoveryController");
+			}
+			const antiStuck = ctx.input?.player?.options?.antiStuck;
+			const maxRetries = antiStuck?.maxRetries ?? 2;
+			let failure: unknown;
+
+			while (slot.retries < maxRetries) {
+				slot.retries++;
+				this.bus.emit(playerId, "recovery.started", { track, attempt: slot.retries }, "RecoveryController");
+				try {
+					await ctx.exec("stream.reposition", {
+						...ctx.input,
+						playerId,
+						position: ctx.input?.position ?? 0,
+						reason: "stuck",
+					});
+					this.bus.emit(playerId, "recovery.succeeded", { track }, "RecoveryController");
+					return true;
+				} catch (err) {
+					// skip, stop or a seek took over
+					if (ctx.signal.aborted) return false;
+					if (isBusExecError(err) && ["LANE_REPLACED", "ABORTED", "DISPOSED"].includes(err.code)) return false;
+					failure = err;
+				}
+				// nothing to give up on (called without a track): one attempt is all there is
+				if (!track) return false;
+				const session = this.audio.get(playerId)?.sessionId;
+				await new Promise((resolve) => setTimeout(resolve, antiStuck?.retryDelayMs ?? 1000));
+				if (ctx.signal.aborted || this.audio.get(playerId)?.sessionId !== session) return false;
+			}
+
+			// out of retries: give the track up, unless the player has moved on by itself
+			const audio = this.audio.get(playerId);
+			this.bus.emit(playerId, "recovery.failed", { track, retries: slot.retries, error: failure }, "RecoveryController");
+			if (!audio || !track || audio.activeTrack !== track) return false;
+			this.bus.emit(playerId, "track.error", { error: failure ?? new Error("Track is stuck"), track }, "RecoveryController");
+			slot.retries = 0;
+			slot.skips = (slot.skips ?? 0) + 1;
+			if (slot.skips >= Math.max(1, antiStuck?.controlledSkipThreshold ?? 3)) {
+				slot.skips = 0;
+				await ctx.exec("play.stop", { playerId });
+				await ctx.exec("idle.begin", { playerId });
+				this.bus.emit(playerId, "queue.ended", {}, "RecoveryController");
 				return false;
 			}
+			await ctx.exec("skip", { playerId, player: ctx.input?.player });
+			return false;
 		});
 	}
 }

@@ -24,11 +24,13 @@
 	},
 	"author": "Ziji",
 	"main": "dist/index.js",
+	"module": "dist/index.mjs",
 	"types": "dist/index.d.ts",
 	"scripts": {
-		"build": "tsc",
-		"dev": "tsc --watch",
-		"prepare": "npm run build"
+		"build": "tsup",
+		"dev": "tsup --watch",
+		"prepare": "npm run build",
+		"build:fast": "tsup --no-dts"
 	},
 	"dependencies": {
 		"axios": "^1.23.0",
@@ -41,6 +43,7 @@
 	"devDependencies": {
 		"@types/node": "^20.0.0",
 		"discord.js": "^14.25.1",
+		"tsup": "^8.5.1",
 		"typescript": "^5.0.0"
 	},
 	"overrides": {

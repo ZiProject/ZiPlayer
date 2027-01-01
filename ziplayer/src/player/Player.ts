@@ -7,7 +7,6 @@ import type { WebAudioConnection } from "../output/WebAudioConnection";
 import type { FilterRunner, PlayerFilter } from "../structures/PlayerFilter";
 import { parseLoopMode, type PlayerQueue } from "../structures/PlayerQueue";
 import type {
-	PlaybackMode,
 	AudioFilter,
 	ForwardHealthStatus,
 	LoopMode,
@@ -27,6 +26,7 @@ import type {
 	Requester,
 	VoiceChannel,
 } from "../types";
+import { PlaybackMode } from "../types";
 
 export interface PlayerWebAudioRegistration {
 	readonly id: string;
@@ -352,7 +352,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async play(
-		query: string | Track | Track[] | SearchResult | AudioResource | null,
+		query: string | Track | Track[] | SearchResult | AudioResource | null = null,
 		optionsOrRequestedBy?: PlayOptions | Requester,
 	): Promise<{
 		track: Track | null;
@@ -378,6 +378,7 @@ export class Player extends EventEmitter {
 		}
 
 		if (query === null) {
+			if (this.followerBlocked("play")) return { track: null, tracks: [], query: null, player: this };
 			if (this.isPaused) {
 				await this.resume();
 				const current = this.queue.currentTrack;
@@ -425,6 +426,7 @@ export class Player extends EventEmitter {
 		const isResource =
 			query && typeof query === "object" && ("playStream" in query || ("readable" in query && "playbackDuration" in query));
 		if (isResource) {
+			if (this.followerBlocked("play")) return { track: null, tracks: [], query, player: this };
 			const resource = query as AudioResource;
 			const track = normalizeTrackMetadata(resource, resource.metadata, options.requestedBy);
 			resource.metadata = track;
@@ -466,6 +468,7 @@ export class Player extends EventEmitter {
 	}> {
 		if (query === undefined || query === null) {
 			const options = this.resolvePlayOptions(optionsOrRequestedBy);
+			if (this.followerBlocked("playNext")) return { track: null, tracks: [], query: null, player: this };
 			const next = await this.host.bus.value<Track | null>("next.pick", { playerId: this._id });
 			if (!next) {
 				return { track: null, tracks: [], query: null, requestedBy: options.requestedBy, player: this };
@@ -487,16 +490,25 @@ export class Player extends EventEmitter {
 		return this.runEnqueueFlow("play.next", query, optionsOrRequestedBy);
 	}
 
+	/** A follower plays the leader's audio: it must not drive playback or its queue. */
+	private followerBlocked(api: string): boolean {
+		if (this.playbackMode !== PlaybackMode.FORWARD) return false;
+		this.host.bus.logLine("debug", `[Player] ${api} ignored: ${this._id} is following another player`);
+		return true;
+	}
+
 	public async pause(): Promise<boolean> {
-		if (this._destroyed) return false;
+		if (this._destroyed || this.followerBlocked("pause")) return false;
 		return Boolean(await this.host.bus.value("play.pause", { playerId: this._id }));
 	}
 
 	public async resume(): Promise<boolean> {
+		if (this.followerBlocked("resume")) return false;
 		return Boolean(await this.host.bus.value("play.resume", { playerId: this._id }));
 	}
 
 	public async stop(): Promise<boolean> {
+		if (this.followerBlocked("stop")) return false;
 		await this.host.bus.exec("play.stop", { playerId: this._id, clearQueue: true });
 		return true;
 	}
@@ -505,6 +517,7 @@ export class Player extends EventEmitter {
 		indexOrOptions?: number | { index?: number; signal?: AbortSignal },
 		maybeOptions?: { signal?: AbortSignal },
 	): Promise<Track | null> {
+		if (this.followerBlocked("skip")) return null;
 		let index: number | undefined;
 		let signal: AbortSignal | undefined;
 		if (typeof indexOrOptions === "number") {
@@ -530,11 +543,12 @@ export class Player extends EventEmitter {
 	}
 
 	public async previous(): Promise<Track | null> {
+		if (this.followerBlocked("previous")) return null;
 		return (await this.host.bus.value<Track | null>("previous", { playerId: this._id, player: this.handle() })) ?? null;
 	}
 
 	public async seek(position: number): Promise<boolean> {
-		if (this._destroyed) return false;
+		if (this._destroyed || this.followerBlocked("seek")) return false;
 		try {
 			const state = await this.host.flows.run(
 				"seek",
@@ -549,6 +563,7 @@ export class Player extends EventEmitter {
 	}
 
 	public setVolume(volume: number): boolean {
+		if (this.followerBlocked("setVolume")) return false;
 		return this.host.controllers.audio.setVolume(this._id, volume);
 	}
 
@@ -578,6 +593,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async insert(query: string | Track | Track[] | SearchResult, index?: number, requestedBy?: Requester): Promise<number> {
+		if (this.followerBlocked("insert")) return this.queue.size;
 		const input = typeof query === "string" ? await this.search(query, { requestedBy }) : query;
 
 		let list: Track[];
@@ -598,6 +614,7 @@ export class Player extends EventEmitter {
 	}
 
 	public async clearQueue(): Promise<void> {
+		if (this.followerBlocked("clearQueue")) return;
 		await this.host.bus.exec("queue.clear", { playerId: this._id });
 	}
 

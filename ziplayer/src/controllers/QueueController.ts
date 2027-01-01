@@ -87,6 +87,8 @@ export class QueueController {
 		const promoted = queue.enqueueNow(toAdd, position, Boolean(state?.alreadyPlaying));
 		if (state) {
 			if (promoted) state.track = promoted;
+			// decided here, not before the (async) search: of two concurrent requests only one may start playback
+			state.alreadyPlaying = !promoted;
 			state.queueVersion = queue.version;
 		}
 		return queue.size;
