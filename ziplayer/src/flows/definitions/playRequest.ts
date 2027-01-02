@@ -45,7 +45,7 @@ export const playRequestFlow: FlowDef = flow("play.request")
 					undefined,
 					"if:tts-voice-channel",
 				)
-				.exec("tts.play", {
+				.exec("tts.enqueue", {
 					in: (s) => {
 						const t = s.track ?? s.tracks?.[0];
 						return {

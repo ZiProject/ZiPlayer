@@ -16,6 +16,8 @@ interface PlayerStreamSlot {
 	current: StreamInfo | null;
 	filter: PlayerFilter;
 	ffmpegProcesses: Set<ChildProcess>;
+	/** Decoders that must survive track changes (TTS); they end with their own signal, `destroy` or the player. */
+	sideProcesses: Set<ChildProcess>;
 	ffmpegPath?: string | null;
 }
 
@@ -39,6 +41,7 @@ export class StreamController {
 				current: null,
 				filter: new LegacyPlayerFilter(this.bus, playerId, opts.initialFilters),
 				ffmpegProcesses: new Set(),
+				sideProcesses: new Set(),
 				ffmpegPath: opts.ffmpegPath,
 			};
 			this.slots.set(playerId, slot);
@@ -70,6 +73,8 @@ export class StreamController {
 
 	public detach(playerId: string): void {
 		this.destroySlotStream(playerId);
+		const slot = this.slots.get(playerId);
+		for (const proc of [...(slot?.sideProcesses ?? [])]) this.killFfmpeg(slot!, proc);
 		this.slots.delete(playerId);
 	}
 
@@ -91,6 +96,7 @@ export class StreamController {
 	private killFfmpeg(slot: PlayerStreamSlot, proc?: ChildProcess): void {
 		if (proc) {
 			slot.ffmpegProcesses.delete(proc);
+			slot.sideProcesses.delete(proc);
 			try {
 				proc.kill("SIGKILL");
 			} catch {}
@@ -122,6 +128,7 @@ export class StreamController {
 		return this.runFfmpeg(this.ensure(playerId), streamInfo, "", -1, signal, {
 			pcm: true,
 			keepExisting: true,
+			side: true,
 		});
 	}
 
@@ -131,7 +138,7 @@ export class StreamController {
 		filterString: string,
 		positionMs: number,
 		signal?: AbortSignal,
-		options: { pcm?: boolean; keepExisting?: boolean } = {},
+		options: { pcm?: boolean; keepExisting?: boolean; side?: boolean } = {},
 	): Promise<StreamInfo> {
 		if (!options.keepExisting) this.killFfmpeg(slot);
 		const executable = resolveFfmpegExecutable(slot.ffmpegPath, ffmpegStaticPath);
@@ -161,7 +168,8 @@ export class StreamController {
 		}
 
 		const proc = spawn(executable, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-		slot.ffmpegProcesses.add(proc);
+		const tracked = options.side ? slot.sideProcesses : slot.ffmpegProcesses;
+		tracked.add(proc);
 		const output = proc.stdout;
 		if (!output) throw new Error("FFmpeg stdout unavailable");
 
@@ -169,7 +177,7 @@ export class StreamController {
 		// listener it becomes an uncaught exception that takes the whole process down.
 		output.on("error", () => {});
 		proc.once("error", (error) => {
-			slot.ffmpegProcesses.delete(proc);
+			tracked.delete(proc);
 			if (!output.destroyed) output.destroy(error);
 			this.bus.logLine("warn", "[StreamController] " + `ffmpeg failed to start (${executable}): ${error.message}`);
 		});
@@ -194,7 +202,7 @@ export class StreamController {
 		else signal?.addEventListener("abort", onAbort, { once: true });
 
 		proc.once("exit", () => {
-			slot.ffmpegProcesses.delete(proc);
+			tracked.delete(proc);
 			signal?.removeEventListener("abort", onAbort);
 		});
 

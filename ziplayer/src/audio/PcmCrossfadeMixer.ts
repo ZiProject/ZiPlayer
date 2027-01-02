@@ -56,6 +56,13 @@ export interface CrossfadeOptions extends PlaySlotOptions {
 	exclude?: (id: string) => boolean;
 }
 
+/** S-shaped curve (golden-ratio exponent) shared by both volume ramps. */
+export function easeVolume(t: number): number {
+	const phi = (1 + Math.sqrt(5)) / 2;
+	const up = Math.pow(t, phi);
+	return up / (up + Math.pow(1 - t, phi));
+}
+
 interface Ramp {
 	from: number;
 	to: number;
@@ -162,8 +169,9 @@ export class PcmCrossfadeMixer extends Readable {
 	}
 
 	/** Fade all slots to silence and remove them. */
-	public fadeOut(ms: number): void {
+	public fadeOut(ms: number, exclude?: (id: string) => boolean): void {
 		for (const slot of [...this.slots]) {
+			if (exclude?.(slot.id)) continue;
 			if (ms <= 0) this.finishSlot(slot, "removed");
 			else {
 				this.startRamp(slot, slot.gain, 0, ms);
@@ -418,7 +426,7 @@ export class PcmCrossfadeMixer extends Readable {
 			if (this.masterRamp) {
 				const r = this.masterRamp;
 				const t = Math.min(1, (r.done + 1) / r.total);
-				m = r.from + (r.to - r.from) * t;
+				m = r.from + (r.to - r.from) * easeVolume(t);
 				r.done++;
 				this.masterGain = m;
 				if (r.done >= r.total) this.masterRamp = null;

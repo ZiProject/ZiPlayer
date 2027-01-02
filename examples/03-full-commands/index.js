@@ -7,11 +7,9 @@ require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const { Client, GatewayIntentBits } = require("discord.js");
 const { PlayerManager } = require("ziplayer");
-const { YouTubePlugin, SoundCloudPlugin } = require("@ziplayer/plugin");
+const { YouTubePlugin, SoundCloudPlugin, TTSPlugin } = require("@ziplayer/plugin");
 const { lyricsExt } = require("@ziplayer/extension");
 
-const VOICE_CHANNEL_ID = "1504721560156766307";
-const TEST_URL = "https://www.youtube.com/watch?v=G8_FXwaiWJw";
 const PREFIX = "!";
 const savedSessions = new Map();
 
@@ -37,7 +35,7 @@ const lyrics = new lyricsExt(null, {
 });
 
 const manager = new PlayerManager({
-	plugins: [new YouTubePlugin({ debug: (...args) => console.log("[YT-DEBUG]", ...args) }), new SoundCloudPlugin()],
+	plugins: [new YouTubePlugin(), new SoundCloudPlugin(), new TTSPlugin()],
 	extensions: [lyrics],
 	debugLevel: "time",
 });
@@ -66,10 +64,17 @@ async function getOrCreateGuildPlayer(message) {
 	const channel = message.member?.voice?.channel;
 	if (!channel) throw new Error("You must be in a voice channel");
 	const player = await manager.create(message.guild.id, {
-		userdata: { channel: message.channel, liveLyrics: false },
+		userdata: { channel: message.channel, liveLyrics: true },
 		extensions: ["lyricsExt"],
 		leaveOnEnd: false,
 		leaveOnEmpty: false,
+		tts: {
+			mode: "priority",
+		},
+		crossfade: {
+			enabled: true,
+			duration: 5000,
+		},
 	});
 	await player.connect(channel);
 	return player;
@@ -255,7 +260,10 @@ async function handleCommand(message) {
 			case "queue":
 				return message.channel.send(
 					player.queue.tracks.length ?
-						player.queue.tracks.map((track, index) => `${index}. ${formatTrack(track)}`).join("\n")
+						player.queue.tracks
+							.map((track, index) => `${index}. ${formatTrack(track)}`)
+							.join("\n")
+							.slice(0, 4000)
 					:	"Queue is empty.",
 				);
 			case "current":
@@ -267,8 +275,9 @@ async function handleCommand(message) {
 				const plugin =
 					pluginName === "youtube" ? new YouTubePlugin()
 					: pluginName === "soundcloud" ? new SoundCloudPlugin()
+					: pluginName === "tts" ? new TTSPlugin()
 					: null;
-				if (!plugin) throw new Error("Plugin must be youtube or soundcloud");
+				if (!plugin) throw new Error("Plugin must be youtube, soundcloud, or tts");
 				player.addPlugin(plugin);
 				return message.channel.send(`Added plugin **${plugin.name}**.`);
 			}
@@ -279,8 +288,15 @@ async function handleCommand(message) {
 				return message.channel.send(result.track ? `Playing/queued ${formatTrack(result.track)}` : `No result for **${query}**`);
 			}
 			case "playnext":
-				const res = await player.playNext();
+				const query = args.join(" ").trim();
+				const res = await player.playNext(query || null, { requestedBy: message.author.id });
 				return message.channel.send(res.track ? "Started the next track." : "No track to play.");
+			case "tts": {
+				const text = args.join(" ").trim();
+				if (!text) return message.channel.send("Usage: `!tts <text>`");
+				const result = await player.play(`tts:${text}`, { requestedBy: message.author.id });
+				return message.channel.send(result ? "Text-to-speech generated." : "Failed to generate text-to-speech.");
+			}
 			case "pause":
 				return message.channel.send((await player.pause()) ? "Paused." : "Already paused.");
 			case "resume":

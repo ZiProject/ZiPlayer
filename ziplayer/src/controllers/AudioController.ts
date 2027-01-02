@@ -9,7 +9,7 @@ import {
 } from "@discordjs/voice";
 import { Writable } from "node:stream";
 import prism from "prism-media";
-import { PcmCrossfadeMixer } from "../audio/PcmCrossfadeMixer";
+import { PcmCrossfadeMixer, easeVolume } from "../audio/PcmCrossfadeMixer";
 import { BusExecError, type Bus, type ExecContext, isBusExecError } from "../bus";
 import type { PlayerOptions, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
@@ -60,6 +60,12 @@ interface AudioSlot {
 const DEFAULT_VOLUME_FADE_MS = 400;
 const DEFAULT_SKIP_FADE_MS = 500;
 const RAMP_STEP_MS = 20;
+const SPEECH_POLL_MS = 100;
+
+/** Mixer slots owned by `TTSController`: a track change must leave them playing. */
+const isSpeechSlot = (id: string): boolean => id.startsWith("tts:");
+const hasSpeech = (slot: { mixer: PcmCrossfadeMixer | null }): boolean =>
+	Boolean(slot.mixer && !slot.mixer.destroyed && slot.mixer.activeSlots().some(isSpeechSlot));
 
 /** Call `step(t)` with `t` going from 0 to 1 over `durationMs`. */
 function runRamp(durationMs: number, step: (t: number) => void): ReturnType<typeof setInterval> {
@@ -249,12 +255,7 @@ export class AudioController {
 		if (!audible || slot.fade.volumeMs <= 0 || from === to || !slot.activeResource?.volume) return apply();
 		slot.rampingVolume = from;
 		slot.volumeTimer = runRamp(slot.fade.volumeMs, (t) => {
-			const phi = (1 + Math.sqrt(5)) / 2;
-			const eased = Math.pow(t, phi) / (Math.pow(t, phi) + Math.pow(1 - t, phi));
-
-			const value = from + (to - from) * eased;
-			console.log(`[AudioController] ramp volume: ${t >= 1 ? undefined : value} (from=${from}, to=${to}, t=${t})`);
-			slot.rampingVolume = t >= 1 ? undefined : value;
+			slot.rampingVolume = t >= 1 ? undefined : from + (to - from) * easeVolume(t);
 			apply();
 		});
 	}
@@ -287,7 +288,7 @@ export class AudioController {
 		let ramp: ReturnType<typeof setInterval> | undefined;
 		if (mixer) {
 			slot.mixerSlotId = null;
-			mixer.fadeOut(ms);
+			mixer.fadeOut(ms, isSpeechSlot);
 		} else {
 			const from = resource.volume!.volume;
 			ramp = runRamp(ms, (t) => resource.volume?.setVolume(from * (1 - t)));
@@ -297,13 +298,26 @@ export class AudioController {
 		slot.activeStream = null;
 
 		// nothing replaced it in time: stop for real. A later `audio.play` or `audio.stop` clears this timer.
+		slot.retiring = { timer: this.armStop(slot, ms + RAMP_STEP_MS), ramp, release };
+		return true;
+	}
+
+	/** Stop the player after `delayMs`, but never while speech is still being mixed in. */
+	private armStop(slot: AudioSlot, delayMs: number): ReturnType<typeof setTimeout> {
 		const timer = setTimeout(() => {
+			const retiring = slot.retiring;
+			if (!retiring) return;
+			if (hasSpeech(slot)) {
+				retiring.release(); // the old track is silent by now
+				retiring.release = () => {};
+				retiring.timer = this.armStop(slot, SPEECH_POLL_MS);
+				return;
+			}
 			this.endRetire(slot);
 			if (slot.mixer) this.destroyMixer(slot);
 			slot.audioPlayer.stop(true);
-		}, ms + RAMP_STEP_MS);
-		slot.retiring = { timer, ramp, release };
-		return true;
+		}, delayMs);
+		return timer;
 	}
 
 	private endRetire(slot: AudioSlot): void {
@@ -836,7 +850,7 @@ export class AudioController {
 		this.bus.register(
 			"AudioController",
 			"audio.stop",
-			(ctx: ExecContext<{ playerId?: string; force?: boolean; suppressEnd?: boolean }>) => {
+			(ctx: ExecContext<{ playerId?: string; force?: boolean; suppressEnd?: boolean; keepSpeech?: boolean }>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return false;
 				const slot = this.slots.get(playerId);
@@ -847,6 +861,16 @@ export class AudioController {
 				slot.sessionId++;
 				slot.loadingTrack = null;
 				slot.pendingSeekMs = null;
+				// a track change (skip, previous) drops the music only; stop() and destroy() drop speech too
+				if (ctx.input?.keepSpeech && hasSpeech(slot)) {
+					slot.mixerSlotId = null;
+					for (const id of slot.mixer!.activeSlots()) if (!isSpeechSlot(id)) slot.mixer!.removeSlot(id);
+					slot.activeTrack = null;
+					slot.activeResource = null;
+					slot.activeStream = null;
+					slot.retiring = { timer: this.armStop(slot, SPEECH_POLL_MS), release: () => {} };
+					return true;
+				}
 				if (slot.mixer) {
 					for (const id of slot.mixer.activeSlots()) slot.mixer.removeSlot(id);
 					slot.mixerSlotId = null;

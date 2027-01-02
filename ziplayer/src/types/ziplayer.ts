@@ -144,6 +144,9 @@ export interface PlayerOptions {
 		maxTimeTts?: number;
 		mode?: "pause" | "priority";
 		backgroundVolume?: number;
+		/** Ducking ramp in ms (default 300). */
+		fadeMs?: number;
+		/** @deprecated use `fadeMs` */
 		FadeMs?: number;
 	};
 	extensions?: any[] | string[];

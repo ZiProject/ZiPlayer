@@ -10,8 +10,8 @@ const plugin = new YouTubePlugin({
 });
 
 const track = {
-	id: "5yXXgMCcrK0",
-	url: `https://www.youtube.com/watch?v=5yXXgMCcrK0`,
+	id: "5QSIpWtBU0k",
+	url: `https://www.youtube.com/watch?v=5QSIpWtBU0k`,
 	title: "test",
 	metadata: {},
 } as any;
@@ -22,13 +22,13 @@ async function main() {
 	const audio = await plugin?.getStream?.(track);
 	await pipeline(audio.stream!, createWriteStream("./test-audio.opus"));
 	console.log("Done");
-	const seekAudio = await audio?.recreate?.(600000);
-	if (!seekAudio) throw new Error("Failed to seek audio");
-	await pipeline(seekAudio, createWriteStream("./test-audio-seek.opus"));
+	// const seekAudio = await audio?.recreate?.(600000);
+	// if (!seekAudio) throw new Error("Failed to seek audio");
+	// await pipeline(seekAudio, createWriteStream("./test-audio-seek.opus"));
 }
 
 async function search() {
-	const info = await plugin.search("https://www.youtube.com/watch?v=nxnn0pZJN8M", "auto");
+	const info = await plugin.search("https://www.youtube.com/watch?v=5QSIpWtBU0k", "auto");
 	// console.log("Search results:", info.tracks[0]);
 	// save the first search result to a file
 	await pipeline(Readable.from([JSON.stringify(info.tracks[0], null, 2)]), createWriteStream("./search-result.txt"));

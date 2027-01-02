@@ -31,6 +31,12 @@ const DEFAULT_MAX_TTS_MS = 60_000;
 const DEFAULT_BG_VOLUME = 20;
 const DEFAULT_FADE_MS = 300;
 
+/** `fadeMs`, with the earlier `FadeMs` spelling still accepted. */
+const resolveFadeMs = (options?: PlayerOptions["tts"]): number => {
+	const value = options?.fadeMs ?? options?.FadeMs;
+	return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : DEFAULT_FADE_MS;
+};
+
 /**
  * Handles `tts.play` and `tts.stop` in lane `tts` (`queue` policy).
  * In `"pause"` mode (default), pauses the main `AudioPlayer` and switches subscriptions to `ttsPlayer`.
@@ -127,6 +133,7 @@ export class TTSController {
 	private subscribeTarget(playerId: string, target: AudioPlayer): void {
 		const connSlot = this.connections?.get(playerId);
 		if (!connSlot) return;
+		connSlot.speechPlayer = target === this.slots.get(playerId)?.ttsPlayer ? target : null;
 		if (connSlot.discord) {
 			connSlot.discordSub = connSlot.discord.subscribe(target) ?? null;
 		}
@@ -243,6 +250,19 @@ export class TTSController {
 			this.ensure(meta.playerId).options = payload.options.tts;
 		});
 
+		// Queue speech and return at once: `play()` must not wait for it. `stop()` reaches it through the `tts` lane,
+		// `destroy()` through `abortPlayer`.
+		this.bus.register("TTSController", "tts.enqueue", (ctx: ExecContext<any>) => {
+			const playerId = ctx.playerId ?? ctx.input?.playerId;
+			if (!playerId) return false;
+			void this.bus.try("tts.play", ctx.input, { playerId, source: "TTSController" }).then((result) => {
+				if (!result.ok && !/abort/i.test(result.error.message)) {
+					this.bus.logLine("warn", `[TTSController] queued speech failed: ${result.error.message}`);
+				}
+			});
+			return true;
+		});
+
 		this.bus.register(
 			"TTSController",
 			"tts.play",
@@ -264,7 +284,7 @@ export class TTSController {
 						Math.max(0, Math.min(100, ttsOpts.backgroundVolume))
 					:	DEFAULT_BG_VOLUME;
 				const fadeMs =
-					typeof ttsOpts?.FadeMs === "number" && Number.isFinite(ttsOpts.FadeMs) ? Math.max(0, ttsOpts.FadeMs) : DEFAULT_FADE_MS;
+					resolveFadeMs(ttsOpts);
 				const ttsGain =
 					typeof ttsOpts?.volume === "number" && Number.isFinite(ttsOpts.volume) ?
 						Math.max(0, Math.min(200, ttsOpts.volume)) / 100
@@ -431,10 +451,7 @@ export class TTSController {
 			if (!hadActive) {
 				if (ttsSlot.isDucking) {
 					ttsSlot.isDucking = false;
-					const fadeMs =
-						typeof this.getTtsOptions(playerId)?.FadeMs === "number" ?
-							Math.max(0, this.getTtsOptions(playerId)!.FadeMs!)
-						:	DEFAULT_FADE_MS;
+					const fadeMs = resolveFadeMs(this.getTtsOptions(playerId));
 					this.audio.setDuckFactor(playerId, 1, fadeMs);
 				}
 				this.restoreMainPlayer(playerId, ttsSlot);

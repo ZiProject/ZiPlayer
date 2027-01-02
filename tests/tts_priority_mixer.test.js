@@ -270,7 +270,7 @@ test("play.request respects tts.interrupt: true (default) vs false (queued)", as
 		calls.push("queue.add");
 		return true;
 	});
-	bus.register("test", "tts.play", (ctx) => {
+	bus.register("test", "tts.enqueue", (ctx) => {
 		calls.push(`tts.play:${ctx.input?.text}`);
 		return true;
 	});

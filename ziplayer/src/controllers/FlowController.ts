@@ -106,7 +106,7 @@ export class FlowController {
 			const release = (await ctx.value<() => void>("stream.detach", { playerId })) ?? (() => {});
 			if (!(await ctx.value<boolean>("audio.retire", { playerId, release }))) {
 				release();
-				await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
+				await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true, keepSpeech: true });
 				await ctx.exec("stream.destroy", { playerId });
 			}
 			const next = await ctx.value("next.pick", { playerId, ignoreLoop: true, index: ctx.input?.index });
@@ -132,7 +132,7 @@ export class FlowController {
 			this.bus.abortLane(playerId, "seek", reason);
 			this.bus.abortLane(playerId, "related", reason);
 			await ctx.exec("play.clearPause", { playerId });
-			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true });
+			await ctx.exec("audio.stop", { playerId, force: true, suppressEnd: true, keepSpeech: true });
 			await ctx.exec("stream.destroy", { playerId });
 			try {
 				return await ctx.value("play.startOrSkip", { ...ctx.input, playerId, track: prev });

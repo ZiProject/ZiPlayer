@@ -19,6 +19,8 @@ export interface ConnectionSlot {
 	discordSub: PlayerSubscription | null;
 	webAudio: Map<string, WebAudioConnection>;
 	audioPlayer: AudioPlayer | null;
+	/** Set while TTS owns the connection, so a reconnect does not hand it back to the music player. */
+	speechPlayer?: AudioPlayer | null;
 	channel: VoiceChannel | null;
 	selfDeaf: boolean;
 	selfMute: boolean;
@@ -389,7 +391,7 @@ export class ConnectionController {
 			const slot = this.slots.get(playerId);
 			if (!slot || !slot.audioPlayer) return;
 			const leaderId = this.forward?.getLeaderId(playerId) ?? null;
-			const targetPlayer = (leaderId ? this.slots.get(leaderId)?.audioPlayer : undefined) ?? slot.audioPlayer;
+			const targetPlayer = slot.speechPlayer ?? (leaderId ? this.slots.get(leaderId)?.audioPlayer : undefined) ?? slot.audioPlayer;
 			const conn = ctx.input?.connection;
 			if (isWebAudioConnection(conn)) {
 				conn.subscribe(targetPlayer);
