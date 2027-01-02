@@ -1,6 +1,6 @@
-import type { TrackRequester, SearchResult } from "../types";
+import type { Requester, SearchResult } from "../types";
 
-export function getRequesterId(requestedBy: TrackRequester | undefined): string | undefined {
+export function getRequesterId(requestedBy: Requester | undefined): string | undefined {
 	if (typeof requestedBy === "string") return requestedBy;
 	if (!requestedBy) return undefined;
 	if ("id" in requestedBy && typeof requestedBy.id === "string") return requestedBy.id;
@@ -8,7 +8,7 @@ export function getRequesterId(requestedBy: TrackRequester | undefined): string 
 	return String(requestedBy);
 }
 
-export function withTrackRequester(result: SearchResult, requestedBy: TrackRequester): SearchResult {
+export function withTrackRequester(result: SearchResult, requestedBy: Requester): SearchResult {
 	return {
 		...result,
 		tracks: result.tracks.map((track) => ({ ...track, requestedBy })),

@@ -72,6 +72,10 @@ const youtube = new YouTubePlugin();
 
 Set `preferYoutubei: true` to try youtubei.js before the SABR stream. The default is SABR first, with youtubei.js as a fallback.
 
+`downloadFullStream` is enabled by default (`true`) for non-live audio streams: `YouTubePlugin` downloads the entire audio stream
+into memory before returning it to the player, preventing mid-track `ERR_STREAM_PREMATURE_CLOSE` errors. Set
+`downloadFullStream: false` to stream directly without downloading first.
+
 ### SoundCloudPlugin
 
 - Resolves tracks and sets. You may further tune streaming by combining with other plugins that provide fallbacks.

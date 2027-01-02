@@ -1,7 +1,4 @@
 import type { SearchResult, StreamInfo, Track } from ".";
-import type { StreamManager } from "../structures/StreamManager";
-import type { PluginManager } from "../plugins";
-import type { ExtensionManager } from "../extensions";
 import type { DebugLogger } from "./debug";
 
 export type PluginManagerOptions = {
@@ -22,9 +19,9 @@ export interface TrackResolveContext {
 
 /** Per-player resources handed to the shared `TrackResolver` via `attach(playerId, options)`. */
 export interface TrackResolverOptions {
-	streamManager: StreamManager;
-	pluginManager: PluginManager;
-	extensionManager: ExtensionManager;
+	streamManager: any;
+	pluginManager: any;
+	extensionManager: any;
 	isDestroyed?: () => boolean;
 }
 
@@ -49,13 +46,13 @@ export interface SourcePlugin {
 	priority?: number; // Higher = run first, default is 0. Plugins are sorted by descending priority, then registration order.
 	canHandle(query: string): boolean;
 	search(query: string, requestedBy: string, signal?: AbortSignal): Promise<SearchResult>;
-	getStream(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
+	getStream(track: Track, signal?: AbortSignal, options?: { quality?: string }): Promise<StreamInfo>;
 	/** Optional direct video resolver. Plugins that only expose audio can omit it. */
 	getVideo?(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
 	getRelatedTracks?(track: Track, opts?: RelatedTracksOptions): Promise<Track[]>;
 	validate?(url: string): boolean;
 	extractPlaylist?(url: string, requestedBy: string): Promise<Track[]>;
-	getFallback?(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
+	getFallback?(track: Track, signal?: AbortSignal, options?: { quality?: string }): Promise<StreamInfo>;
 }
 
 /**

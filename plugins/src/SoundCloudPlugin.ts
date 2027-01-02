@@ -1,4 +1,4 @@
-import { BasePlugin, Track, SearchResult, StreamInfo, TrackRequester } from "ziplayer";
+import { BasePlugin, Track, SearchResult, StreamInfo, Requester } from "ziplayer";
 
 import SoundCloud from "@zibot/scdl";
 import { URL } from "url";
@@ -46,7 +46,9 @@ export class SoundCloudPlugin extends BasePlugin {
 	version = "1.2.0";
 	priority = 10; // Higher priority to handle SoundCloud URLs before more generic plugins
 	private client!: SoundCloud;
-	private ready: Promise<void>;
+	private ready?: Promise<void>;
+	private initPromise: Promise<void> | null = null;
+	private initialized = false;
 
 	/**
 	 * Creates a new SoundCloudPlugin instance.
@@ -58,14 +60,43 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * const plugin = new SoundCloudPlugin();
 	 * // Plugin is ready to use after initialization completes
 	 */
-	constructor() {
+	constructor(options?: { clientId?: string }) {
 		super();
-		this.client = new SoundCloud();
-		this.ready = this.init();
+		this.client = new SoundCloud({ autoInit: false } as any);
+		if (options?.clientId) {
+			this.client.clientId = options.clientId;
+			this.initialized = true;
+			this.ready = Promise.resolve();
+		} else {
+			this.ready = this.ensureReady();
+			this.ready.catch(() => {});
+		}
+	}
+
+	private async ensureReady(): Promise<void> {
+		if (this.initialized && (this.client as any)?.clientId) return;
+		if (this.initPromise) return this.initPromise;
+
+		// Support tests that instantiate via Object.create(SoundCloudPlugin.prototype) and stub `ready`
+		if (!this.initialized && this.ready && typeof this.init !== "function") {
+			return this.ready;
+		}
+		if (!this.initialized && this.ready && !(this.client as any)?.init) {
+			return this.ready;
+		}
+
+		this.initPromise = this.init().finally(() => {
+			this.initPromise = null;
+		});
+		return this.initPromise;
 	}
 
 	private async init(): Promise<void> {
 		await this.client.init();
+		if (!(this.client as any).clientId) {
+			throw new Error("Không thể lấy client_id từ SoundCloud");
+		}
+		this.initialized = true;
 	}
 
 	/**
@@ -132,8 +163,8 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * const searchResult = await plugin.search("chill music", "user123");
 	 * console.log(searchResult.tracks); // Array of Track objects
 	 */
-	async search(query: string, requestedBy: TrackRequester): Promise<SearchResult> {
-		await this.ready;
+	async search(query: string, requestedBy: Requester): Promise<SearchResult> {
+		await this.ensureReady();
 
 		if (!this.canHandle(query)) {
 			return { tracks: [] };
@@ -224,7 +255,7 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * console.log(streamInfo.stream); // Readable stream
 	 */
 	async getStream(track: Track): Promise<StreamInfo> {
-		await this.ready;
+		await this.ensureReady();
 
 		try {
 			const stream = await this.client.downloadTrack(track.url);
@@ -270,7 +301,7 @@ export class SoundCloudPlugin extends BasePlugin {
 		track: string | number | Track,
 		opts: { limit?: number; offset?: number; history?: Track[] } = {},
 	): Promise<Track[]> {
-		await this.ready;
+		await this.ensureReady();
 		try {
 			const trackURL = (track as Track)?.url ?? track;
 			const trackTitle = (track as Track)?.title ?? track;
@@ -338,7 +369,7 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * }
 	 */
 	async getFallback(track: Track): Promise<StreamInfo> {
-		const trackfall = await this.search(track.title, track.requestedBy);
+		const trackfall = await this.search(track.title, track.requestedBy ?? "");
 		const fallbackTrack = trackfall.tracks?.[0];
 		if (!fallbackTrack) {
 			throw new Error(`No fallback track found for ${track.title}`);
@@ -360,8 +391,8 @@ export class SoundCloudPlugin extends BasePlugin {
 	 * );
 	 * console.log(`Found ${tracks.length} tracks in playlist`);
 	 */
-	async extractPlaylist(url: string, requestedBy: TrackRequester): Promise<Track[]> {
-		await this.ready;
+	async extractPlaylist(url: string, requestedBy: Requester): Promise<Track[]> {
+		await this.ensureReady();
 		try {
 			const playlist = await this.client.getPlaylistDetails(url);
 			return playlist.tracks.map((t: any) => ({

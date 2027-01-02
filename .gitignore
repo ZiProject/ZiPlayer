@@ -7,3 +7,7 @@ out
 page/.generated
 
 .cursorignore
+graphify/cache/
+graphify/.graphify_build_state.json
+graphify/.graphify_root
+graphify-out/

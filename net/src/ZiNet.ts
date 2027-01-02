@@ -79,6 +79,8 @@ export class ZiNet {
 	private searchProvider?: { allow?: ServeSearchOptions["allow"]; maxResults: number; maxResponseBytes: number };
 	private readonly aliases: Record<string, string>;
 	private allowVoice?: (guildId: string, from: string) => boolean | Promise<boolean>;
+	private bus?: any;
+	private busHandlersRegistered = false;
 
 	constructor(private readonly options: ZiNetOptions) {
 		this.node = new NetNode(options);
@@ -111,6 +113,33 @@ export class ZiNet {
 			search: Boolean(this.searchProvider),
 		}));
 		this.node.handle("net.search", (body, ctx) => this.onSearch(body, ctx.from), { role: "provide-search" });
+		this.attachBus();
+	}
+
+	attachBus(targetBus?: any): void {
+		const bus = targetBus ?? this.manager?.bus;
+		if (!bus?.register || this.busHandlersRegistered) return;
+		this.bus = bus;
+		this.busHandlersRegistered = true;
+		bus.register(
+			"ziplayer:net",
+			"stream.get",
+			async (ctx: any) => {
+				const track = ctx.input?.track;
+				if (!track) return undefined;
+				const playerId: string | undefined = ctx.playerId ?? ctx.input?.playerId;
+				if (playerId && this.delegations.has(playerId)) {
+					const player = this.manager?.get?.(playerId) ?? { guildId: playerId };
+					return this.buildRemoteStream(player, track) ?? undefined;
+				}
+				const trackOwner = (track.metadata as any)?.net?.owner as string | undefined;
+				if (trackOwner && trackOwner !== this.nodeId) {
+					return await this.openRemoteStream(trackOwner, track, 0, ctx.signal);
+				}
+				return undefined;
+			},
+			{ id: "ziplayer:net:stream", stage: "main", priority: 2_000_000, optional: true },
+		);
 	}
 
 	// ── capabilities & routing ───────────────────────────────────────────────
@@ -193,6 +222,9 @@ export class ZiNet {
 	}
 
 	async stop(): Promise<void> {
+		this.bus?.unregOwner?.("ziplayer:net");
+		this.bus = undefined;
+		this.busHandlersRegistered = false;
 		this.provider?.closeAll();
 		this.importer.closeAll();
 		for (const g of [...this.delegations.keys()]) this.dropDelegation(g);
@@ -385,9 +417,21 @@ export class ZiNet {
 		allow?: (track: any, peerId: string) => boolean | Promise<boolean>;
 		chunkBytes?: number;
 	}): StreamProvider {
-		if (!this.manager?.resolveStream) throw new Error("provideStreams() needs a PlayerManager with resolveStream()");
+		const bus = this.manager?.bus;
+		const resolveStream =
+			bus?.value ?
+				(track: any, opts?: { fresh?: boolean }) =>
+					bus.value(
+						"stream.get",
+						{ track, usePreload: opts?.fresh ? false : undefined },
+						{ mode: "first" },
+					) as Promise<ProvidedStreamInfo | null>
+			: this.manager?.resolveStream ?
+				(track: any, opts?: { fresh?: boolean }) => this.manager.resolveStream(track, opts) as Promise<ProvidedStreamInfo | null>
+			:	null;
+		if (!resolveStream) throw new Error("provideStreams() needs a PlayerManager with bus or resolveStream()");
 		this.provider = new StreamProvider(this.node, {
-			resolveStream: (track, opts) => this.manager.resolveStream(track, opts) as Promise<ProvidedStreamInfo | null>,
+			resolveStream,
 			allow: options?.allow,
 			chunkBytes: options?.chunkBytes,
 			debug: this.options.debug,
@@ -473,7 +517,7 @@ export class ZiNet {
 		const guildId: string = player.guildId;
 		const d = this.delegations.get(guildId);
 		if (!d) return;
-		const queuedTracks = player.queue?.getTracks?.() ?? [];
+		const queuedTracks = player.queue?.tracks?.slice() ?? [];
 		const hadCurrentTrack = player.currentTrack != null;
 		await this.node.request(d.executor, "voice.release", { guildId }, { timeoutMs: 10_000 }).catch(() => {});
 		this.dropDelegation(guildId);
@@ -482,7 +526,7 @@ export class ZiNet {
 		} catch {}
 		if (hadCurrentTrack) {
 			if (!(await player.stop())) throw new NetError("Could not clear remote playback while reclaiming voice", "STOP_FAILED");
-			if (queuedTracks.length) player.queue.addMultiple(queuedTracks);
+			if (queuedTracks.length) await player.insert(queuedTracks, player.queue.size);
 		}
 		const channel = options.channel ?? d.channel;
 		if (channel) {

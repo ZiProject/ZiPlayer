@@ -26,7 +26,8 @@ test("richPresenceExt frames packets with 8-byte header", async () => {
 
 	const server = net.createServer((socket) => {
 		socket.on("data", (chunk) => {
-			if (chunk.length >= 8) {
+			// only the first packet is the handshake; later chunks (the activity FRAME sent after READY) must not overwrite it
+			if (chunk.length >= 8 && receivedOpcode === null) {
 				receivedOpcode = chunk.readInt32LE(0);
 				const len = chunk.readInt32LE(4);
 				const jsonText = chunk.subarray(8, 8 + len).toString("utf8");

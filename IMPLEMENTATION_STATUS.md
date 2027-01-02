@@ -22,7 +22,7 @@ Core build and regression tests are run from the repository root:
 ```sh
 npm run build:core
 npm test
-npm test --prefix examples/backend
+npm test --prefix examples/13-web-gateway
 npm test --prefix client
 ```
 

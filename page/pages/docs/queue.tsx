@@ -24,41 +24,42 @@ const queueManagementCode = `// Quản lý queue
 await player.queue.add(track, userId);
 
 // Thêm nhiều bài hát cùng lúc
-await player.queue.addMultiple(tracks, userId);
+await player.insert(tracks, player.queue.size, userId);
 
 // Chèn bài hát vào vị trí cụ thể (0 = bài tiếp theo)
-await player.queue.insert(track, 0, userId);
+await player.insert(track, 0, userId);
 
 // Xóa bài hát khỏi queue
-const removedTrack = player.queue.remove(2); // Xóa bài ở vị trí 2
+const removedTrack = await player.remove(2); // Xóa bài ở vị trí 2
 
 // Lấy thông tin queue
 console.log("Queue size:", player.queue.size);
 console.log("Is empty:", player.queue.isEmpty);
 console.log("Current track:", player.queue.currentTrack);
-console.log("Next track:", player.queue.nextTrack);
+console.log("Next track:", player.queue.tracks[0]);
 
 // Xóa toàn bộ queue
 player.queue.clear();`;
 
 const playbackControlsCode = `// Điều khiển phát nhạc
 // Skip bài hiện tại
-player.queue.skip();
+await player.skip();
 
 // Bật/tắt auto play
-player.queue.autoPlay(true);
+player.queue.autoPlay = true;
 
 // Các chế độ lặp
-player.queue.loop("off");    // Không lặp
-player.queue.loop("track");  // Lặp bài hiện tại
-player.queue.loop("queue");  // Lặp toàn bộ queue
+await player.loop("off");      // 0: Không lặp
+await player.loop("track");    // 1: Lặp bài hiện tại
+await player.loop("queue");    // 2: Lặp toàn bộ queue
+await player.loop("autoplay"); // 3: Tự phát bài liên quan
 
 // Xáo trộn queue
 player.queue.shuffle();
 
 // Lấy danh sách bài hát
-const allTracks = player.queue.getTracks();
-const specificTrack = player.queue.getTrack(3); // Lấy bài ở vị trí 3`;
+const allTracks = player.queue.tracks.slice();
+const specificTrack = player.queue.tracks[3]; // Lấy bài ở vị trí 3`;
 
 const queueEventsCode = `// Lắng nghe events của queue
 player.on("queueAdd", (track) => {
@@ -84,26 +85,23 @@ player.on("queueEnd", () => {
 
 const queueControlsCode = `// API Methods của Queue
 player.queue:
-	add(track: Track): void 
-	addMultiple(tracks: Track[]): void 
-	/** Insert a track at a specific upcoming position (0 = next) */
-	insert(track: Track, index: number): void 
-	/** Insert multiple tracks at a specific upcoming position, preserving order */
-	insertMultiple(tracks: Track[], index: number): void 
-	remove(index: number): Track | null 
-	next(ignoreLoop = false): Track | null 
-	clear(): void 
-	autoPlay(value?: boolean): boolean 
-	loop(mode?: LoopMode): LoopMode 
-	shuffle(): void 
-	get size(): number 
-	get isEmpty(): boolean 
-	get currentTrack(): Track | null 
-	get previousTracks(): Track[] 
-	get nextTrack(): Track | null 
-	willNextTrack(track?: Track): Track | null 
-	getTracks(): Track[] 
-	getTrack(index: number): Track | null `;
+	add(track: Track)
+	insert(track: Track, index?: number)
+	remove(index: number): Promise<Track | null>
+	clear()
+	shuffle()
+	autoPlay: boolean
+	get size(): number
+	get isEmpty(): boolean
+	get tracks(): Track[]
+	get currentTrack(): Track | null
+	get previousTracks(): Track[]
+	get relatedTracks(): Track[]
+	get loopMode(): LoopMode
+
+player:
+	insert(query, index?, requestedBy?): Promise<number>
+	loop(mode?: LoopMode | "autoplay" | 0 | 1 | 2 | 3)`;
 
 const features = [
 	{

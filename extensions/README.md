@@ -47,53 +47,117 @@ const player = await manager.create(guildId, { extensions: [] });
 await player.attachExtension(new QueueObserver());
 ```
 
-### Lavalink Process Extension
+### lyricsExt (Lyrics Fetcher & Sync)
 
-Use `lavalinkExt` when you need ZiPlayer to manage an external Lavalink JVM node. The extension starts, stops, and optionally
-restarts the Lavalink jar and forwards lifecycle events through the manager/player.
+`lyricsExt` fetches plain, line-synced, and word/syllable-synced lyrics from multiple providers with automatic fallback, candidate
+scoring, and real-time playback synchronization.
+
+**Provider priority (`provider: "auto"`, default):**
+
+1. **LastWave** (`lastwave`) — word-sync & line-sync JSON (`clashgram.org`)
+2. **lrc.red** (`lrcred`) — ISRC lookup, enhanced LRC/TTML word-sync (`lrc.red`, requires attribution/link back to
+   `https://lrc.red/`)
+3. **AMLL** (`amll`) — TTML word/syllable-sync with rich metadata (`api.amll.dev`)
+4. **LyricsDB** (`lyricsdb`) — URL/ISRC/query TTML with word timing, translations, and pronunciation (`lyricsdb.kollod.dev`)
+5. **LRCLIB** (`lrclib`) — line-synced & plain lyrics (`lrclib.net`)
+6. **Lyrics.ovh** (`lyricsovh`) — plain lyrics via `/suggest` artist resolution + `/v1/{artist}/{title}`
+
+**Quality & scoring:**
+
+- Sync quality priority: `syllable` > `word` > `line` > `plain`
+- Candidate scoring weights: ISRC / track ID match (35%), Title + Artist match (25%), Sync quality (25%), Duration match (15%)
+
+#### Usage with ZiPlayer (`PlayerManager` & `Player`)
+
+Attach `lyricsExt` to `PlayerManager` (or a specific `Player` via `player.attachExtension(...)`) to automatically fetch lyrics on
+`track.started`, attach `track.metadata.lyrics`, and emit `lyricsCreate` / `lyricsChange` events synchronized with seek, pause,
+resume, and playback speed filters (e.g. nightcore):
 
 ```ts
 import { PlayerManager } from "ziplayer";
-import { lavalinkExt } from "@ziplayer/extension";
-
-const lavalink = new lavalinkExt(null, {
-	nodes: [
-		{
-			identifier: "locallavalink",
-			password: "youshallnotpass",
-			host: "localhost",
-			port: 2333,
-			secure: false,
-		},
-	],
-	client: client,
-	searchPrefix: "scsearch",
-});
+import { SoundCloudPlugin, YouTubePlugin } from "@ziplayer/plugin";
+import { lyricsExt } from "@ziplayer/extension";
 
 const manager = new PlayerManager({
-	extensions: ["lavalinkExt"],
+	plugins: [new SoundCloudPlugin(), new YouTubePlugin()],
+	extensions: [
+		new lyricsExt(null, {
+			provider: "auto",
+			includeSynced: true,
+			autoFetchOnTrackStart: true,
+			sanitizeTitle: true,
+			maxLength: 32_000,
+		}),
+	],
+});
+
+manager.on("lyricsCreate", (player, track, res) => {
+	console.log(`[${player.guildId}] Lyrics loaded for ${track.title} via ${res.source} (${res.url})`);
+});
+
+manager.on("lyricsChange", (player, track, res) => {
+	if (res.current) {
+		console.log(`[${player.guildId}] ${res.current}`);
+	}
 });
 ```
 
-### 3. Component Architecture
+#### Standalone Usage (without `Player` / `PlayerManager`)
 
+You can call `ext.fetch()` directly with a minimal track-like object (`title`, optional `url`, `duration`, `metadata.author`,
+`metadata.isrc`) without starting a Discord bot or creating a `PlayerManager`:
+
+```ts
+import { lyricsExt } from "@ziplayer/extension";
+
+const lyrics = new lyricsExt(null, {
+	provider: "auto", // or pin "lastwave" | "lrcred" | "amll" | "lyricsdb" | "lrclib" | "lyricsovh"
+	includeSynced: true,
+	sanitizeTitle: true,
+});
+
+const result = await lyrics.fetch({
+	id: "EDt3rQxb_mU",
+	title: "Bad Boy",
+	url: "https://www.youtube.com/watch?v=EDt3rQxb_mU",
+	duration: 238,
+	metadata: {
+		author: "CASCADA",
+	},
+} as any);
+
+if (result) {
+	console.log(`Provider: ${result.provider} (${result.syncType})`);
+	console.log(`Source: ${result.source} - ${result.url}`);
+	console.log(result.text);
+	// Word-level lines (when available from LastWave, lrc.red, AMLL, or LyricsDB):
+	console.log(result.lines?.[0]?.words);
+}
 ```
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│   ZiPlayer      │    │  LavalinkExt     │    │  Lavalink v4    │
-│   Extension     │◄──►│  WebSocket       │◄──►│  Server         │
-│                 │    │  Handler         │    │                 │
-└─────────────────┘    └──────────────────┘    └─────────────────┘
-         │                       │                       │
-         ▼                       ▼                       ▼
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│   Player        │    │  Node Manager    │    │  WebSocket      │
-│   Manager       │    │  - Connection    │    │  Events         │
-│                 │    │  - Reconnection  │    │  - Ready        │
-└─────────────────┘    │  - Stats Update  │    │  - Stats        │
-                       └──────────────────┘    │  - PlayerUpdate │
-                                               │  - Events       │
-                                               └─────────────────┘
-```
+
+#### Credit & Attribution
+
+Every `LyricsResult` includes `source` (display name) and `url` (provider homepage). When displaying lyrics in your app or bot,
+credit the provider and link back to `result.url` wherever its data is shown (especially required by providers such as
+[lrc.red](https://lrc.red/)).
+
+| Provider (`provider`) | Credit (`source`) | Link (`url`)                   |
+| --------------------- | ----------------- | ------------------------------ |
+| `lastwave`            | `LastWave`        | `https://clashgram.org/`       |
+| `lrcred`              | `lrc.red`         | `https://lrc.red/`             |
+| `amll`                | `AMLL`            | `https://amll.dev/`            |
+| `lyricsdb`            | `LyricsDB`        | `https://lyricsdb.kollod.dev/` |
+| `lrclib`              | `LRCLIB`          | `https://lrclib.net/`          |
+| `lyricsovh`           | `Lyrics.ovh`      | `https://lyrics.ovh/`          |
+
+#### Options (`LyricsOptions`)
+
+- `provider`: `"auto" | LyricsProvider | LyricsProvider[]` (default: `"auto"`). `"auto"` tries providers in priority order; a
+  provider string selects only that provider; an array tries only its listed providers, in order.
+- `includeSynced`: `boolean` – Include synced LRC/TTML lyrics when available (default: `true`)
+- `autoFetchOnTrackStart`: `boolean` – Auto-fetch on `track.started` when attached to a player (default: `true`)
+- `sanitizeTitle`: `boolean` – Strip noisy suffixes like `(Official Video)`, `[Lyrics]`, `4K` (default: `true`)
+- `maxLength`: `number` – Maximum character length for `text` and `synced` (default: `32000`)
 
 ### voiceExt (Speech‑to‑Text)
 
@@ -212,6 +276,54 @@ new voiceExt(null, {
 ```
 
 If you pass a Discord.js `client`, the payload will include resolved `user` and `channel` objects when possible.
+
+### Lavalink Process Extension
+
+Use `lavalinkExt` when you need ZiPlayer to manage an external Lavalink JVM node. The extension starts, stops, and optionally
+restarts the Lavalink jar and forwards lifecycle events through the manager/player.
+
+```ts
+import { PlayerManager } from "ziplayer";
+import { lavalinkExt } from "@ziplayer/extension";
+
+const lavalink = new lavalinkExt(null, {
+	nodes: [
+		{
+			identifier: "locallavalink",
+			password: "youshallnotpass",
+			host: "localhost",
+			port: 2333,
+			secure: false,
+		},
+	],
+	client: client,
+	searchPrefix: "scsearch",
+});
+
+const manager = new PlayerManager({
+	extensions: ["lavalinkExt"],
+});
+```
+
+### 3. Component Architecture
+
+```
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│   ZiPlayer      │    │  LavalinkExt     │    │  Lavalink v4    │
+│   Extension     │◄──►│  WebSocket       │◄──►│  Server         │
+│                 │    │  Handler         │    │                 │
+└─────────────────┘    └──────────────────┘    └─────────────────┘
+         │                       │                       │
+         ▼                       ▼                       ▼
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│   Player        │    │  Node Manager    │    │  WebSocket      │
+│   Manager       │    │  - Connection    │    │  Events         │
+│                 │    │  - Reconnection  │    │  - Ready        │
+└─────────────────┘    │  - Stats Update  │    │  - Stats        │
+                       └──────────────────┘    │  - PlayerUpdate │
+                                               │  - Events       │
+                                               └─────────────────┘
+```
 
 ### Discord Rich Presence Extension
 

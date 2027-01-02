@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const createSearchAndPlayCases = require("../examples/net/cases/search-and-play");
+const createSearchAndPlayCases = require("../examples/15-cluster-mqtt/cases/search-and-play");
 
 test("play command reports a queued track without waiting for trackStart", async () => {
 	const replies = [];

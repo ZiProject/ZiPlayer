@@ -15,7 +15,6 @@
 		"sourceMap": true,
 		"allowSyntheticDefaultImports": true,
 		"experimentalDecorators": true,
-		"emitDecoratorMetadata": true,
 		"resolveJsonModule": true,
 		"paths": {
 			"googlevideo/sabr-stream": ["./node_modules/googlevideo/dist/src/exports/sabr-stream"],

@@ -39,7 +39,7 @@ await player.connect(voiceChannel);
 await player.play("Never Gonna Give You Up", userId);
 
 // Auto play & playlists
-player.queue.autoPlay(true);
+player.queue.autoPlay = true;
 await player.play("https://www.youtube.com/playlist?list=PL123", userId);`;
 
 const eventsCode = `player.on("willPlay", (player, track) => {

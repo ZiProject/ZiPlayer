@@ -4,16 +4,25 @@ import type { VideoFormatPreferences, AudioFormatPreferences } from "googlevideo
 
 import { Innertube, Log, UniversalCache, Platform, type Types } from "youtubei.js";
 import { createSabrStream, createSabrVideoStream } from "./utils/sabr-stream-factory.js";
-import { webStreamToNodeStream, calculateSeekBytes } from "./utils/stream-converter.js";
+import { webStreamToNodeStream } from "./utils/stream-converter.js";
 import { mintYouTubePoToken } from "./utils/youtube-botguard.js";
 import { Readable } from "stream";
 import { createPluginDebugLogger } from "./utils/debugLog.js";
-
+// import { Logger, LogLevel } from "googlevideo/utils";
+// Logger.getInstance().setLogLevels(LogLevel.ALL);
 /**
  * YouTube VM shim
  * This allows the SABR stream to execute YouTube's custom JavaScript for deciphering signatures and generating tokens
  */
 Platform.shim.eval = async (data: Types.BuildScriptResult) => new Function(data.output)();
+
+export interface YouTubeMusicMetadata {
+	title: string;
+	artists: string[];
+	artist?: string;
+	channel?: string;
+	source: "youtube_music" | "youtube";
+}
 
 export interface PluginOptions {
 	player?: Player;
@@ -22,7 +31,31 @@ export interface PluginOptions {
 	searchLimit?: number;
 	clientType?: Types.InnerTubeClient;
 	searchClientType?: Types.InnerTubeClient;
+	/**
+	 * Prefer direct format URL download over SABR when `false` is not set.
+	 * @default false
+	 */
 	preferYoutubei?: boolean;
+	/**
+	 * Downloads the non-live audio stream in the background while streaming to the player
+	 * as soon as the first chunk arrives. Enabled by default (`true`) to prevent mid-track
+	 * `ERR_STREAM_PREMATURE_CLOSE` interruptions without delaying playback start.
+	 * Set to `false` to disable background buffering.
+	 */
+	downloadFullStream?: boolean;
+	/**
+	 * Minimum bytes to buffer before returning the stream when `downloadFullStream` is enabled.
+	 * Defaults to `3145728` (3 MB), matching SABR's default audio high-water mark, so the player
+	 * receives a large first burst while the rest continues downloading in the background.
+	 */
+	initialBufferBytes?: number;
+	/**
+	 * If the upstream goes quiet for this many ms after data has started arriving (e.g. SABR finished
+	 * its fast initial burst and is waiting on `backoffTimeMs`) before `initialBufferBytes` is reached,
+	 * the stream is returned to the player right away with what is buffered, and the download keeps
+	 * going in the background. Defaults to `1500`. Set to `0` to disable.
+	 */
+	burstIdleMs?: number;
 	videoPreferences?: Partial<VideoFormatPreferences>;
 	audioPreferences?: Partial<AudioFormatPreferences>;
 	fallbackStream?: (track: Track) => Promise<StreamInfo>;
@@ -63,9 +96,19 @@ export class YouTubePlugin extends BasePlugin {
 	private client!: Innertube;
 	private ready: Promise<void>;
 	private player: Player | undefined;
+	private manager:
+		{ bus?: { logLine(level: "debug" | "warn" | "error", message: string, meta?: Record<string, unknown>): void } } | undefined;
 	private options: PluginOptions;
 	/** Used only when no `options.player` is bound; see debug(). */
 	private readonly fallbackDebugLogger: (message?: any, ...optionalParams: any[]) => void;
+	/** Optional resume/length hints keyed by raw upstream Readable so StreamInfo stays clean. */
+	private readonly streamResumeHints = new WeakMap<
+		Readable,
+		{
+			expectedLength?: number;
+			resumeFrom?: (offsetBytes: number, signal?: AbortSignal) => Promise<Readable>;
+		}
+	>();
 	/**
 	 * Creates a new YouTubePlugin instance.
 	 *
@@ -84,6 +127,13 @@ export class YouTubePlugin extends BasePlugin {
 		this.ready = this.init();
 	}
 
+	/** Binds the shared plugin instance to a manager for routed debug logging. */
+	bindManager(manager: {
+		bus?: { logLine(level: "debug" | "warn" | "error", message: string, meta?: Record<string, unknown>): void };
+	}): void {
+		this.manager = manager;
+	}
+
 	private async init(): Promise<void> {
 		this.client =
 			this.options.client ??
@@ -97,9 +147,17 @@ export class YouTubePlugin extends BasePlugin {
 	}
 
 	private debug(message?: any, ...optionalParams: any[]): void {
-		const tracer = this.player?.manager?.debugTracerInstance;
-		if (tracer) {
-			tracer.log("debug", "YouTubePlugin", message, ...optionalParams);
+		if (typeof this.options.debug === "function") {
+			this.fallbackDebugLogger(message, ...optionalParams);
+			return;
+		}
+		const text =
+			message === undefined ? ""
+			: typeof message === "string" ? message
+			: String(message);
+		const bus = this.manager?.bus ?? this.player?.bus;
+		if (bus) {
+			bus.logLine("debug", `[YouTubePlugin] ${text}`.trimEnd(), optionalParams.length ? { args: optionalParams } : undefined);
 			return;
 		}
 		this.fallbackDebugLogger(message, ...optionalParams);
@@ -110,37 +168,110 @@ export class YouTubePlugin extends BasePlugin {
 
 		throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
 	}
-	// LockupView feed items (YouTube Mix/"RD" watch_next_feed) only carry lightweight, UI-shaped
-	// data — duration in particular is buried in a thumbnail overlay badge and unreliable to scrape.
-	// This re-fetches full VideoInfo per id via getInfo() and builds the Track from its accurate
-	// `basic_info` (same shape used for the anchor track), matching what getRelatedTracks already does.
-	// Falls back to building from the lightweight feed item if the extra fetch fails for that id.
-	private async resolveFeedTrackViaFullInfo(
-		feedItem: any,
+	private isMusicBasicInfo(basicInfo: any): boolean {
+		const category = typeof basicInfo?.category === "string" ? basicInfo.category.trim().toLowerCase() : "";
+		return category === "music";
+	}
+
+	private async resolveFeedTracksWithMusicPriority(
+		feed: any[],
 		requestedBy: string,
-		options?: { listId?: string; fallbackToLightweight?: boolean },
-	): Promise<Track | null> {
-		const fallbackToLightweight = options?.fallbackToLightweight ?? true;
-		const id = [
-			feedItem?.id,
-			feedItem?.video_id,
-			feedItem?.videoId,
-			feedItem?.content_id,
-			feedItem?.identifier,
-			feedItem?.basic_info?.id,
-			feedItem?.basic_info?.video_id,
-			feedItem?.basic_info?.videoId,
-			feedItem?.basic_info?.content_id,
-		].find((v) => v !== undefined && v !== null && v !== "");
-		if (id) {
-			try {
-				const info: any = await this.client.getInfo(id, { client: this.options.searchClientType || "WEB" });
-				if (info?.basic_info) return this.buildTrack(info.basic_info, requestedBy, { playlist: options?.listId });
-			} catch (error) {
-				this.debug(`Falling back for ${id}:`, error);
-			}
+		options?: { listId?: string; fallbackToLightweight?: boolean; excludedIds?: Set<string> },
+	): Promise<Track[]> {
+		const resolved = await Promise.all(
+			feed.map(async (item: any) => {
+				const id = [
+					item?.id,
+					item?.video_id,
+					item?.videoId,
+					item?.content_id,
+					item?.identifier,
+					item?.basic_info?.id,
+					item?.basic_info?.video_id,
+					item?.basic_info?.videoId,
+					item?.basic_info?.content_id,
+				].find((v) => v !== undefined && v !== null && v !== "");
+				if (id && options?.excludedIds?.has(String(id))) return null;
+
+				if (id) {
+					try {
+						const info: any = await this.client.getInfo(id, { client: this.options.searchClientType || "WEB" });
+						if (info?.basic_info) {
+							return {
+								track: this.buildTrack(info.basic_info, requestedBy, { playlist: options?.listId }),
+								isMusic: this.isMusicBasicInfo(info.basic_info),
+							};
+						}
+					} catch (error) {
+						this.debug(`Falling back for ${id}:`, error);
+					}
+				}
+
+				if (options?.fallbackToLightweight ?? true) {
+					return {
+						track: this.buildTrack(item, requestedBy, { playlist: options?.listId }),
+						isMusic: false,
+					};
+				}
+				return null;
+			}),
+		);
+
+		const musicTracks: Track[] = [];
+		const otherTracks: Track[] = [];
+		for (const entry of resolved) {
+			if (!entry) continue;
+			if (entry.isMusic) musicTracks.push(entry.track);
+			else otherTracks.push(entry.track);
 		}
-		return fallbackToLightweight ? this.buildTrack(feedItem, requestedBy, { playlist: options?.listId }) : null;
+		return [...musicTracks, ...otherTracks];
+	}
+
+	private async getMusicUpNextTracks(
+		videoId: string,
+		requestedBy: string,
+		options?: {
+			listId?: string;
+			includeAnchor?: boolean;
+			excludedIds?: Set<string>;
+			excludedUrls?: Set<string>;
+			offset?: number;
+			limit?: number;
+		},
+	): Promise<Track[]> {
+		if (typeof (this.client as any)?.music?.getUpNext !== "function") {
+			return [];
+		}
+
+		try {
+			const upNext: any = await (this.client as any).music.getUpNext(videoId, true);
+			const contents: any[] = Array.isArray(upNext?.contents) ? upNext.contents : [];
+			const seenIds = new Set<string>();
+			const tracks: Track[] = [];
+
+			for (const item of contents) {
+				const rawId = item?.video_id ?? item?.id ?? item?.endpoint?.payload?.videoId;
+				const id = rawId ? String(rawId) : "";
+				if (!id || seenIds.has(id)) continue;
+				if (!options?.includeAnchor && id === videoId) continue;
+				if (options?.excludedIds?.has(id)) continue;
+
+				const track = this.buildTrack(item, requestedBy, { playlist: options?.listId });
+				if (options?.excludedUrls?.has(track.url)) continue;
+
+				seenIds.add(id);
+				tracks.push(track);
+			}
+
+			const offset = options?.offset ?? 0;
+			if (typeof options?.limit === "number") {
+				return tracks.slice(offset, offset + options.limit);
+			}
+			return offset > 0 ? tracks.slice(offset) : tracks;
+		} catch (error) {
+			this.debug(`YTMUSIC getUpNext failed for ${videoId}:`, error);
+			return [];
+		}
 	}
 
 	// Parses "mm:ss" / "h:mm:ss" duration strings (e.g. YouTube's PlaylistVideo.duration.text) into seconds.
@@ -165,6 +296,60 @@ export class YouTubePlugin extends BasePlugin {
 			}
 		}
 		return undefined;
+	}
+
+	private isMusicVideoItem(raw: any): boolean {
+		const musicType =
+			raw?.endpoint?.payload?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType ??
+			raw?.flex_columns?.[0]?.title?.endpoint?.payload?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig
+				?.musicVideoType;
+		return musicType === "MUSIC_VIDEO_TYPE_ATV" || musicType === "MUSIC_VIDEO_TYPE_OMV";
+	}
+
+	private async fetchYouTubeMusicItem(videoId: string): Promise<any | null> {
+		if (!videoId || typeof (this.client as any)?.music?.getUpNext !== "function") {
+			return null;
+		}
+		try {
+			const queue: any = await (this.client as any).music.getUpNext(videoId, false);
+			const contents = queue?.contents;
+			if (!contents) return null;
+
+			for (const node of contents) {
+				const item = node as { type?: string; primary?: unknown };
+				const candidate = (item?.type === "PlaylistPanelVideoWrapper" ? item.primary : item) as any;
+				const candidateId = candidate?.video_id ?? candidate?.id ?? candidate?.endpoint?.payload?.videoId;
+				if ((candidate?.type === "PlaylistPanelVideo" || candidateId) && String(candidateId) === videoId) {
+					return this.isMusicVideoItem(candidate) ? candidate : null;
+				}
+			}
+			return null;
+		} catch (error) {
+			this.debug(`YTMUSIC metadata lookup failed for ${videoId}:`, error);
+			return null;
+		}
+	}
+
+	private async searchYouTubeMusic(query: string, requestedBy: string): Promise<Track[]> {
+		if (typeof (this.client as any)?.music?.search !== "function") {
+			return [];
+		}
+		try {
+			const cleanQuery = query.replace(/^(?:youtube|yt):/i, "").trim();
+			const res: any = await (this.client as any).music.search(cleanQuery, { type: "song" });
+			const items: any[] = res?.songs?.contents ?? res?.contents ?? [];
+			const limit = this.options.searchLimit ?? 10;
+			const tracks: Track[] = [];
+			for (const item of items) {
+				if (tracks.length >= limit) break;
+				if (!item?.id && !item?.video_id) continue;
+				tracks.push(this.buildTrack(item, requestedBy));
+			}
+			return tracks;
+		} catch (error) {
+			this.debug(`YTMUSIC search failed for "${query}":`, error);
+			return [];
+		}
 	}
 
 	// Build a Track from various YouTube object shapes (search item, playlist item, watch_next feed, basic_info, info)
@@ -211,13 +396,44 @@ export class YouTubePlugin extends BasePlugin {
 			raw?.thumbnail?.[0]?.url,
 			raw?.thumbnail?.url,
 			raw?.thumbnail?.thumbnails?.[0]?.url,
+			raw?.thumbnail?.contents?.[0]?.url,
 			raw?.content_image?.image?.[0]?.url,
 			raw?.basic_info?.thumbnail?.[0]?.url,
 			raw?.basic_info?.thumbnail?.[raw?.basic_info?.thumbnail?.length - 1]?.url,
 			raw?.thumbnails?.[raw?.thumbnails?.length - 1]?.url,
 		);
 
-		const author = pickFirst(raw?.author?.name, raw?.author, raw?.channel?.name, raw?.owner?.name, raw?.basic_info?.author);
+		const rawArtists: string[] =
+			Array.isArray(raw?.artists) ?
+				raw.artists
+					.map((a: any) => (typeof a === "string" ? a.trim() : a?.name?.trim()))
+					.filter((name: unknown): name is string => typeof name === "string" && name.length > 0)
+			:	[];
+
+		const channel = pickFirst(
+			raw?.channel?.name,
+			raw?.owner?.name,
+			raw?.author?.name,
+			typeof raw?.author === "string" ? raw.author : undefined,
+			raw?.basic_info?.author,
+		);
+
+		const isMusic = Boolean(
+			this.isMusicVideoItem(raw) ||
+			raw?.type === "MusicResponsiveListItem" ||
+			(raw?.type !== "PlaylistPanelVideo" && rawArtists.length > 0),
+		);
+		const author = isMusic && rawArtists.length > 0 ? rawArtists.join(", ") : channel;
+		const musicMeta: YouTubeMusicMetadata | undefined =
+			isMusic ?
+				{
+					title: String(title),
+					artists: rawArtists,
+					...(rawArtists.length > 0 ? { artist: rawArtists.join(", ") } : {}),
+					...(channel ? { channel: String(channel) } : {}),
+					source: "youtube_music",
+				}
+			:	undefined;
 
 		const views = pickFirst(
 			raw?.view_count,
@@ -228,17 +444,6 @@ export class YouTubePlugin extends BasePlugin {
 		);
 
 		const url = pickFirst(raw?.url, id ? `https://www.youtube.com/watch?v=${id}` : undefined);
-
-		// this.debug("Track build:", {
-		// 	id: String(id),
-		// 	title: String(title),
-		// 	url: String(url),
-		// 	duration,
-		// 	thumbnail: thumb,
-		// 	requestedBy,
-		// 	source: this.name,
-		// 	metadata: raw.metadata,
-		// });
 
 		const isLive = Boolean(raw?.is_live ?? raw?.basic_info?.is_live ?? duration === 0);
 
@@ -253,6 +458,9 @@ export class YouTubePlugin extends BasePlugin {
 			isLive,
 			metadata: {
 				author,
+				...(channel ? { channel: String(channel) } : {}),
+				...(isMusic && rawArtists.length > 0 ? { artists: rawArtists } : {}),
+				...(musicMeta ? { music: musicMeta } : {}),
 				views,
 				isLive,
 				...(extra?.playlist ? { playlist: extra.playlist } : {}),
@@ -275,13 +483,7 @@ export class YouTubePlugin extends BasePlugin {
 		const q = (query || "").trim().toLowerCase();
 		const isUrl = q.startsWith("http://") || q.startsWith("https://");
 		if (isUrl) {
-			try {
-				const parsed = new URL(query);
-				const allowedHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"];
-				return allowedHosts.includes(parsed.hostname.toLowerCase());
-			} catch (e) {
-				return false;
-			}
+			return this.validate(query);
 		}
 
 		if (q.startsWith("youtube:") || q.startsWith("yt:")) return true;
@@ -308,6 +510,7 @@ export class YouTubePlugin extends BasePlugin {
 	validate(url: string): boolean {
 		try {
 			const parsed = new URL(url);
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
 			const allowedHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "m.youtube.com"];
 			return allowedHosts.includes(parsed.hostname.toLowerCase());
 		} catch (e) {
@@ -347,18 +550,39 @@ export class YouTubePlugin extends BasePlugin {
 					const anchorVideoId = this.extractVideoId(query);
 					if (anchorVideoId) {
 						try {
+							const musicMixTracks = await this.getMusicUpNextTracks(anchorVideoId, requestedBy, {
+								listId,
+								includeAnchor: true,
+							});
+							if (musicMixTracks.length > 0) {
+								const anchorIndex = musicMixTracks.findIndex((t) => t.id === anchorVideoId);
+								if (anchorIndex > 0) {
+									const [anchorTrack] = musicMixTracks.splice(anchorIndex, 1);
+									musicMixTracks.unshift(anchorTrack);
+								} else if (anchorIndex === -1) {
+									const anchorInfo: any = await this.client
+										.getBasicInfo(anchorVideoId, { client: this.options.searchClientType || "WEB" })
+										.catch(() => null);
+									if (anchorInfo?.basic_info) {
+										musicMixTracks.unshift(this.buildTrack(anchorInfo.basic_info, requestedBy));
+									}
+								}
+								return {
+									tracks: musicMixTracks,
+									playlist: { name: "YouTube Mix", url: query, thumbnail: musicMixTracks[0]?.thumbnail },
+								};
+							}
+
 							this.debug("Getting info for anchor video ID:", anchorVideoId);
 							const info: any = await this.client.getInfo(anchorVideoId, { client: this.options.searchClientType || "WEB" });
 							this.debug("Info:", info);
 							const feed: any[] = info?.watch_next_feed || [];
 							this.debug("Feed:", feed);
-							const tracks: Track[] = (
-								await Promise.all(
-									feed
-										.filter((tr: any) => tr?.content_type === "VIDEO")
-										.map((v: any) => this.resolveFeedTrackViaFullInfo(v, requestedBy, { listId })),
-								)
-							).filter((t: Track | null): t is Track => t !== null);
+							const tracks: Track[] = await this.resolveFeedTracksWithMusicPriority(
+								feed.filter((tr: any) => tr?.content_type === "VIDEO"),
+								requestedBy,
+								{ listId, excludedIds: new Set([anchorVideoId]) },
+							);
 							this.debug("Tracks:", tracks);
 							const { basic_info } = info;
 
@@ -380,18 +604,22 @@ export class YouTubePlugin extends BasePlugin {
 					const videos: any[] = playlist?.videos || playlist?.items || [];
 					const tracks: Track[] = videos.map((v: any) => this.buildTrack(v, requestedBy, { playlist: listId }));
 
-					return {
-						tracks,
-						playlist: {
-							name: playlist?.title || playlist?.metadata?.title || `Playlist ${listId}`,
-							url: query,
-							thumbnail: playlist?.thumbnails?.[0]?.url || playlist?.thumbnail?.url,
-						},
-					};
+					if (tracks.length > 0 || !this.extractVideoId(query)) {
+						return {
+							tracks,
+							playlist: {
+								name: playlist?.title || playlist?.metadata?.title || `Playlist ${listId}`,
+								url: query,
+								thumbnail: playlist?.thumbnails?.[0]?.url || playlist?.thumbnail?.url,
+							},
+						};
+					}
 				} catch {
-					const withoutList = query.replace(/[?&]list=[^&]+/, "").replace(/[?&]$/, "");
-					return await this.search(withoutList, requestedBy);
+					// fall back to single video search below
 				}
+				const fallbackUrl = new URL(query);
+				fallbackUrl.searchParams.delete("list");
+				return await this.search(fallbackUrl.toString(), requestedBy);
 			}
 
 			const videoId = this.extractVideoId(query);
@@ -399,7 +627,14 @@ export class YouTubePlugin extends BasePlugin {
 
 			if (videoId) {
 				try {
-					// Get the specific video info directly (fast basic_info lookup first)
+					// Prioritize YouTube Music queue metadata first, then fall back to standard YouTube client
+					const musicItem = await this.fetchYouTubeMusicItem(videoId);
+					if (musicItem) {
+						const track = this.buildTrack(musicItem, requestedBy);
+						this.debug("Track created (music):", track);
+						return { tracks: [track] };
+					}
+
 					const info: any =
 						(await this.client.getBasicInfo(videoId, { client: this.options.searchClientType || "WEB" }).catch(() => null)) ||
 						(await this.client.getInfo(videoId, { client: this.options.searchClientType || "WEB" }));
@@ -427,6 +662,12 @@ export class YouTubePlugin extends BasePlugin {
 
 		// Rest of the method for non-URL queries...
 		if (this.canHandle(query) === false) return { tracks: [] };
+
+		// Prioritize YouTube Music song search first, then fall back to standard video search
+		const musicTracks = await this.searchYouTubeMusic(query, requestedBy);
+		if (musicTracks.length > 0) {
+			return { tracks: musicTracks };
+		}
 
 		// Text search → return up to 10 video tracks
 		const res: any = await this.client.search(query, {
@@ -460,20 +701,26 @@ export class YouTubePlugin extends BasePlugin {
 		if (!listId) return [];
 
 		try {
-			// Attempt to handle dynamic Mix playlists via watch_next feed
+			// Attempt to handle dynamic Mix playlists via YTMUSIC upNext, falling back to watch_next feed
 			if (this.isMixListId(listId)) {
 				const anchorVideoId = this.extractVideoId(url);
 				if (anchorVideoId) {
 					try {
+						const musicMixTracks = await this.getMusicUpNextTracks(anchorVideoId, requestedBy, {
+							listId,
+							includeAnchor: true,
+						});
+						if (musicMixTracks.length > 0) {
+							return musicMixTracks;
+						}
+
 						const info: any = await this.client.getInfo(anchorVideoId, { client: this.options.searchClientType || "WEB" });
 						const feed: any[] = info?.watch_next_feed || [];
-						return (
-							await Promise.all(
-								feed
-									.filter((tr: any) => tr?.content_type === "VIDEO")
-									.map((v: any) => this.resolveFeedTrackViaFullInfo(v, requestedBy, { listId })),
-							)
-						).filter((t: Track | null): t is Track => t !== null);
+						return await this.resolveFeedTracksWithMusicPriority(
+							feed.filter((tr: any) => tr?.content_type === "VIDEO"),
+							requestedBy,
+							{ listId },
+						);
 					} catch {}
 				}
 			}
@@ -552,12 +799,27 @@ export class YouTubePlugin extends BasePlugin {
 						run: () => (this as any).downloadWithYoutubei?.(track, id, signal) ?? this.downloadWithDirectUrl(track, id, signal),
 					},
 				];
+		const downloadFullStream = this.options?.downloadFullStream ?? true;
 		let lastError: unknown;
 		for (let index = 0; index < downloads.length; index++) {
 			const download = downloads[index];
 			try {
 				this.debug(`🚀 Attempting ${download.name}`);
-				return await download.run();
+				const streamInfo = await download.run();
+				if (downloadFullStream && !isLive && streamInfo?.stream && Readable.isReadable(streamInfo.stream)) {
+					const expectedLength = Number((streamInfo.metadata as any)?.contentLength ?? 0) || undefined;
+					this.debug(`⬇️ Buffering audio stream in background for ${id} (expected ${expectedLength ?? "unknown"} bytes)...`);
+					streamInfo.stream = await this.createProgressiveBufferedStream(streamInfo.stream, id, signal, expectedLength);
+					const originalRecreate = streamInfo.recreate;
+					if (originalRecreate) {
+						streamInfo.recreate = async (position: number, recreateSignal?: AbortSignal) => {
+							const recreated = await originalRecreate(position, recreateSignal);
+							if (!Readable.isReadable(recreated)) return recreated;
+							return await this.createProgressiveBufferedStream(recreated, id, recreateSignal);
+						};
+					}
+				}
+				return streamInfo;
 			} catch (error) {
 				if (signal?.aborted) {
 					throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
@@ -583,6 +845,492 @@ export class YouTubePlugin extends BasePlugin {
 		}
 
 		throw lastError;
+	}
+
+	private async createProgressiveBufferedStream(
+		initialSource: Readable,
+		id: string,
+		signal?: AbortSignal,
+		fallbackExpectedLength?: number,
+	): Promise<Readable> {
+		if (signal?.aborted) {
+			if (!initialSource.destroyed) initialSource.destroy();
+			throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+		}
+		if (initialSource.errored) {
+			throw initialSource.errored;
+		}
+		if (initialSource.destroyed && !initialSource.readableEnded) {
+			throw new Error("Stream closed prematurely before download completed");
+		}
+
+		const hint = this.streamResumeHints?.get(initialSource);
+		const expectedLength = hint?.expectedLength ?? fallbackExpectedLength;
+		const resumeFrom = hint?.resumeFrom;
+		const maxResumeRetries = 5;
+		// Use a short stall timeout when Range-resume is supported, and 35s for SabrStream
+		// so normal YouTube backoffTimeMs (~20-30s) completes while genuine stalls still
+		// trigger recovery before the ~1 MB initial buffer (~65s) runs dry.
+		const stallTimeoutMs = resumeFrom ? 20_000 : 35_000;
+		const configuredInitialBytes = this.options?.initialBufferBytes;
+		const initialBufferBytes =
+			typeof configuredInitialBytes === "number" && Number.isFinite(configuredInitialBytes) && configuredInitialBytes > 0 ?
+				Math.floor(configuredInitialBytes)
+			:	3 * 1024 * 1024;
+		const configuredBurstIdle = this.options?.burstIdleMs;
+		const burstIdleMs =
+			typeof configuredBurstIdle === "number" && Number.isFinite(configuredBurstIdle) && configuredBurstIdle >= 0 ?
+				Math.floor(configuredBurstIdle)
+			:	1500;
+
+		const chunks: Buffer[] = [];
+		let currentSource: Readable = initialSource;
+		let chunkIndex = 0;
+		let totalBytes = 0;
+		let upstreamEnded = false;
+		let upstreamError: Error | null = null;
+		let outputDestroyed = false;
+		let canPush = false;
+		let initialSettled = false;
+		let resumeAttempts = 0;
+		let resuming = false;
+		let stallTimer: NodeJS.Timeout | null = null;
+		let burstTimer: NodeJS.Timeout | null = null;
+		// Diagnostics: timing of upstream data so stalls/backoff can be told apart from consumer-side closes.
+		const t0 = Date.now();
+		let lastDataAt = t0;
+		let dataEvents = 0;
+
+		let resolveInitial!: (stream: Readable) => void;
+		let rejectInitial!: (err: unknown) => void;
+		const initialPromise = new Promise<Readable>((resolve, reject) => {
+			resolveInitial = resolve;
+			rejectInitial = reject;
+		});
+
+		const detachSource = (src: Readable) => {
+			src.off("data", onData);
+			src.off("end", onEnd);
+			src.off("error", onError);
+			src.off("close", onClose);
+		};
+
+		const clearStallTimer = () => {
+			if (stallTimer) {
+				clearTimeout(stallTimer);
+				stallTimer = null;
+			}
+		};
+
+		const resetStallTimer = () => {
+			clearStallTimer();
+			if (outputDestroyed || upstreamEnded || upstreamError || resuming) return;
+			stallTimer = setTimeout(() => {
+				if (!outputDestroyed && !upstreamEnded && !upstreamError && !resuming) {
+					this.debug(`🐌 stall watchdog fired ${id} at ${totalBytes} bytes, idle=${Date.now() - lastDataAt}ms`);
+					tryResumeOrFail(new Error(`Upstream download stalled after ${stallTimeoutMs}ms`));
+				}
+			}, stallTimeoutMs);
+			stallTimer.unref?.();
+		};
+
+		const clearBurstTimer = () => {
+			if (burstTimer) {
+				clearTimeout(burstTimer);
+				burstTimer = null;
+			}
+		};
+
+		const cleanup = () => {
+			clearStallTimer();
+			clearBurstTimer();
+			detachSource(currentSource);
+			signal?.removeEventListener("abort", onAbort);
+		};
+
+		const logDebug = this.debug.bind(this);
+		const output = new Readable({
+			highWaterMark: 64 * 1024,
+			read() {
+				canPush = true;
+				flushToOutput();
+			},
+			destroy(err, callback) {
+				if (!upstreamEnded && initialSettled) {
+					const now = Date.now();
+					logDebug(
+						`⏹️ Output stream destroyed early for ${id}: downloaded ${totalBytes}/${expectedLength ?? "?"} bytes, consumed ${chunkIndex}/${chunks.length} chunks, upstreamEnded=${upstreamEnded}, t=${now - t0}ms, idleSinceLastData=${now - lastDataAt}ms, err=${err?.message ?? "none"}, srcFlowing=${currentSource.readableFlowing}, srcDestroyed=${currentSource.destroyed}`,
+					);
+				}
+				outputDestroyed = true;
+				chunks.length = 0;
+				cleanup();
+				if (!currentSource.destroyed) {
+					currentSource.destroy();
+				}
+				callback(err);
+			},
+		});
+
+		const flushToOutput = () => {
+			while (canPush && chunkIndex < chunks.length && !outputDestroyed) {
+				const chunk = chunks[chunkIndex];
+				// Release reference so GC can reclaim already-played chunks.
+				(chunks as (Buffer | undefined)[])[chunkIndex] = undefined;
+				chunkIndex++;
+				canPush = output.push(chunk);
+			}
+
+			if (chunkIndex >= chunks.length && !outputDestroyed) {
+				if (upstreamEnded) {
+					output.push(null);
+				} else if (upstreamError && !resuming) {
+					output.destroy(upstreamError);
+				}
+			}
+		};
+
+		const finalizeFailure = (err: unknown) => {
+			const errorObj = err instanceof Error ? err : new Error(String(err));
+			upstreamError = errorObj;
+			resuming = false;
+			cleanup();
+			if (!currentSource.destroyed) {
+				currentSource.destroy();
+			}
+			if (!initialSettled) {
+				initialSettled = true;
+				outputDestroyed = true;
+				chunks.length = 0;
+				rejectInitial(err);
+				return;
+			}
+			this.debug(`⚠️ Background audio download failed for ${id} at ${totalBytes} bytes:`, errorObj.message);
+			if (!outputDestroyed) {
+				output.destroy(errorObj);
+			}
+		};
+
+		const tryResumeOrFail = (err: unknown) => {
+			if (outputDestroyed || signal?.aborted || !resumeFrom || resumeAttempts >= maxResumeRetries) {
+				finalizeFailure(err);
+				return;
+			}
+
+			if (resuming) return;
+			resuming = true;
+			clearStallTimer();
+			const attempt = ++resumeAttempts;
+			const delayMs = 250 * attempt;
+			detachSource(currentSource);
+			if (!currentSource.destroyed) {
+				currentSource.destroy();
+			}
+
+			this.debug(
+				`⚠️ Background download interrupted for ${id} at ${totalBytes} bytes, resuming (${attempt}/${maxResumeRetries})...`,
+			);
+
+			setTimeout(() => {
+				if (outputDestroyed || signal?.aborted) {
+					finalizeFailure(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
+					return;
+				}
+				void resumeFrom(totalBytes, signal)
+					.then((nextSource) => {
+						if (outputDestroyed || signal?.aborted) {
+							if (!nextSource.destroyed) nextSource.destroy();
+							finalizeFailure(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
+							return;
+						}
+						resuming = false;
+						attachSource(nextSource);
+					})
+					.catch((resumeErr) => {
+						resuming = false;
+						tryResumeOrFail(resumeErr);
+					});
+			}, delayMs);
+		};
+
+		const onData = (chunk: Buffer | Uint8Array | string) => {
+			if (outputDestroyed) return;
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			if (buf.length === 0) return;
+			resetStallTimer();
+			const nowData = Date.now();
+			dataEvents++;
+			// Log every chunk for the first 20, then only gaps >= 2s or every ~1 MB.
+			const gap = nowData - lastDataAt;
+			if (dataEvents <= 20 || gap >= 2000 || Math.floor((totalBytes + buf.length) / 1048576) > Math.floor(totalBytes / 1048576)) {
+				this.debug(`📦 ${id} +${buf.length}B total=${totalBytes + buf.length} gap=${gap}ms t=${nowData - t0}ms`);
+			}
+			lastDataAt = nowData;
+			chunks.push(buf);
+			totalBytes += buf.length;
+
+			if (!initialSettled) {
+				if (totalBytes >= initialBufferBytes) {
+					initialSettled = true;
+					clearBurstTimer();
+					this.debug(
+						`▶️ Initial buffer ready for ${id} (${totalBytes} bytes, ${chunks.length} chunks, t=${nowData - t0}ms), continuing download in background`,
+					);
+					resolveInitial(output);
+				} else if (burstIdleMs > 0) {
+					// SABR's fast burst can end before initialBufferBytes (then it waits on backoffTimeMs).
+					// If upstream goes quiet, hand the stream to the player now and keep downloading in background.
+					clearBurstTimer();
+					burstTimer = setTimeout(() => {
+						burstTimer = null;
+						if (initialSettled || outputDestroyed || upstreamEnded || upstreamError) return;
+						initialSettled = true;
+						this.debug(
+							`▶️ Fast burst ended for ${id} (upstream idle ${burstIdleMs}ms, ${totalBytes}/${initialBufferBytes} bytes, ${chunks.length} chunks, t=${Date.now() - t0}ms), returning stream, continuing download in background`,
+						);
+						resolveInitial(output);
+						flushToOutput();
+					}, burstIdleMs);
+					burstTimer.unref?.();
+				}
+			}
+
+			flushToOutput();
+		};
+
+		const onEnd = () => {
+			this.debug(`🔚 upstream end ${id}: total=${totalBytes} expected=${expectedLength ?? "?"} t=${Date.now() - t0}ms`);
+			if (expectedLength && expectedLength > 0 && totalBytes > 0 && totalBytes < expectedLength) {
+				tryResumeOrFail(new Error(`Stream ended prematurely (${totalBytes}/${expectedLength} bytes)`));
+				return;
+			}
+			upstreamEnded = true;
+			cleanup();
+			if (!initialSettled) {
+				initialSettled = true;
+				if (totalBytes === 0) {
+					outputDestroyed = true;
+					rejectInitial(new Error("Downloaded stream is empty"));
+					return;
+				}
+				resolveInitial(output);
+			}
+			this.debug(`✅ Background audio download complete for ${id} (${totalBytes} bytes)`);
+			flushToOutput();
+		};
+
+		const onError = (err: Error) => {
+			this.debug(
+				`❗ upstream error ${id} at ${totalBytes} bytes, t=${Date.now() - t0}ms, idle=${Date.now() - lastDataAt}ms: ${err?.message}`,
+			);
+			tryResumeOrFail(err);
+		};
+
+		const onClose = () => {
+			this.debug(
+				`🔒 upstream close ${id} at ${totalBytes} bytes, t=${Date.now() - t0}ms, ended=${upstreamEnded}, err=${upstreamError?.message ?? "none"}, resuming=${resuming}`,
+			);
+			if (!upstreamEnded && !upstreamError && !resuming) {
+				tryResumeOrFail(new Error("Stream closed prematurely before download completed"));
+			}
+		};
+
+		const onAbort = () => {
+			const reason = signal?.reason ?? new DOMException("The operation was aborted", "AbortError");
+			this.debug(
+				`🛑 signal abort ${id} at ${totalBytes} bytes, t=${Date.now() - t0}ms, initialSettled=${initialSettled}`,
+				reason,
+			);
+			finalizeFailure(reason);
+		};
+
+		const attachSource = (src: Readable) => {
+			currentSource = src;
+			src.on("data", onData);
+			src.once("end", onEnd);
+			src.once("error", onError);
+			src.once("close", onClose);
+			resetStallTimer();
+		};
+
+		attachSource(initialSource);
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		return await initialPromise;
+	}
+
+	/**
+	 * Fetches a direct googlevideo URL in bounded HTTP Range chunks (2 MB) to avoid
+	 * single-GET throttling (~30 KB/s) while respecting stream backpressure and aborts.
+	 */
+	private async createChunkedDirectStream(
+		directUrl: string,
+		initialPoToken: string,
+		id: string,
+		expectedLengthHint: number | undefined,
+		highWaterMark: number,
+		signal?: AbortSignal,
+	): Promise<{ stream: Readable; totalLength?: number } | null> {
+		const chunkBytes = 2 * 1024 * 1024;
+		const separator = directUrl.includes("?") ? "&" : "?";
+		let currentPoToken = initialPoToken;
+
+		const buildUrl = (pot: string) => `${directUrl}${separator}pot=${encodeURIComponent(pot)}`;
+		const firstRangeEnd =
+			expectedLengthHint && expectedLengthHint > 0 ? Math.min(chunkBytes - 1, expectedLengthHint - 1) : chunkBytes - 1;
+
+		const firstResponse = await fetch(buildUrl(currentPoToken), {
+			signal,
+			headers: {
+				"User-Agent": "Mozilla/5.0",
+				Accept: "*/*",
+				Range: `bytes=0-${firstRangeEnd}`,
+			},
+		});
+
+		if (!firstResponse.ok || !firstResponse.body) return null;
+
+		if (firstResponse.status !== 206) {
+			const nodeStream = await webStreamToNodeStream(firstResponse.body, highWaterMark, 0, signal);
+			const totalLength = Number(firstResponse.headers.get("content-length") ?? expectedLengthHint ?? 0) || undefined;
+			return { stream: nodeStream, totalLength };
+		}
+
+		const contentRange = firstResponse.headers.get("content-range");
+		const totalMatch = contentRange?.match(/\/(\d+)$/);
+		const totalLength = (totalMatch ? Number(totalMatch[1]) : 0) || expectedLengthHint || undefined;
+
+		let closed = false;
+		let activeController: AbortController | null = null;
+		let resumeRead: (() => void) | null = null;
+
+		const onAbort = () => {
+			closed = true;
+			activeController?.abort(signal?.reason);
+			if (resumeRead) {
+				const fn = resumeRead;
+				resumeRead = null;
+				fn();
+			}
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		const output = new Readable({
+			highWaterMark,
+			read() {
+				if (resumeRead) {
+					const fn = resumeRead;
+					resumeRead = null;
+					fn();
+				}
+			},
+			destroy(err, callback) {
+				closed = true;
+				signal?.removeEventListener("abort", onAbort);
+				activeController?.abort();
+				if (resumeRead) {
+					const fn = resumeRead;
+					resumeRead = null;
+					fn();
+				}
+				callback(err);
+			},
+		});
+
+		const waitForDrain = () =>
+			new Promise<void>((resolve) => {
+				if (closed) {
+					resolve();
+					return;
+				}
+				resumeRead = resolve;
+			});
+
+		const pumpBody = async (body: ReadableStream<Uint8Array>): Promise<number> => {
+			const reader = body.getReader();
+			let bytesRead = 0;
+			try {
+				while (!closed) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (!value || value.length === 0) continue;
+					bytesRead += value.length;
+					if (!output.push(Buffer.from(value)) && !closed) {
+						await waitForDrain();
+					}
+				}
+			} finally {
+				try {
+					await reader.cancel();
+				} catch {}
+				try {
+					reader.releaseLock();
+				} catch {}
+			}
+			return bytesRead;
+		};
+
+		void (async () => {
+			try {
+				let offset = await pumpBody(firstResponse.body!);
+				let tokenRefreshed = false;
+
+				while (!closed && (totalLength === undefined || offset < totalLength)) {
+					const end = totalLength !== undefined ? Math.min(offset + chunkBytes - 1, totalLength - 1) : offset + chunkBytes - 1;
+					const controller = new AbortController();
+					activeController = controller;
+					const onOuterAbort = () => controller.abort(signal?.reason);
+					signal?.addEventListener("abort", onOuterAbort, { once: true });
+
+					let res: Response;
+					try {
+						res = await fetch(buildUrl(currentPoToken), {
+							signal: controller.signal,
+							headers: {
+								"User-Agent": "Mozilla/5.0",
+								Accept: "*/*",
+								Range: `bytes=${offset}-${end}`,
+							},
+						});
+					} finally {
+						signal?.removeEventListener("abort", onOuterAbort);
+						if (activeController === controller) activeController = null;
+					}
+
+					if (res.status === 403 && !tokenRefreshed && !closed) {
+						tokenRefreshed = true;
+						currentPoToken = await mintYouTubePoToken(id, signal);
+						continue;
+					}
+
+					if (res.status === 416) {
+						break;
+					}
+
+					if (!res.ok || !res.body) {
+						throw new Error(`Failed to fetch direct range chunk (HTTP ${res.status})`);
+					}
+
+					tokenRefreshed = false;
+					const chunkRead = await pumpBody(res.body);
+					if (chunkRead === 0) break;
+					offset += chunkRead;
+					if (res.status !== 206) break;
+				}
+
+				if (!closed) {
+					output.push(null);
+				}
+			} catch (err) {
+				if (!closed && !output.destroyed) {
+					output.destroy(err as Error);
+				}
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
+			}
+		})();
+
+		return { stream: output, totalLength };
 	}
 
 	private async downloadWithDirectUrl(track: Track, id: string, signal?: AbortSignal): Promise<StreamInfo> {
@@ -616,68 +1364,43 @@ export class YouTubePlugin extends BasePlugin {
 
 				if (!directUrl) continue;
 
-				const separator = directUrl.includes("?") ? "&" : "?";
-				const audioStreamingURL = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
+				const expectedLengthHint = Number((format as any).content_length ?? (format as any).contentLength ?? 0) || undefined;
+				const chunked = await this.createChunkedDirectStream(directUrl, poToken, id, expectedLengthHint, 64 * 1024, signal);
+				if (!chunked || !Readable.isReadable(chunked.stream)) continue;
 
-				const response = await fetch(audioStreamingURL, {
-					signal,
-					headers: {
-						"User-Agent": "Mozilla/5.0",
-						Accept: "*/*",
+				const expectedLength = chunked.totalLength ?? expectedLengthHint;
+				this.streamResumeHints?.set(chunked.stream, {
+					expectedLength,
+					resumeFrom: async (offsetBytes: number, resumeSignal?: AbortSignal) => {
+						const nextPoToken = await mintYouTubePoToken(id, resumeSignal);
+						const separator = directUrl.includes("?") ? "&" : "?";
+						const resumeUrl = `${directUrl}${separator}pot=${encodeURIComponent(nextPoToken)}`;
+						const resumeResponse = await fetch(resumeUrl, {
+							signal: resumeSignal,
+							headers: {
+								"User-Agent": "Mozilla/5.0",
+								Accept: "*/*",
+								Range: `bytes=${offsetBytes}-`,
+							},
+						});
+						if (!resumeResponse.ok || !resumeResponse.body) {
+							throw new Error(`Failed to resume direct audio stream (HTTP ${resumeResponse.status})`);
+						}
+						const bytesToSkip = resumeResponse.status === 206 ? 0 : offsetBytes;
+						return await webStreamToNodeStream(resumeResponse.body, 64 * 1024, bytesToSkip, resumeSignal);
 					},
 				});
 
-				if (!response.ok || !response.body) continue;
-
-				const nodeStream = await webStreamToNodeStream(response.body, 64 * 1024, 0, signal);
-				if (!Readable.isReadable(nodeStream)) continue;
-
 				this.debug(`✅ Direct format audio download successful with client ${clientType}`);
 				return {
-					stream: nodeStream,
+					stream: chunked.stream,
 					type: "arbitrary",
 					position: 0,
 					metadata: {
 						...track.metadata,
 						itag: format.itag,
 						mime: (format as any).mime_type ?? (format as any).mimeType,
-						contentLength: (format as any).content_length ?? (format as any).contentLength,
-					},
-					recreate: async (position: number, recreateSignal?: AbortSignal) => {
-						const startTimeMs =
-							typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
-						try {
-							const recreateResult = await createSabrStream(
-								id,
-								this.client,
-								{
-									audioPreferences: {
-										preferredAudioCodec: "opus" as const,
-										...this.options?.audioPreferences,
-									},
-									enabledTrackTypes: EnabledTrackTypes.AUDIO_ONLY,
-									startTimeMs,
-								},
-								recreateSignal,
-							);
-							return recreateResult.stream;
-						} catch {
-							const seekBytes = calculateSeekBytes(startTimeMs ?? 0, ((format as any).bitrate ?? 128000) / 1000);
-							const poToken = await mintYouTubePoToken(id, recreateSignal);
-							const separator = directUrl.includes("?") ? "&" : "?";
-							const audioStreamingURL = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
-							const response = await fetch(audioStreamingURL, {
-								signal: recreateSignal,
-								headers: {
-									"User-Agent": "Mozilla/5.0",
-									Accept: "*/*",
-									...(seekBytes > 0 ? { Range: `bytes=${seekBytes}-` } : {}),
-								},
-							});
-							if (!response.ok || !response.body) throw new Error("Failed to recreate direct audio stream");
-							const bytesToSkip = response.status === 206 ? 0 : seekBytes;
-							return await webStreamToNodeStream(response.body, 64 * 1024, bytesToSkip, recreateSignal);
-						}
+						contentLength: expectedLength,
 					},
 				};
 			} catch (err) {
@@ -713,6 +1436,7 @@ export class YouTubePlugin extends BasePlugin {
 			recreate: async (position: number, recreateSignal?: AbortSignal) => {
 				const startTimeMs =
 					typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
+				this.debug(`🔁 Recreating SABR audio stream for ${id} at ${startTimeMs ?? 0}ms`);
 				const recreateResult = await createSabrStream(
 					id,
 					this.client,
@@ -803,23 +1527,40 @@ export class YouTubePlugin extends BasePlugin {
 			// we cannot fetch related videos reliably.
 			return [];
 		}
-		this.debug("Getting info for video ID:", videoId);
-		const info: any = await this.client.getInfo(videoId, { client: this.options.searchClientType || "WEB" });
-		const related: any[] = info?.watch_next_feed || [];
-		this.debug("Found related videos:", related.length);
 		const offset = opts?.offset ?? 0;
 		const limit = opts?.limit ?? this.options.searchLimit ?? 10;
 
 		const historyUrls = new Set((opts.history ?? []).map((t) => t.url));
-		const relatedfilter = related.filter((tr: any) => tr?.content_type === "VIDEO" && !historyUrls.has(tr?.url));
+		const excludedIds = new Set<string>([videoId]);
+		for (const h of opts.history ?? []) {
+			if (h?.id) excludedIds.add(String(h.id));
+			const hId = h?.url ? this.extractVideoId(h.url) : null;
+			if (hId) excludedIds.add(hId);
+		}
 
-		return (
-			await Promise.all(
-				relatedfilter
-					.slice(offset, offset + limit)
-					.map((v: any) => this.resolveFeedTrackViaFullInfo(v, "auto", { fallbackToLightweight: false })),
-			)
-		).filter((t: Track | null): t is Track => t !== null);
+		const musicRelated = await this.getMusicUpNextTracks(videoId, "auto", {
+			includeAnchor: false,
+			excludedIds,
+			excludedUrls: historyUrls,
+			offset,
+			limit,
+		});
+		if (musicRelated.length > 0) {
+			return musicRelated;
+		}
+
+		this.debug("Getting info for video ID:", videoId);
+		const info: any = await this.client.getInfo(videoId, { client: this.options.searchClientType || "WEB" });
+		const related: any[] = info?.watch_next_feed || [];
+		this.debug("Found related videos:", related.length);
+
+		const relatedfilter = related.filter((tr: any) => tr?.content_type === "VIDEO" && !historyUrls.has(tr?.url));
+		const prioritized = await this.resolveFeedTracksWithMusicPriority(relatedfilter, "auto", {
+			fallbackToLightweight: false,
+			excludedIds,
+		});
+
+		return prioritized.slice(offset, offset + limit);
 	}
 
 	/**
@@ -997,21 +1738,10 @@ export class YouTubePlugin extends BasePlugin {
 
 				if (!directUrl) continue;
 
-				const separator = directUrl.includes("?") ? "&" : "?";
-				const videoUrl = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
-
-				const response = await fetch(videoUrl, {
-					signal,
-					headers: {
-						"User-Agent": "Mozilla/5.0",
-						Accept: "*/*",
-					},
-				});
-
-				if (!response.ok || !response.body) continue;
-
-				const nodeStream = await webStreamToNodeStream(response.body, 256 * 1024, 0, signal);
-				if (!Readable.isReadable(nodeStream)) continue;
+				const expectedLengthHint = Number((format as any).content_length ?? (format as any).contentLength ?? 0) || undefined;
+				const chunked = await this.createChunkedDirectStream(directUrl, poToken, id, expectedLengthHint, 256 * 1024, signal);
+				if (!chunked || !Readable.isReadable(chunked.stream)) continue;
+				const nodeStream = chunked.stream;
 
 				return {
 					stream: nodeStream,
@@ -1021,7 +1751,7 @@ export class YouTubePlugin extends BasePlugin {
 						...track.metadata,
 						itag: format.itag,
 						mime: (format as any).mime_type ?? (format as any).mimeType,
-						contentLength: (format as any).content_length ?? (format as any).contentLength,
+						contentLength: chunked.totalLength ?? expectedLengthHint,
 						mediaType: "video",
 					},
 					destroy: () => {
@@ -1034,42 +1764,25 @@ export class YouTubePlugin extends BasePlugin {
 					recreate: async (position: number, recreateSignal?: AbortSignal) => {
 						const startTimeMs =
 							typeof position === "number" && Number.isFinite(position) && position > 0 ? Math.floor(position) : undefined;
-						try {
-							const res = await createSabrVideoStream(
-								id,
-								this.client,
-								{
-									videoPreferences: {
-										quality: "1080p",
-										preferredVideoCodec: "h264" as const,
-										...this.options?.videoPreferences,
-									},
-									audioPreferences: {
-										preferredAudioCodec: "opus" as const,
-										...this.options?.audioPreferences,
-									},
-									startTimeMs,
-								} as any,
-								recreateSignal,
-							);
-							return res.stream;
-						} catch {
-							const seekBytes = calculateSeekBytes(startTimeMs ?? 0, ((format as any).bitrate ?? 2500000) / 1000);
-							const poToken = await mintYouTubePoToken(id, recreateSignal);
-							const separator = directUrl.includes("?") ? "&" : "?";
-							const videoUrl = `${directUrl}${separator}pot=${encodeURIComponent(poToken)}`;
-							const response = await fetch(videoUrl, {
-								signal: recreateSignal,
-								headers: {
-									"User-Agent": "Mozilla/5.0",
-									Accept: "*/*",
-									...(seekBytes > 0 ? { Range: `bytes=${seekBytes}-` } : {}),
+
+						const res = await createSabrVideoStream(
+							id,
+							this.client,
+							{
+								videoPreferences: {
+									quality: "1080p",
+									preferredVideoCodec: "h264" as const,
+									...this.options?.videoPreferences,
 								},
-							});
-							if (!response.ok || !response.body) throw new Error("Failed to recreate direct video stream");
-							const bytesToSkip = response.status === 206 ? 0 : seekBytes;
-							return await webStreamToNodeStream(response.body, 256 * 1024, bytesToSkip, recreateSignal);
-						}
+								audioPreferences: {
+									preferredAudioCodec: "opus" as const,
+									...this.options?.audioPreferences,
+								},
+								startTimeMs,
+							} as any,
+							recreateSignal,
+						);
+						return res.stream;
 					},
 				};
 			} catch (err) {
@@ -1122,17 +1835,20 @@ export class YouTubePlugin extends BasePlugin {
 	private extractVideoId(input: string): string | null {
 		try {
 			const u = new URL(input);
-			const allowedShortHosts = ["youtu.be"];
+			const host = u.hostname.toLowerCase();
+			const allowedShortHosts = ["youtu.be", "www.youtu.be"];
 			const allowedLongHosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"];
-			if (allowedShortHosts.includes(u.hostname)) {
+			if (allowedShortHosts.includes(host)) {
 				return u.pathname.split("/").filter(Boolean)[0] || null;
 			}
-			if (allowedLongHosts.includes(u.hostname)) {
-				// watch?v=, shorts/, embed/
-				if (u.searchParams.get("v")) return u.searchParams.get("v");
-				const path = u.pathname;
-				if (path.startsWith("/shorts/")) return path.replace("/shorts/", "");
-				if (path.startsWith("/embed/")) return path.replace("/embed/", "");
+			if (allowedLongHosts.includes(host)) {
+				// watch?v=, shorts/, embed/, live/
+				const v = u.searchParams.get("v");
+				if (v) return v;
+				const segments = u.pathname.split("/").filter(Boolean);
+				if (segments.length >= 2 && ["shorts", "embed", "live", "v"].includes(segments[0])) {
+					return segments[1] || null;
+				}
 			}
 			return null;
 		} catch {

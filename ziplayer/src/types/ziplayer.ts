@@ -1,30 +1,33 @@
 import { Readable } from "stream";
-import { Player } from "../structures/Player";
-import type { PlayerManager } from "../structures/PlayerManager";
+import type { Player } from "../player/Player";
+import type { PlayerManager } from "../player/PlayerManager";
 import type { AudioFilter } from "./filter";
 import type { SourcePluginLike } from "./plugin";
 import type { AudioResource, StreamType } from "@discordjs/voice";
 import type { PlayerDebugLevel } from "./debug";
+import type { FlowPatcher } from "../flows";
 
 export enum PlaybackMode {
 	NATIVE = "native",
 	REMOTE = "remote",
 	FORWARD = "forward",
 }
+
 /**
  * Represents a music track with metadata and streaming information.
  */
-export type TrackRequester = string | object;
+export type Requester = string | object;
+/** @deprecated Use `Requester` instead. */
+export type TrackRequester = Requester;
 
 export interface Track {
 	id: string;
 	title: string;
 	url: string;
-	duration: number;
-	thumbnail?: string;
-	/** User object or identifier who requested this track. */
-	requestedBy: TrackRequester;
 	source: string;
+	duration?: number;
+	thumbnail?: string;
+	requestedBy?: Requester;
 	metadata?: Record<string, any>;
 	isLive?: boolean;
 	author?: string;
@@ -40,15 +43,8 @@ export interface SearchResult {
 		thumbnail?: string;
 	} | null;
 	query?: string;
-	score?: SearchScore;
 	source?: string;
-}
-
-export interface SearchScore {
-	score: number;
-	reason: string;
-	matchedBy: "url" | "title" | "partial" | "none" | "playlist";
-	exactMatch: boolean;
+	requestedBy?: Requester;
 }
 
 /**
@@ -74,6 +70,10 @@ export interface RawStreamInfo {
 	 */
 	cacheable?: boolean;
 	remote?: boolean;
+	/** True when this stream was produced by StreamController's FFmpeg pipeline. */
+	ffmpegManaged?: boolean;
+	/** Runtime volume setter for FFmpeg-managed streams when `inlineVolume: false`. */
+	setVolume?: (gain: number) => Promise<void> | void;
 	handle?: {
 		play(): Promise<void>;
 		stop(): Promise<void>;
@@ -82,13 +82,10 @@ export interface RawStreamInfo {
 		seek(position: number): Promise<void>;
 		setVolume(volume: number): Promise<void>;
 		destroy(): Promise<void>;
+		getPosition?: () => number;
 	};
 }
 
-/**
- * Normalized streaming information for audio playback.
- * Guaranteed to have `track`, `streamType`, and `destroy`.
- */
 export interface StreamInfo extends RawStreamInfo {
 	stream?: Readable;
 	track?: Track;
@@ -98,53 +95,6 @@ export interface StreamInfo extends RawStreamInfo {
 	/** @deprecated Use streamType */
 	type?: "webm/opus" | "ogg/opus" | "arbitrary" | "url" | string;
 	destroy?: () => void | Promise<void>;
-}
-
-export function inferStreamType(info: Partial<RawStreamInfo>): StreamType {
-	if (info.streamType) return info.streamType;
-	if (info.inputType) return info.inputType;
-	const t = typeof info.type === "string" ? info.type.toLowerCase() : "";
-	if (t === "webm/opus") return "webm/opus" as StreamType;
-	if (t === "ogg/opus") return "ogg/opus" as StreamType;
-	if (t === "opus") return "opus" as StreamType;
-	if (t === "raw") return "raw" as StreamType;
-	return "arbitrary" as StreamType;
-}
-
-export function normalizeStreamInfo(requestedTrack: Track, info: RawStreamInfo): StreamInfo {
-	const streamType = info.streamType ?? info.inputType ?? (info.type as StreamType) ?? inferStreamType(info);
-	if (String(streamType).toLowerCase() === "raw") {
-		throw new TypeError("Raw audio input is unsupported; provide encoded audio");
-	}
-	const defaultDestroy = () => {
-		if (info.stream && !info.stream.destroyed && typeof info.stream.destroy === "function") {
-			try {
-				info.stream.destroy();
-			} catch {}
-		}
-		if (info.handle && typeof (info.handle as any).destroy === "function") {
-			try {
-				void (info.handle as any).destroy();
-			} catch {}
-		}
-	};
-	const destroy =
-		typeof info.destroy === "function" ?
-			() => {
-				try {
-					void info.destroy!();
-				} catch {}
-				defaultDestroy();
-			}
-		:	defaultDestroy;
-	return {
-		...info,
-		track: info.track ?? requestedTrack,
-		streamType,
-		inputType: info.inputType ?? streamType,
-		type: info.type ?? (streamType as string),
-		destroy,
-	};
 }
 
 export interface TrackMiddlewareContext {
@@ -179,7 +129,7 @@ export interface PlayerOptions {
 	pauseOnEmpty?: boolean;
 	leaveTimeout?: number;
 	volume?: number;
-	quality?: "high" | "low";
+	quality?: "high" | "low" | (string & {});
 	selfDeaf?: boolean;
 	selfMute?: boolean;
 	group?: string;
@@ -192,12 +142,21 @@ export interface PlayerOptions {
 		interrupt?: boolean;
 		volume?: number;
 		maxTimeTts?: number;
+		mode?: "pause" | "priority";
+		backgroundVolume?: number;
+		/** Ducking ramp in ms (default 300). */
+		fadeMs?: number;
+		/** @deprecated use `fadeMs` */
+		FadeMs?: number;
 	};
 	extensions?: any[] | string[];
 	filters?: (string | AudioFilter)[];
 	lowPerformance?: boolean;
-	preload?: { enabled?: boolean; autoDisableInLowPerformance?: boolean };
-	crossfade?: { enabled?: boolean; autoEnable?: boolean; autoDisableInLowPerformance?: boolean; durationMs?: number };
+	preload?: { enabled?: boolean };
+	/** Ramp lengths in ms for `setVolume` (default 400) and `skip` (default 500). `0` changes instantly. */
+	fade?: { volumeMs?: number; skipMs?: number };
+	crossfade?: { enabled?: boolean; autoEnable?: boolean; durationMs?: number };
+	/** @deprecated Will be removed in a future version. Use `crossfade` instead. */
 	smartTransition?: {
 		enabled?: boolean;
 		genreAware?: boolean;
@@ -213,21 +172,20 @@ export interface PlayerOptions {
 		maxRetries?: number;
 		retryDelayMs?: number;
 		stuckTimeoutMs?: number;
-		reusePreloadFirst?: boolean;
-		reduceQualityOnRetry?: boolean;
 		controlledSkipThreshold?: number;
 	};
+	/** @deprecated Will be removed in a future version. */
 	loudnessNormalization?: {
 		enabled?: boolean;
 		targetLUFS?: number;
 		maxBoostDb?: number;
 		maxCutDb?: number;
 		limiterCeiling?: number;
-		autoDisableInLowPerformance?: boolean;
 	};
 	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
 	maxStreamStore?: number;
 }
+export type FlowPatchFn = (f: FlowPatcher) => void;
 
 export interface PlayerManagerOptions {
 	plugins?: SourcePluginLike[];
@@ -238,7 +196,8 @@ export interface PlayerManagerOptions {
 	enableSearchCache?: boolean;
 	enableStatsCollection?: boolean;
 	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
-	debugLevel?: PlayerDebugLevel | "info";
+	debugLevel?: boolean | PlayerDebugLevel | "info";
+	flows?: Record<string, FlowPatchFn>;
 }
 
 export interface ProgressBarOptions {
@@ -253,7 +212,7 @@ export interface ProgressBarOptions {
 
 export interface SaveOptions {
 	filename?: string;
-	quality?: "high" | "low";
+	quality?: "high" | "low" | (string & {});
 	timeout?: number;
 	signal?: AbortSignal;
 	metadata?: Record<string, any>;
@@ -330,7 +289,9 @@ export interface StreamSlot {
 	loadPromise: Promise<void> | null;
 }
 
-export type LoopMode = "off" | "track" | "queue";
+export type LoopMode = "off" | "track" | "queue" | "autoplay";
+/** Accepted by `player.loop()`: a mode name or its number (0 off, 1 track, 2 queue, 3 autoplay). */
+export type LoopModeInput = LoopMode | number;
 
 export interface PlayerSession {
 	guildId: string;
@@ -352,7 +313,7 @@ export interface PlayerRuntimeState {
 
 export interface PlayOptions {
 	/** User object or identifier who requested playback. Track metadata preserves the supplied value. */
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	/** Guild voice channel to connect to automatically before playback. */
 	voiceChannel?: VoiceChannel;
 	/** Target plugin or list of plugins to search/play from. */
@@ -364,7 +325,7 @@ export interface PlayOptions {
 
 export interface SearchOptions {
 	/** User object or identifier who requested the search. Track metadata preserves the supplied value. */
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	/** Restrict search to this plugin or list of plugins. */
 	plugin?: string | string[];
 	/** AbortSignal to cancel the search. */
@@ -374,7 +335,7 @@ export interface SearchOptions {
 export interface PlayResult {
 	track: Track;
 	query: string;
-	requestedBy?: TrackRequester;
+	requestedBy?: Requester;
 	voiceConnection?: any;
 	player: Player;
 }
@@ -414,6 +375,7 @@ export interface ManagerEvents {
 	filterApplied: [player: Player, filter: AudioFilter];
 	filterRemoved: [player: Player, filter: AudioFilter];
 	filtersCleared: [player: Player];
+	filtersApplied: [player: Player, payload: { filters: AudioFilter[]; position: number }];
 	lyricsCreate: [player: Player, track: Track, lyrics: any];
 	lyricsChange: [player: Player, track: Track, lyrics: any];
 	voiceCreate: [player: Player, evt: any];

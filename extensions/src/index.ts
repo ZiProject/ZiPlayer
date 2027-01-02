@@ -82,6 +82,7 @@ export { voiceExt } from "./voiceExt";
  * ```
  */
 export { lyricsExt } from "./lyricsExt";
+export type { LyricsProvider } from "./lyricsExt";
 
 /**
  * Type definitions for Lavalink integration.
@@ -93,22 +94,6 @@ export { lyricsExt } from "./lyricsExt";
  * - Extension option types
  */
 export * from "./types/lavalink";
-
-/**
- * AI Autoplay extension for intelligent music recommendations.
- *
- * Provides AI-powered autoplay functionality including:
- * - Music taste analysis using Gemini 2.5 Flash
- * - Intelligent next track suggestions based on listening history
- * - Seamless integration with player queue
- * - Real-time debugging information
- *
- * @example
- * ```typescript
- * const aiAutoplayExt = new AiAutoplayExtension("your-api-key");
- * ```
- */
-export * from "./AiAutoplayExtension";
 
 /**
  * Discord Rich Presence extension for live now-playing status, timeline progress bar, and thumbnail artwork.

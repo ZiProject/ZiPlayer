@@ -15,8 +15,8 @@ type CachedMinter = {
 let fallbackCachedMinter: WebPoMinter | undefined;
 
 function getCachedMinter(): WebPoMinter | undefined {
-	const mng = getManager();
-	if (mng) {
+	const mng = getManager() as { cache?: Map<string, unknown> } | undefined;
+	if (mng?.cache) {
 		const cached = mng.cache.get(MINTER_CACHE_KEY) as CachedMinter | undefined;
 		if (cached?.minter) return cached.minter;
 	}
@@ -25,16 +25,14 @@ function getCachedMinter(): WebPoMinter | undefined {
 
 function setCachedMinter(minter: WebPoMinter): void {
 	fallbackCachedMinter = minter;
-	const mng = getManager();
-	if (!mng) return;
-	mng.cache.set(MINTER_CACHE_KEY, { minter });
+	const mng = getManager() as { cache?: Map<string, unknown> } | undefined;
+	mng?.cache?.set(MINTER_CACHE_KEY, { minter });
 }
 
 function clearCachedMinter(): void {
 	fallbackCachedMinter = undefined;
-	const mng = getManager();
-	if (!mng) return;
-	mng.cache.delete(MINTER_CACHE_KEY);
+	const mng = getManager() as { cache?: Map<string, unknown> } | undefined;
+	mng?.cache?.delete(MINTER_CACHE_KEY);
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
