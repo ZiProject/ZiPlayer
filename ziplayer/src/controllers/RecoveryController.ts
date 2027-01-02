@@ -1,5 +1,6 @@
 import { AudioPlayerStatus } from "@discordjs/voice";
 import { isBusExecError, type Bus, type ExecContext } from "../bus";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { AudioController } from "./AudioController";
 import type { Track } from "../types";
 import type { PlayFlowState } from "./types";
@@ -95,7 +96,7 @@ export class RecoveryController {
 					clearTimeout(slot.watchTimer);
 					slot.watchTimer = null;
 				}
-				const timeoutMs = antiStuck?.stuckTimeoutMs ?? 15_000;
+				const timeoutMs = antiStuck?.stuckTimeoutMs ?? PLAYER_DEFAULTS.antiStuck.stuckTimeoutMs;
 				if (timeoutMs <= 0) {
 					this.bus.logLine(
 						"debug",
@@ -152,7 +153,7 @@ export class RecoveryController {
 				slot.retries = 0;
 			}
 			const antiStuck = ctx.input?.player?.options?.antiStuck;
-			const maxRetries = antiStuck?.maxRetries ?? 2;
+			const maxRetries = antiStuck?.maxRetries ?? PLAYER_DEFAULTS.antiStuck.maxRetries;
 			let failure: unknown;
 
 			while (slot.retries < maxRetries) {
@@ -176,7 +177,7 @@ export class RecoveryController {
 				// nothing to give up on (called without a track): one attempt is all there is
 				if (!track) return false;
 				const session = this.audio.get(playerId)?.sessionId;
-				await new Promise((resolve) => setTimeout(resolve, antiStuck?.retryDelayMs ?? 1000));
+				await new Promise((resolve) => setTimeout(resolve, antiStuck?.retryDelayMs ?? PLAYER_DEFAULTS.antiStuck.retryDelayMs));
 				if (ctx.signal.aborted || this.audio.get(playerId)?.sessionId !== session) return false;
 			}
 

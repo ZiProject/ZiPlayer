@@ -212,7 +212,12 @@ async function managed(getStream, options = {}) {
 	const manager = new PlayerManager({
 		plugins: [{ name: "mock", version: "1", priority: 1, canHandle: () => true, search: byQuery, getStream }],
 	});
-	const player = await manager.create("managed-guild", { preload: { enabled: false }, ...options });
+	const player = await manager.create("managed-guild", {
+		preload: { enabled: false },
+		crossfade: { enabled: false },
+		tts: { mode: "pause" },
+		...options,
+	});
 	return { manager, player };
 }
 
@@ -288,8 +293,8 @@ test("previous() on one guild does not cancel another guild's previous()", async
 		return audioStream();
 	});
 	try {
-		const p1 = await manager.create("g1");
-		const p2 = await manager.create("g2");
+		const p1 = await manager.create("g1", { crossfade: { enabled: false }, tts: { mode: "pause" } });
+		const p2 = await manager.create("g2", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 		await p1.play({ id: "g1-a", title: "G1 A", url: "https://ex/g1-a" });
 		await p1.play({ id: "g1-b", title: "G1 B", url: "https://ex/g1-b" });
 		await p1.skip();
@@ -534,7 +539,14 @@ test("stop() does not abort search() or custom commands calling ctx.exec('play.s
 	try {
 		await player.play("a");
 		let releaseSearch;
-		manager.bus.reg("search.resolve", () => new Promise((resolve) => { releaseSearch = resolve; }), { stage: "before" });
+		manager.bus.reg(
+			"search.resolve",
+			() =>
+				new Promise((resolve) => {
+					releaseSearch = resolve;
+				}),
+			{ stage: "before" },
+		);
 		const searchPromise = player.search("slow-query");
 		await sleep(15);
 		let customFinished = false;
@@ -559,7 +571,14 @@ test("play() -> changePlayerId() -> destroy() still aborts in-flight play()", as
 	const { manager, player } = await managed(async () => audioStream());
 	try {
 		let releaseSearch;
-		manager.bus.reg("search.resolve", () => new Promise((resolve) => { releaseSearch = resolve; }), { stage: "before" });
+		manager.bus.reg(
+			"search.resolve",
+			() =>
+				new Promise((resolve) => {
+					releaseSearch = resolve;
+				}),
+			{ stage: "before" },
+		);
 		const p = player.play("slow-song");
 		await sleep(15);
 		player.changePlayerId("renamed-before-destroy");
@@ -580,9 +599,13 @@ test("crossfade discards stale stream and reloads when queue changes during stre
 	const { manager, player } = await managed(async (t) => {
 		fetched.push(t.id);
 		if (t.id === "B") {
-			await new Promise((r) => { releaseB = r; });
+			await new Promise((r) => {
+				releaseB = r;
+			});
 			const s = audioStream();
-			s.destroy = () => { destroyedB = true; };
+			s.destroy = () => {
+				destroyedB = true;
+			};
 			return s;
 		}
 		return audioStream();

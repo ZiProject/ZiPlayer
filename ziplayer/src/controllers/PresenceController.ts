@@ -1,5 +1,6 @@
 import type { Bus, ExecContext } from "../bus";
 import type { PlayerOptions, VoiceChannel } from "../types";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { PlayFlowState } from "./types";
 
 interface PresenceSlot {
@@ -33,11 +34,11 @@ export class PresenceController {
 		if (!slot) {
 			slot = {
 				playerId,
-				leaveOnEnd: options.leaveOnEnd ?? true,
-				leaveOnEmpty: options.leaveOnEmpty ?? true,
-				pauseOnEmpty: options.pauseOnEmpty ?? false,
+				leaveOnEnd: options.leaveOnEnd ?? PLAYER_DEFAULTS.leaveOnEnd,
+				leaveOnEmpty: options.leaveOnEmpty ?? PLAYER_DEFAULTS.leaveOnEmpty,
+				pauseOnEmpty: options.pauseOnEmpty ?? PLAYER_DEFAULTS.pauseOnEmpty,
 				pausedByEmpty: false,
-				leaveTimeout: options.leaveTimeout ?? 30_000,
+				leaveTimeout: options.leaveTimeout ?? PLAYER_DEFAULTS.leaveTimeout,
 				endTimer: null,
 				emptyTimer: null,
 				channelId: null,

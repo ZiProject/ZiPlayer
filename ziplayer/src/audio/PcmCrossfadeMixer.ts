@@ -125,7 +125,7 @@ export class PcmCrossfadeMixer extends Readable {
 		this.maxBufferedBytes = Math.round((options.maxBufferedMs ?? 1000) / this.frameMs) * this.frameBytes;
 		this.masterGain = Math.max(0, Math.min(2, options.masterGain ?? 1));
 		this.curve = options.curve ?? "equal-power";
-		this.underrunSilenceMs = options.underrunSilenceMs ?? 40;
+		this.underrunSilenceMs = options.underrunSilenceMs ?? this.frameMs;
 	}
 
 	// ───────────────────────────── control ─────────────────────────────
@@ -311,7 +311,8 @@ export class PcmCrossfadeMixer extends Readable {
 					else this.waiting = true;
 					return;
 				}
-				if (this.slots.some((s) => !s.ended && s.buffered < this.frameBytes)) {
+				const hasReadySlot = this.slots.some((s) => s.ended || s.buffered >= this.frameBytes);
+				if (!hasReadySlot) {
 					this.waiting = true;
 					this.scheduleSilence();
 					return;
@@ -401,6 +402,7 @@ export class PcmCrossfadeMixer extends Readable {
 		const acc = new Float64Array(this.samplesPerFrame);
 		const ch = this.channels;
 		for (const slot of [...this.slots]) {
+			if (!slot.ended && slot.buffered < this.frameBytes) continue;
 			const samples = this.takeFrame(slot);
 			for (let f = 0; f < this.sampleFramesPerFrame; f++) {
 				let g = slot.gain;

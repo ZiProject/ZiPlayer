@@ -271,7 +271,8 @@ export class Bus {
 	}
 
 	public abortExec(playerId: string, execName: string, reason?: unknown): void {
-		const abortReason = reason ?? new BusExecError("ABORTED", `exec ${execName} aborted for player ${playerId}`, { execName, playerId });
+		const abortReason =
+			reason ?? new BusExecError("ABORTED", `exec ${execName} aborted for player ${playerId}`, { execName, playerId });
 		for (const [controller, meta] of [...this.activeRuns.entries()]) {
 			if (meta.playerId !== playerId || meta.execName !== execName) continue;
 			if (!controller.signal.aborted) controller.abort(abortReason);

@@ -302,8 +302,9 @@ net.node.on("debug", (e) => console.log(formatNetDebug(e)));
 
 ## Try it for real
 
-[`examples/15-cluster-mqtt`](../examples/15-cluster-mqtt) runs a real Discord bot (commands via `messageCreate`) with provider nodes that have different
-real plugins, over Mosquitto, including an automated `!selftest` for stream transfer, relay, hand-off and failover.
+[`examples/15-cluster-mqtt`](../examples/15-cluster-mqtt) runs a real Discord bot (commands via `messageCreate`) with provider
+nodes that have different real plugins, over Mosquitto, including an automated `!selftest` for stream transfer, relay, hand-off
+and failover.
 
 ## Notes and limits
 

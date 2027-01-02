@@ -1,4 +1,5 @@
 import { BusExecError, isBusExecError, type Bus, type ExecContext } from "../bus";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
 
@@ -49,9 +50,9 @@ export class FlowController {
 			if (!playerId) return null;
 			const { fallback = true, ...input } = ctx.input;
 			const antiStuck = input.player?.options?.antiStuck;
-			const retries = antiStuck?.enabled === false ? 0 : (antiStuck?.maxRetries ?? 2);
-			const retryDelayMs = antiStuck?.retryDelayMs ?? 1000;
-			const threshold = Math.max(1, antiStuck?.controlledSkipThreshold ?? 3);
+			const retries = antiStuck?.enabled === false ? 0 : (antiStuck?.maxRetries ?? PLAYER_DEFAULTS.antiStuck.maxRetries);
+			const retryDelayMs = antiStuck?.retryDelayMs ?? PLAYER_DEFAULTS.antiStuck.retryDelayMs;
+			const threshold = Math.max(1, antiStuck?.controlledSkipThreshold ?? PLAYER_DEFAULTS.antiStuck.controlledSkipThreshold);
 
 			const epoch = this.play.stopEpoch(playerId);
 			let track = input.track ?? null;

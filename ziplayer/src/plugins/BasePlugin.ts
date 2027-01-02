@@ -7,7 +7,7 @@ export abstract class BasePlugin implements SourcePlugin {
 
 	abstract canHandle(query: string): boolean;
 	abstract search(query: string, requestedBy: string, signal?: AbortSignal): Promise<SearchResult>;
-	abstract getStream(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
+	abstract getStream(track: Track, signal?: AbortSignal, options?: { quality?: string }): Promise<StreamInfo>;
 
 	/** Optional direct video resolver for plugins that expose video media. */
 	getVideo?(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
@@ -16,7 +16,7 @@ export abstract class BasePlugin implements SourcePlugin {
 	 * Optional fallback resolver. Intentionally has no default body: a default would make every plugin look like it
 	 * can resolve streams, which defeats `PluginManager.hasStreamCandidate()` and wastes a failing call per resolve.
 	 */
-	getFallback?(track: Track, signal?: AbortSignal): Promise<StreamInfo>;
+	getFallback?(track: Track, signal?: AbortSignal, options?: { quality?: string }): Promise<StreamInfo>;
 
 	getRelatedTracks?(trackURL: Track, opts?: RelatedTracksOptions): Promise<Track[]> {
 		return Promise.resolve([]);

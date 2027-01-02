@@ -12,6 +12,7 @@ import prism from "prism-media";
 import { PcmCrossfadeMixer, easeVolume } from "../audio/PcmCrossfadeMixer";
 import { BusExecError, type Bus, type ExecContext, isBusExecError } from "../bus";
 import type { PlayerOptions, StreamInfo, Track } from "../types";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { PlayFlowState } from "./types";
 
 // Node 26's stream pipeline fast-path can call `_write` directly on `prism-media` `FFmpeg`
@@ -57,15 +58,18 @@ interface AudioSlot {
 	retiring?: { timer: ReturnType<typeof setTimeout>; ramp?: ReturnType<typeof setInterval>; release: () => void };
 }
 
-const DEFAULT_VOLUME_FADE_MS = 400;
-const DEFAULT_SKIP_FADE_MS = 500;
 const RAMP_STEP_MS = 20;
 const SPEECH_POLL_MS = 100;
 
 /** Mixer slots owned by `TTSController`: a track change must leave them playing. */
 const isSpeechSlot = (id: string): boolean => id.startsWith("tts:");
 const hasSpeech = (slot: { mixer: PcmCrossfadeMixer | null }): boolean =>
-	Boolean(slot.mixer && !slot.mixer.destroyed && slot.mixer.activeSlots().some(isSpeechSlot));
+	Boolean(
+		slot.mixer &&
+		!slot.mixer.destroyed &&
+		typeof slot.mixer.activeSlots === "function" &&
+		slot.mixer.activeSlots().some(isSpeechSlot),
+	);
 
 /** Call `step(t)` with `t` going from 0 to 1 over `durationMs`. */
 function runRamp(durationMs: number, step: (t: number) => void): ReturnType<typeof setInterval> {
@@ -127,13 +131,13 @@ export class AudioController {
 				mixerResource: null,
 				mixerSlotId: null,
 				duckFactor: 1,
-				volume: this.clampVolume(opts.volume ?? 100),
+				volume: this.clampVolume(opts.volume ?? PLAYER_DEFAULTS.volume),
 				loudness: opts.loudness,
 				sessionId: 0,
 				startOffsetMs: 0,
 				suppressEnd: false,
 				disposed: false,
-				fade: { volumeMs: DEFAULT_VOLUME_FADE_MS, skipMs: DEFAULT_SKIP_FADE_MS },
+				fade: { volumeMs: PLAYER_DEFAULTS.fade.volumeMs, skipMs: PLAYER_DEFAULTS.fade.skipMs },
 			};
 			this.slots.set(playerId, slot);
 			this.attachListeners(slot);
@@ -152,7 +156,10 @@ export class AudioController {
 		const slot = this.ensure(playerId);
 		const pick = (value: number | undefined, fallback: number) =>
 			typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : fallback;
-		slot.fade = { volumeMs: pick(fade?.volumeMs, DEFAULT_VOLUME_FADE_MS), skipMs: pick(fade?.skipMs, DEFAULT_SKIP_FADE_MS) };
+		slot.fade = {
+			volumeMs: pick(fade?.volumeMs, PLAYER_DEFAULTS.fade.volumeMs),
+			skipMs: pick(fade?.skipMs, PLAYER_DEFAULTS.fade.skipMs),
+		};
 	}
 
 	public setEnvelope(resource: AudioResource, gain: number): void {
@@ -190,9 +197,9 @@ export class AudioController {
 		if (loudness?.enabled && track) {
 			const measuredLUFS = Number(track.metadata?.lufs);
 			if (Number.isFinite(measuredLUFS)) {
-				const target = loudness.targetLUFS ?? -14;
-				const maxBoost = loudness.maxBoostDb ?? 6;
-				const maxCut = loudness.maxCutDb ?? 12;
+				const target = loudness.targetLUFS ?? PLAYER_DEFAULTS.loudnessNormalization.targetLUFS;
+				const maxBoost = loudness.maxBoostDb ?? PLAYER_DEFAULTS.loudnessNormalization.maxBoostDb;
+				const maxCut = loudness.maxCutDb ?? PLAYER_DEFAULTS.loudnessNormalization.maxCutDb;
 				const correctionDb = Math.min(maxBoost, Math.max(-maxCut, target - measuredLUFS));
 				return Math.pow(10, correctionDb / 20);
 			}
@@ -330,15 +337,20 @@ export class AudioController {
 	}
 
 	private destroyMixer(slot: AudioSlot): void {
-		if (slot.mixer) {
-			try {
-				slot.mixer.removeAllListeners();
-				if (!slot.mixer.destroyed) slot.mixer.destroy();
-			} catch {}
-			slot.mixer = null;
-		}
+		const mixer = slot.mixer;
+		slot.mixer = null;
 		slot.mixerResource = null;
 		slot.mixerSlotId = null;
+		if (mixer) {
+			try {
+				if (!mixer.destroyed) {
+					mixer.once("close", () => mixer.removeAllListeners());
+					mixer.destroy();
+				} else {
+					mixer.removeAllListeners();
+				}
+			} catch {}
+		}
 	}
 
 	public detach(playerId: string): void {
@@ -767,8 +779,9 @@ export class AudioController {
 				const crossfadeMs = typeof ctx.input?.crossfadeMs === "number" ? ctx.input.crossfadeMs : 0;
 				const fadeInMs =
 					typeof ctx.input?.fadeInMs === "number" ? ctx.input.fadeInMs
-					: ctx.input?.player?.options?.crossfade?.enabled ? (ctx.input.player.options.crossfade.durationMs ?? 1000)
-					: 0;
+					: ctx.input?.player?.options?.crossfade?.enabled ?
+						(ctx.input.player.options.crossfade.durationMs ?? PLAYER_DEFAULTS.crossfade.durationMs)
+					:	0;
 				if (ctx.input?.crossfade && slot.mixer.activeSlots().length > 0) {
 					slot.mixerSlotId = slotId;
 					slot.mixer.crossfadeTo(ctx.input.pcmStream, {
@@ -872,7 +885,9 @@ export class AudioController {
 					return true;
 				}
 				if (slot.mixer) {
-					for (const id of slot.mixer.activeSlots()) slot.mixer.removeSlot(id);
+					if (typeof slot.mixer.activeSlots === "function") {
+						for (const id of slot.mixer.activeSlots()) slot.mixer.removeSlot(id);
+					}
 					slot.mixerSlotId = null;
 					if (ctx.input?.force !== false) this.destroyMixer(slot);
 				}

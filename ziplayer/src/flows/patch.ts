@@ -102,7 +102,12 @@ export class FlowPatcher {
 	}
 
 	/** Add a parallel branch to a group. `required: true` makes its failure fail the flow (default: optional). */
-	public addBranch(groupId: string, branchId: string, build: (b: BranchBuilder) => BranchBuilder, opts: { required?: boolean; optional?: boolean } = {}): this {
+	public addBranch(
+		groupId: string,
+		branchId: string,
+		build: (b: BranchBuilder) => BranchBuilder,
+		opts: { required?: boolean; optional?: boolean } = {},
+	): this {
 		const group = this.group(groupId);
 		if (group.branches.some((b) => b.id === branchId)) {
 			throw new Error(`flow "${this.flow.name}": group "${groupId}" already has a branch "${branchId}"`);
@@ -115,7 +120,10 @@ export class FlowPatcher {
 	public removeBranch(groupId: string, branchId: string): this {
 		const group = this.group(groupId);
 		const index = group.branches.findIndex((b) => b.id === branchId);
-		if (index < 0) throw new Error(`flow "${this.flow.name}": group "${groupId}" has no branch "${branchId}" (known: ${group.branches.map((b) => b.id).join(", ")})`);
+		if (index < 0)
+			throw new Error(
+				`flow "${this.flow.name}": group "${groupId}" has no branch "${branchId}" (known: ${group.branches.map((b) => b.id).join(", ")})`,
+			);
 		group.branches.splice(index, 1);
 		if (group.opts.required) group.opts.required = group.opts.required.filter((id) => id !== branchId);
 		return this;

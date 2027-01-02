@@ -145,7 +145,11 @@ test("FFmpeg filter path outputs Opus and the resource uses inlineVolume, so vol
 		const filtered = await bus.value("stream.filter", state, { playerId: id });
 		assert.equal(filtered.ffmpegManaged, true);
 		assert.equal(filtered.streamType, "ogg/opus");
-		assert.equal(filtered.setVolume, undefined, "no gain inside our ffmpeg: it would only be heard after the encoded buffer drained");
+		assert.equal(
+			filtered.setVolume,
+			undefined,
+			"no gain inside our ffmpeg: it would only be heard after the encoded buffer drained",
+		);
 
 		const resource = await bus.value("resource.create", state, { playerId: id });
 		assert.ok(resource.volume, "FFmpeg-managed Opus goes through inlineVolume (second ffmpeg) like every other stream");

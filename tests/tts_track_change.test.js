@@ -35,7 +35,11 @@ async function mixing() {
 	queue.tracks = [T("B")];
 	manager.bus.reg("play.start", (c) => c.stop(), { stage: "before" }); // the next track never gets ready
 	const speech = new PassThrough();
-	manager.bus.try("tts.play", { playerId: "g1", text: "hi", stream: { stream: speech, streamType: StreamType.Raw } }, { playerId: "g1" });
+	manager.bus.try(
+		"tts.play",
+		{ playerId: "g1", text: "hi", stream: { stream: speech, streamType: StreamType.Raw } },
+		{ playerId: "g1" },
+	);
 	speech.write(silence(2));
 	await sleep(100);
 	const speaking = () => !mixer.destroyed && mixer.activeSlots().some((id) => id.startsWith("tts:"));
@@ -93,11 +97,9 @@ for (const [label, act] of [
 		const player = await manager.create("g1");
 		try {
 			const ttsTrack = (n) => ({ id: "tts-" + n, title: n, url: "tts://" + n, source: "tts" });
-			manager.bus.reg(
-				"search.resolve",
-				(c) => ({ tracks: [c.input.query === "song" ? T("song") : ttsTrack(c.input.query)] }),
-				{ stage: "before" },
-			);
+			manager.bus.reg("search.resolve", (c) => ({ tracks: [c.input.query === "song" ? T("song") : ttsTrack(c.input.query)] }), {
+				stage: "before",
+			});
 			manager.bus.reg("stream.get", () => ({ stream: new PassThrough(), streamType: StreamType.Raw }), { priority: 1000 });
 			const musicStarted = [];
 			manager.bus.reg("play.start", (c) => (musicStarted.push(c.input.track.id), c.stop()), { stage: "before" });
@@ -114,7 +116,11 @@ for (const [label, act] of [
 
 			await act(player);
 			await sleep(200);
-			assert.deepEqual(events.filter((e) => e.startsWith("start")), ["start:one"], "the queued one never starts");
+			assert.deepEqual(
+				events.filter((e) => e.startsWith("start")),
+				["start:one"],
+				"the queued one never starts",
+			);
 		} finally {
 			await manager.destroy();
 		}

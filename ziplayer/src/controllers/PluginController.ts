@@ -1,5 +1,6 @@
 import type { Bus, ExecContext } from "../bus";
 import { normalizeStreamInfo } from "../utils/streaminfo";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { SearchResult, SourcePlugin, SourcePluginLike, StreamInfo, Track } from "../types";
 import type { PlayFlowState } from "./types";
 
@@ -103,13 +104,18 @@ export class PluginController {
 			this.bus.register(
 				pluginOwner,
 				"stream.get",
-				async (ctx: ExecContext<PlayFlowState | { track?: Track }>) => {
+				async (ctx: ExecContext<PlayFlowState | { track?: Track; quality?: string }>) => {
 					const track = ctx.input?.track;
 					if (!track) return undefined;
+					const quality =
+						(ctx.input as any)?.quality ??
+						(ctx.input as any)?.options?.quality ??
+						(ctx.input as any)?.player?.options?.quality ??
+						PLAYER_DEFAULTS.quality;
 					let raw: StreamInfo | undefined;
 					try {
 						this.bus.logLine("debug", `[${pluginOwner}] stream.get calling plugin.getStream("${track.title}")`);
-						raw = await plugin.getStream(track, ctx.signal);
+						raw = await plugin.getStream(track, ctx.signal, { quality });
 					} catch (err) {
 						if (ctx.signal?.aborted) throw err;
 						if (typeof plugin.getFallback === "function") {
@@ -118,7 +124,7 @@ export class PluginController {
 								`[${pluginOwner}] ` +
 									`stream.get failed (${err instanceof Error ? err.message : String(err)}), trying getFallback("${track.title}")`,
 							);
-							raw = await plugin.getFallback(track, ctx.signal);
+							raw = await plugin.getFallback(track, ctx.signal, { quality });
 						} else {
 							throw err;
 						}

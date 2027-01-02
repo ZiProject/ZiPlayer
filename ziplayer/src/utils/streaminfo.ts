@@ -1,16 +1,16 @@
 import type { RawStreamInfo, StreamInfo, Track } from "../types";
-import type {  StreamType } from "@discordjs/voice";
+import type { StreamType } from "@discordjs/voice";
 const guardedStreams = new WeakSet<object>();
 
 export function inferStreamType(info: Partial<RawStreamInfo>): StreamType {
-    if (info.streamType) return info.streamType;
-    if (info.inputType) return info.inputType;
-    const t = typeof info.type === "string" ? info.type.toLowerCase() : "";
-    if (t === "webm/opus") return "webm/opus" as StreamType;
-    if (t === "ogg/opus") return "ogg/opus" as StreamType;
-    if (t === "opus") return "opus" as StreamType;
-    if (t === "raw") return "raw" as StreamType;
-    return "arbitrary" as StreamType;
+	if (info.streamType) return info.streamType;
+	if (info.inputType) return info.inputType;
+	const t = typeof info.type === "string" ? info.type.toLowerCase() : "";
+	if (t === "webm/opus") return "webm/opus" as StreamType;
+	if (t === "ogg/opus") return "ogg/opus" as StreamType;
+	if (t === "opus") return "opus" as StreamType;
+	if (t === "raw") return "raw" as StreamType;
+	return "arbitrary" as StreamType;
 }
 
 /**
@@ -24,38 +24,38 @@ function guardStreamErrors(stream: unknown): void {
 }
 
 export function normalizeStreamInfo(requestedTrack: Track, info: RawStreamInfo): StreamInfo {
-    const streamType = info.streamType ?? info.inputType ?? (info.type as StreamType) ?? inferStreamType(info);
-    if (String(streamType).toLowerCase() === "raw" && !info.ffmpegManaged) {
-        throw new TypeError("Raw audio input is unsupported; provide encoded audio");
-    }
-    guardStreamErrors(info.stream);
-    const defaultDestroy = () => {
-        if (info.stream && !info.stream.destroyed && typeof info.stream.destroy === "function") {
-            try {
-                info.stream.destroy();
-            } catch {}
-        }
-        if (info.handle && typeof (info.handle as any).destroy === "function") {
-            try {
-                void (info.handle as any).destroy();
-            } catch {}
-        }
-    };
-    const destroy =
-        typeof info.destroy === "function" ?
-            () => {
-                try {
-                    void info.destroy!();
-                } catch {}
-                defaultDestroy();
-            }
-        :	defaultDestroy;
-    return {
-        ...info,
-        track: info.track ?? requestedTrack,
-        streamType,
-        inputType: info.inputType ?? streamType,
-        type: info.type ?? (streamType as string),
-        destroy,
-    };
+	const streamType = info.streamType ?? info.inputType ?? (info.type as StreamType) ?? inferStreamType(info);
+	if (String(streamType).toLowerCase() === "raw" && !info.ffmpegManaged) {
+		throw new TypeError("Raw audio input is unsupported; provide encoded audio");
+	}
+	guardStreamErrors(info.stream);
+	const defaultDestroy = () => {
+		if (info.stream && !info.stream.destroyed && typeof info.stream.destroy === "function") {
+			try {
+				info.stream.destroy();
+			} catch {}
+		}
+		if (info.handle && typeof (info.handle as any).destroy === "function") {
+			try {
+				void (info.handle as any).destroy();
+			} catch {}
+		}
+	};
+	const destroy =
+		typeof info.destroy === "function" ?
+			() => {
+				try {
+					void info.destroy!();
+				} catch {}
+				defaultDestroy();
+			}
+		:	defaultDestroy;
+	return {
+		...info,
+		track: info.track ?? requestedTrack,
+		streamType,
+		inputType: info.inputType ?? streamType,
+		type: info.type ?? (streamType as string),
+		destroy,
+	};
 }

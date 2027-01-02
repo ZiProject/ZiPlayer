@@ -59,7 +59,8 @@ integrations, the public API above is the intended contract.
 4. **`Player`** is a facade over the flows and controllers. `EventBridge` (`src/player/EventBridge.ts`) turns Bus events into
    public events.
 
-The Bus is defined in [`src/bus/`](ziplayer/src/bus/) and the built-in flows in [`src/flows/definitions/`](ziplayer/src/flows/definitions/).
+The Bus is defined in [`src/bus/`](ziplayer/src/bus/) and the built-in flows in
+[`src/flows/definitions/`](ziplayer/src/flows/definitions/).
 
 ### Hard Invariants
 
@@ -68,8 +69,8 @@ The Bus is defined in [`src/bus/`](ziplayer/src/bus/) and the built-in flows in 
 3. **Keep lane semantics.** `play.start`, `stream.reposition`, and `seek` replace older runs; `filter.apply` queues. A replaced
    run rejects with `LANE_REPLACED` and must not clean up state that the newer run owns.
 4. **Check the session after slow work.** Run `session.validate` after fetching a stream, before committing or playing it.
-5. **Do not drop playing audio before its replacement exists.** Whoever suppresses a track end must release it if the
-   operation fails, or the queue stops advancing.
+5. **Do not drop playing audio before its replacement exists.** Whoever suppresses a track end must release it if the operation
+   fails, or the queue stops advancing.
 
 ### Bus Primitives (`src/bus/` & `src/flows/`)
 
@@ -81,25 +82,26 @@ The Bus is defined in [`src/bus/`](ziplayer/src/bus/) and the built-in flows in 
 
 ### Controller Ownership (`src/controllers/`)
 
-| Controller             | Owns or coordinates                                                               |
-| ---------------------- | --------------------------------------------------------------------------------- |
-| `QueueController`      | Queue, history, loop mode, autoplay, `willNext`, and `next.pick`                  |
+| Controller             | Owns or coordinates                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `QueueController`      | Queue, history, loop mode, autoplay, `willNext`, and `next.pick`                                   |
 | `PluginController`     | Adapts `SourcePlugin`/`BasePlugin` onto `search.resolve`, `stream.get`, `video.get`, `related.get` |
-| `ResolveController`    | Normalizes `search.resolve` results and runs `trackMiddleware` in `track.load`    |
-| `ConnectionController` | Discord `VoiceConnection` (at most 1) and `WebAudioConnection`s (`conn.*`)        |
-| `PresenceController`   | Voice channel presence watching (`leaveOnEmpty`/`pauseOnEmpty`) and `idle.begin`  |
-| `ForwardController`    | Leader/follower audio forwarding (`forward.subscribe` / `forward.unsubscribe`)    |
-| `StreamController`     | Per-player `StreamInfo`, FFmpeg single-pass Ogg Opus filtering/seeking (`filter.*`) |
-| `AudioController`      | `AudioPlayer`, `AudioResource` creation, volume/loudness, `audio.idle` -> `track.end` |
-| `FadeController`       | `fade.in`, `fade.out`, `fade.watch`, and crossfade/smartTransition timing         |
-| `PlayController`       | `input.normalize`, `play.pause`, `play.resume`, `play.stop`, `remote.exit`        |
-| `FlowController`       | `session.validate`, `play.startOrSkip`, `skip`, and `previous`                                        |
-| `RecoveryController`   | Stall watching (`recovery.watch`) and bounded `recovery.run` in lane `recovery`   |
-| `PreloadController`    | Upcoming-track preload (`preload.run` / `preload.cancel`)                         |
-| `TTSController`        | `tts.play` and `tts.stop` in lane `tts` (`queue` policy)                          |
-| `SaveController`       | `save.audio` and `save.video` via `stream.get` / `video.get`                      |
+| `ResolveController`    | Normalizes `search.resolve` results and runs `trackMiddleware` in `track.load`                     |
+| `ConnectionController` | Discord `VoiceConnection` (at most 1) and `WebAudioConnection`s (`conn.*`)                         |
+| `PresenceController`   | Voice channel presence watching (`leaveOnEmpty`/`pauseOnEmpty`) and `idle.begin`                   |
+| `ForwardController`    | Leader/follower audio forwarding (`forward.subscribe` / `forward.unsubscribe`)                     |
+| `StreamController`     | Per-player `StreamInfo`, FFmpeg single-pass Ogg Opus filtering/seeking (`filter.*`)                |
+| `AudioController`      | `AudioPlayer`, `AudioResource` creation, volume/loudness, `audio.idle` -> `track.end`              |
+| `FadeController`       | `fade.in`, `fade.out`, `fade.watch`, and crossfade/smartTransition timing                          |
+| `PlayController`       | `input.normalize`, `play.pause`, `play.resume`, `play.stop`, `remote.exit`                         |
+| `FlowController`       | `session.validate`, `play.startOrSkip`, `skip`, and `previous`                                     |
+| `RecoveryController`   | Stall watching (`recovery.watch`) and bounded `recovery.run` in lane `recovery`                    |
+| `PreloadController`    | Upcoming-track preload (`preload.run` / `preload.cancel`)                                          |
+| `TTSController`        | `tts.play` and `tts.stop` in lane `tts` (`queue` policy)                                           |
+| `SaveController`       | `save.audio` and `save.video` via `stream.get` / `video.get`                                       |
 
-See [`docs/FLOWS.md`](docs/FLOWS.md) (generated via `node scripts/generate-flows-doc.mjs`) for the full flow graphs and registered handlers.
+See [`docs/FLOWS.md`](docs/FLOWS.md) (generated via `node scripts/generate-flows-doc.mjs`) for the full flow graphs and registered
+handlers.
 
 ### Playback and Recovery Flow
 
@@ -111,23 +113,21 @@ See [`docs/FLOWS.md`](docs/FLOWS.md) (generated via `node scripts/generate-flows
 4. `seek`, filter changes, and stall recovery rebuild the stream through `stream.reposition`. If that fails, the current audio
    keeps playing; if it has already stopped, `track.end` runs.
 
-`play.request`, `play.next`, `track.end`, `skip`, and `previous` start tracks through `play.startOrSkip`: it retries a
-failing track (`antiStuck.maxRetries`, `retryDelayMs`), then moves on, and gives up after `controlledSkipThreshold`
-failures in a row. Each skipped track emits `playerError`. Continuing with `play()` / `playNext()` without a query does not
-skip ahead; it throws.
+`play.request`, `play.next`, `track.end`, `skip`, and `previous` start tracks through `play.startOrSkip`: it retries a failing
+track (`antiStuck.maxRetries`, `retryDelayMs`), then moves on, and gives up after `controlledSkipThreshold` failures in a row.
+Each skipped track emits `playerError`. Continuing with `play()` / `playNext()` without a query does not skip ahead; it throws.
 
-A stalled track is retried by `recovery.run` up to `antiStuck.maxRetries`; only audible playback resets the counter. It is
-then skipped, and `controlledSkipThreshold` stalled tracks in a row stop the queue.
+A stalled track is retried by `recovery.run` up to `antiStuck.maxRetries`; only audible playback resets the counter. It is then
+skipped, and `controlledSkipThreshold` stalled tracks in a row stop the queue.
 
 `queue.add` decides whether a request starts playback (`alreadyPlaying`), so concurrent requests start only one track.
 
 ### Forward Mode
 
-- `Player.subscribeTo()` and `Player.unsubscribeForward()` are asynchronous and call `forward.subscribe` /
-  `forward.unsubscribe`.
+- `Player.subscribeTo()` and `Player.unsubscribeForward()` are asynchronous and call `forward.subscribe` / `forward.unsubscribe`.
 - `input.normalize` rejects `play(query)` / `playNext(query)` while following. The `Player` facade ignores `pause`, `resume`,
-  `stop`, `skip`, `previous`, `seek`, `setVolume`, `insert`, `clearQueue`, and query-less `play` / `playNext`. Direct
-  `bus.exec` calls are not guarded.
+  `stop`, `skip`, `previous`, `seek`, `setVolume`, `insert`, `clearQueue`, and query-less `play` / `playNext`. Direct `bus.exec`
+  calls are not guarded.
 
 ### Teardown Order
 

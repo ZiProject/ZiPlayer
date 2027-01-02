@@ -18,6 +18,7 @@ import {
 } from "../types";
 import { attachEventBridge } from "./EventBridge";
 import { assertVoiceChannel, Player, type PlayerHost } from "./Player";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 
 const GLOBAL_MANAGER_KEY = Symbol.for("ziplayer.globalManager");
 
@@ -59,9 +60,9 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 	public constructor(options: PlayerManagerOptions = {}) {
 		super();
 		this.options = {
-			extractorTimeout: 50_000,
+			extractorTimeout: PLAYER_DEFAULTS.extractorTimeout,
 			autoCleanup: false,
-			cleanupInterval: 60_000,
+			cleanupInterval: PLAYER_DEFAULTS.cleanupInterval,
 			...options,
 			debugLevel:
 				options.debugLevel === true ? "debug"
@@ -70,7 +71,7 @@ export class PlayerManager extends EventEmitter implements PlayerHost {
 		};
 
 		this.bus = new Bus({
-			defaultTimeoutMs: this.options.extractorTimeout ?? 50_000,
+			defaultTimeoutMs: this.options.extractorTimeout ?? PLAYER_DEFAULTS.extractorTimeout,
 			log: (level, message, meta) => {
 				if (!this.shouldLog(level)) return;
 				this.emit("debug", `[${level}] ${message}`, meta);

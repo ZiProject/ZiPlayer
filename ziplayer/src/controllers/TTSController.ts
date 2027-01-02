@@ -9,6 +9,7 @@ import {
 import type { PcmCrossfadeMixer } from "../audio/PcmCrossfadeMixer";
 import type { Bus, ExecContext } from "../bus";
 import type { PlayerOptions, StreamInfo, Track } from "../types";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { AudioController } from "./AudioController";
 import type { ConnectionController } from "./ConnectionController";
 import type { ForwardController } from "./ForwardController";
@@ -26,15 +27,10 @@ interface TTSSlot {
 	options?: PlayerOptions["tts"];
 }
 
-const DEFAULT_TTS_START_MS = 10_000;
-const DEFAULT_MAX_TTS_MS = 60_000;
-const DEFAULT_BG_VOLUME = 20;
-const DEFAULT_FADE_MS = 300;
-
 /** `fadeMs`, with the earlier `FadeMs` spelling still accepted. */
 const resolveFadeMs = (options?: PlayerOptions["tts"]): number => {
 	const value = options?.fadeMs ?? options?.FadeMs;
-	return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : DEFAULT_FADE_MS;
+	return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : PLAYER_DEFAULTS.tts.fadeMs;
 };
 
 /**
@@ -176,6 +172,7 @@ export class TTSController {
 		accepts: (status: AudioPlayerStatus) => boolean,
 		signal?: AbortSignal,
 		timeoutMs?: number,
+		keepAliveWhilePlaying = false,
 	): Promise<void> {
 		if (ttsSlot.disposed || signal?.aborted) return Promise.resolve();
 		if (accepts(ttsSlot.ttsPlayer.state.status)) return Promise.resolve();
@@ -198,15 +195,21 @@ export class TTSController {
 			ttsSlot.ttsPlayer.on("stateChange", onState);
 			ttsSlot.ttsPlayer.on("error", done);
 			signal?.addEventListener("abort", done, { once: true });
-			if (timeoutMs && timeoutMs > 0) {
+			const scheduleTimeout = () => {
+				if (!timeoutMs || timeoutMs <= 0) return;
 				timer = setTimeout(() => {
+					if (keepAliveWhilePlaying && ttsSlot.ttsPlayer.state.status === AudioPlayerStatus.Playing) {
+						scheduleTimeout();
+						return;
+					}
 					try {
 						ttsSlot.ttsPlayer.stop(true);
 					} catch {}
 					done();
 				}, timeoutMs);
 				timer.unref?.();
-			}
+			};
+			scheduleTimeout();
 		});
 	}
 
@@ -217,6 +220,7 @@ export class TTSController {
 		return new Promise<void>((resolve) => {
 			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | null = null;
+			let lastPos = mixer.positionMs(slotId) ?? 0;
 			const done = () => {
 				if (settled) return;
 				settled = true;
@@ -232,15 +236,23 @@ export class TTSController {
 			mixer.on("slotEnd", onSlotEnd);
 			mixer.once("close", done);
 			signal?.addEventListener("abort", done, { once: true });
-			if (timeoutMs && timeoutMs > 0) {
+			const scheduleTimeout = () => {
+				if (!timeoutMs || timeoutMs <= 0) return;
 				timer = setTimeout(() => {
+					const curPos = mixer.positionMs(slotId);
+					if (curPos !== null && curPos > lastPos) {
+						lastPos = curPos;
+						scheduleTimeout();
+						return;
+					}
 					try {
 						mixer.removeSlot(slotId);
 					} catch {}
 					done();
 				}, timeoutMs);
 				timer.unref?.();
-			}
+			};
+			scheduleTimeout();
 		});
 	}
 
@@ -278,13 +290,12 @@ export class TTSController {
 				if (ttsSlot.disposed) return false;
 
 				const ttsOpts = this.getTtsOptions(playerId);
-				const mode = ttsOpts?.mode ?? "pause";
+				const mode = ttsOpts?.mode ?? PLAYER_DEFAULTS.tts.mode;
 				const bgVolume =
 					typeof ttsOpts?.backgroundVolume === "number" && Number.isFinite(ttsOpts.backgroundVolume) ?
 						Math.max(0, Math.min(100, ttsOpts.backgroundVolume))
-					:	DEFAULT_BG_VOLUME;
-				const fadeMs =
-					resolveFadeMs(ttsOpts);
+					:	PLAYER_DEFAULTS.tts.backgroundVolume;
+				const fadeMs = resolveFadeMs(ttsOpts);
 				const ttsGain =
 					typeof ttsOpts?.volume === "number" && Number.isFinite(ttsOpts.volume) ?
 						Math.max(0, Math.min(200, ttsOpts.volume)) / 100
@@ -292,7 +303,7 @@ export class TTSController {
 				const maxTtsMs =
 					typeof ttsOpts?.maxTimeTts === "number" && Number.isFinite(ttsOpts.maxTimeTts) && ttsOpts.maxTimeTts > 0 ?
 						ttsOpts.maxTimeTts
-					:	DEFAULT_MAX_TTS_MS;
+					:	PLAYER_DEFAULTS.tts.maxTimeTts;
 
 				const track: Track = ctx.input.track ?? {
 					id: `tts:${Date.now()}`,
@@ -393,10 +404,10 @@ export class TTSController {
 						ttsSlot,
 						(s) => s === AudioPlayerStatus.Playing || s === AudioPlayerStatus.Idle,
 						itemAc.signal,
-						ctx.input?.startTimeoutMs ?? DEFAULT_TTS_START_MS,
+						ctx.input?.startTimeoutMs ?? PLAYER_DEFAULTS.tts.startTimeoutMs,
 					);
 					if (!ttsSlot.disposed && !itemAc.signal.aborted && ttsSlot.ttsPlayer.state.status === AudioPlayerStatus.Playing) {
-						await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Idle, itemAc.signal, maxTtsMs);
+						await this.waitForStatus(ttsSlot, (s) => s === AudioPlayerStatus.Idle, itemAc.signal, maxTtsMs, true);
 					}
 					return !itemAc.signal.aborted;
 				} finally {

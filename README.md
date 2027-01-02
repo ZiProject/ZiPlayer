@@ -1,8 +1,8 @@
 ## Overview
 
 **ZiPlayer** is a modular audio player monorepo built around `@discordjs/voice` and Opus streaming. It provides queue
-orchestration, smart preloading, crossfade transitions, loudness normalization, anti-stuck recovery, FFmpeg filter chains, browser
-WebAudio Opus streaming (`@ziplayer/client`), and distributed MQTT playback/voice relay (`@ziplayer/net`).
+orchestration, smart preloading, PCM audio mixing with crossfade transitions and priority TTS ducking, anti-stuck recovery, FFmpeg
+filter chains, browser WebAudio Opus streaming (`@ziplayer/client`), and distributed MQTT playback/voice relay (`@ziplayer/net`).
 
 ## Project Structure
 
@@ -15,7 +15,7 @@ WebAudio Opus streaming (`@ziplayer/client`), and distributed MQTT playback/voic
 | `client/`     | `@ziplayer/client`    | Browser Opus receiver (AudioWorklet, zero Node.js APIs)                                      |
 | `adapters/`   | `@ziplayer/adapters`  | Platform/framework adapters                                                                  |
 | `infinity/`   | `@ziplayer/infinity`  | Infinity integration package                                                                 |
-| `examples/`   | —                     | Usage examples (including `examples/13-web-gateway/` WebSocket gateway)                             |
+| `examples/`   | —                     | Usage examples (including `examples/13-web-gateway/` WebSocket gateway)                      |
 | `page/`       | `ziplayer-docs`       | Documentation website                                                                        |
 | `tests/`      | —                     | Unit, regression, and integration tests                                                      |
 | `graphify/`   | —                     | Local AST knowledge graph (`graph.json`, `GRAPH_REPORT.md`, `graph.html`, `GRAPH_TREE.html`) |
@@ -70,50 +70,6 @@ npm test --prefix client                # Run browser receiver tests
 npm test --prefix examples/13-web-gateway      # Run gateway handoff tests
 npm run format:check                    # Check Prettier formatting
 ```
-
-## Building & Querying the Knowledge Graph (Graphify)
-
-ZiPlayer uses [Graphify](https://github.com/Graphify-Labs/graphify) (`graphifyy`) to generate a local, deterministic AST knowledge
-graph stored in `graphify/`. Test suites, examples, and the docs site are excluded via `.graphifyignore`.
-
-### 1. Install Graphify
-
-Requires **Python 3.10+**:
-
-```bash
-pip install graphifyy
-```
-
-### 2. Build / Rebuild the Graph
-
-From the repository root (no LLM API key required):
-
-```bash
-# Extract AST nodes/edges (respects .graphifyignore) and cluster into communities
-graphify update . --force --no-cluster
-graphify cluster-only . --no-label
-```
-
-On Windows PowerShell, move the generated `graphify-out/` folder into `graphify/` and generate the collapsible tree view:
-
-```powershell
-if (Test-Path graphify) { Remove-Item -Recurse -Force graphify }
-Move-Item graphify-out graphify
-graphify tree --graph graphify/graph.json --output graphify/GRAPH_TREE.html --label ZiPlayer
-```
-
-_(On Linux/macOS, use `rm -rf graphify && mv graphify-out graphify`.)_
-
-### 3. Query & Inspect
-
-```bash
-graphify query "PlayerManager" --graph graphify/graph.json
-graphify explain "Player" --graph graphify/graph.json
-graphify path "PlayerManager" "Player" --graph graphify/graph.json
-```
-
-You can also open `graphify/graph.html` (interactive force-directed graph), `graphify/GRAPH_TREE.html` (D3 collapsible tree), or
-`graphify/GRAPH_REPORT.md` directly.
 
 ## 📚 Resources
 

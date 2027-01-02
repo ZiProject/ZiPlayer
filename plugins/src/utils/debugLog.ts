@@ -25,7 +25,7 @@ export function createPluginDebugLogger(
 
 	return (message?: any, ...optionalParams: any[]) => {
 		const combined = [message, ...optionalParams]
-			.map((value) => value instanceof Error ? value.message : String(value))
+			.map((value) => (value instanceof Error ? value.message : String(value)))
 			.join(" ")
 			.toLowerCase();
 		const escalated = /\berror\b|failed|failure|⚠️|warning|denied/.test(combined);

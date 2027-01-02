@@ -37,6 +37,9 @@ export class BusExecError extends Error {
 
 export function isBusExecError(error: unknown, code?: BusErrorCode): error is BusExecError {
 	return (
-		typeof error === "object" && error !== null && (error as { [BRAND]?: boolean })[BRAND] === true && (code === undefined || (error as BusExecError).code === code)
+		typeof error === "object" &&
+		error !== null &&
+		(error as { [BRAND]?: boolean })[BRAND] === true &&
+		(code === undefined || (error as BusExecError).code === code)
 	);
 }

@@ -1,5 +1,18 @@
 import type { LaneSpec } from "../bus/types";
-import type { Branch, CodeNode, CodeOptions, EmitNode, ExecNode, FlowDef, FlowState, IfNode, Node, ParNode, ParOptions, StepOptions } from "./types";
+import type {
+	Branch,
+	CodeNode,
+	CodeOptions,
+	EmitNode,
+	ExecNode,
+	FlowDef,
+	FlowState,
+	IfNode,
+	Node,
+	ParNode,
+	ParOptions,
+	StepOptions,
+} from "./types";
 
 /** Standalone node factories (for `patch`): `f.insertAfter("stream.get", exec("my.scan"))`. */
 export function exec(name: string, opts: StepOptions = {}): ExecNode {
@@ -8,7 +21,11 @@ export function exec(name: string, opts: StepOptions = {}): ExecNode {
 export function code(id: string, opts: CodeOptions): CodeNode {
 	return { kind: "code", id, opts };
 }
-export function emit(event: string, payload?: (s: FlowState) => unknown, opts: { id?: string; when?: (s: FlowState) => boolean } = {}): EmitNode {
+export function emit(
+	event: string,
+	payload?: (s: FlowState) => unknown,
+	opts: { id?: string; when?: (s: FlowState) => boolean } = {},
+): EmitNode {
 	return { kind: "emit", id: opts.id ?? `emit:${event}`, event, payload, when: opts.when };
 }
 
@@ -29,11 +46,20 @@ export class NodeListBuilder<Self> {
 		return this.add(code(id, opts));
 	}
 
-	public emit(event: string, payload?: (s: FlowState) => unknown, opts?: { id?: string; when?: (s: FlowState) => boolean }): Self {
+	public emit(
+		event: string,
+		payload?: (s: FlowState) => unknown,
+		opts?: { id?: string; when?: (s: FlowState) => boolean },
+	): Self {
 		return this.add(emit(event, payload, opts));
 	}
 
-	public if(pred: (s: FlowState) => boolean, then: (b: BranchBuilder) => BranchBuilder, otherwise?: (b: BranchBuilder) => BranchBuilder, id?: string): Self {
+	public if(
+		pred: (s: FlowState) => boolean,
+		then: (b: BranchBuilder) => BranchBuilder,
+		otherwise?: (b: BranchBuilder) => BranchBuilder,
+		id?: string,
+	): Self {
 		const node: IfNode = {
 			kind: "if",
 			id: id ?? `if#${this.nodes.length}`,
@@ -46,7 +72,10 @@ export class NodeListBuilder<Self> {
 
 	/** Parallel group. `branches` maps branch id -> builder. */
 	public par(id: string, branches: Record<string, (b: BranchBuilder) => BranchBuilder>, opts: ParOptions = {}): Self {
-		const list: Branch[] = Object.entries(branches).map(([branchId, build]) => ({ id: branchId, nodes: build(new BranchBuilder()).toNodes() }));
+		const list: Branch[] = Object.entries(branches).map(([branchId, build]) => ({
+			id: branchId,
+			nodes: build(new BranchBuilder()).toNodes(),
+		}));
 		const node: ParNode = { kind: "par", id, branches: list, opts };
 		return this.add(node);
 	}
@@ -93,15 +122,19 @@ export function validateFlow(def: FlowDef): void {
 	const seen = new Set<string>();
 	const visit = (nodes: readonly Node[]) => {
 		for (const node of nodes) {
-			if (seen.has(node.id)) throw new Error(`flow "${def.name}": duplicate step id "${node.id}" (give one of them an explicit id)`);
+			if (seen.has(node.id))
+				throw new Error(`flow "${def.name}": duplicate step id "${node.id}" (give one of them an explicit id)`);
 			seen.add(node.id);
 			if (node.kind === "exec" && node.name === def.name) {
-				throw new Error(`flow "${def.name}": step "${node.id}" executes "${node.name}", which is the flow itself (flows and steps share one name space)`);
+				throw new Error(
+					`flow "${def.name}": step "${node.id}" executes "${node.name}", which is the flow itself (flows and steps share one name space)`,
+				);
 			}
 			if (node.kind === "par") {
 				const branchIds = new Set<string>();
 				for (const branch of node.branches) {
-					if (branchIds.has(branch.id)) throw new Error(`flow "${def.name}": duplicate branch "${branch.id}" in group "${node.id}"`);
+					if (branchIds.has(branch.id))
+						throw new Error(`flow "${def.name}": duplicate branch "${branch.id}" in group "${node.id}"`);
 					branchIds.add(branch.id);
 					visit(branch.nodes);
 				}

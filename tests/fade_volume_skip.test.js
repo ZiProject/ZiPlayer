@@ -210,7 +210,10 @@ test("with crossfade off, the track after a skip fades in from silence", async (
 		await run("audio.play");
 		await run("fade.in");
 		assert.ok(gains.length >= 3, "several steps");
-		assert.ok(gains.every((v, i) => i === 0 || v >= gains[i - 1] - 1e-9), "rising");
+		assert.ok(
+			gains.every((v, i) => i === 0 || v >= gains[i - 1] - 1e-9),
+			"rising",
+		);
 		assert.equal(state.resource.volume.volume, 1);
 		state.resource.playStream.destroy(); // closes the FFmpeg process this resource started
 		state.stream.stream.end();

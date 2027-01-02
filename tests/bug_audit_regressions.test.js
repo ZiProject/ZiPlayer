@@ -82,7 +82,7 @@ test("queue.remove(NaN) returns null and does not remove track 0", async (t) => 
 test("loop queue + skip + previous does not duplicate track A", async (t) => {
 	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-loop");
+	const player = await mgr.create("g-loop", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 	const a = makeTrack("a");
 	const b = makeTrack("b");
 	await player.play([a, b]);
@@ -101,7 +101,7 @@ test("loop queue + skip + previous does not duplicate track A", async (t) => {
 test("pause() when idle returns false; pause() then skip() resets isPaused to false", async (t) => {
 	const mgr = new PlayerManager({ plugins: [makeMockPlugin()] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-pause-skip");
+	const player = await mgr.create("g-pause-skip", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 
 	assert.equal(await player.pause(), false);
 	assert.equal(player.isPaused, false);
@@ -129,7 +129,7 @@ test("two consecutive skip() calls do not throw LANE_REPLACED", async (t) => {
 	});
 	const mgr = new PlayerManager({ plugins: [plugin] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-double-skip");
+	const player = await mgr.create("g-double-skip", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 	await player.play([makeTrack("a"), makeTrack("b"), makeTrack("c")]);
 	hangB = true;
 	mgr.controllers.preload.detach("g-double-skip");
@@ -234,7 +234,7 @@ test("PreloadController caches next track and stream.get consumes it without fet
 	});
 	const mgr = new PlayerManager({ plugins: [plugin] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-preload");
+	const player = await mgr.create("g-preload", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 
 	const preloadReady = new Promise((resolve) => {
 		const off = mgr.bus.on("preload.ready", () => {
@@ -598,7 +598,11 @@ test("seek while track is loading (and skip+seek) applies seek to the loading tr
 	});
 	const mgr = new PlayerManager({ plugins: [plugin] });
 	t.after(() => mgr.destroy());
-	const player = await mgr.create("g-skip-seek", { preload: { enabled: false } });
+	const player = await mgr.create("g-skip-seek", {
+		preload: { enabled: false },
+		crossfade: { enabled: false },
+		tts: { mode: "pause" },
+	});
 
 	await player.play([makeTrack("a"), makeTrack("b")]);
 	deferB = true;
@@ -636,7 +640,11 @@ test("pause during loading, skip, seek, and track.end keeps player paused when a
 	t.after(() => mgr.destroy());
 
 	// 1. Pause during initial loading
-	const p1 = await mgr.create("g-pause-load", { preload: { enabled: false } });
+	const p1 = await mgr.create("g-pause-load", {
+		preload: { enabled: false },
+		crossfade: { enabled: false },
+		tts: { mode: "pause" },
+	});
 	let pauseCalls1 = 0;
 	const origPause1 = p1.audioPlayer.pause.bind(p1.audioPlayer);
 	p1.audioPlayer.pause = (...args) => {
@@ -654,7 +662,11 @@ test("pause during loading, skip, seek, and track.end keeps player paused when a
 	assert.ok(pauseCalls1 >= 1);
 
 	// 2. Pause during skip
-	const p2 = await mgr.create("g-pause-skip", { preload: { enabled: false } });
+	const p2 = await mgr.create("g-pause-skip", {
+		preload: { enabled: false },
+		crossfade: { enabled: false },
+		tts: { mode: "pause" },
+	});
 	await p2.play([makeTrack("a"), makeTrack("b")]);
 	let pauseCalls2 = 0;
 	const origPause2 = p2.audioPlayer.pause.bind(p2.audioPlayer);
@@ -672,7 +684,11 @@ test("pause during loading, skip, seek, and track.end keeps player paused when a
 	assert.ok(pauseCalls2 >= 1);
 
 	// 3. Pause during seek
-	const p3 = await mgr.create("g-pause-seek", { preload: { enabled: false } });
+	const p3 = await mgr.create("g-pause-seek", {
+		preload: { enabled: false },
+		crossfade: { enabled: false },
+		tts: { mode: "pause" },
+	});
 	await p3.play(makeTrack("a"));
 	let pauseCalls3 = 0;
 	const origPause3 = p3.audioPlayer.pause.bind(p3.audioPlayer);
@@ -690,7 +706,11 @@ test("pause during loading, skip, seek, and track.end keeps player paused when a
 	assert.ok(pauseCalls3 >= 1);
 
 	// 4. Pause during track.end transition
-	const p4 = await mgr.create("g-pause-end", { preload: { enabled: false } });
+	const p4 = await mgr.create("g-pause-end", {
+		preload: { enabled: false },
+		crossfade: { enabled: false },
+		tts: { mode: "pause" },
+	});
 	await p4.play([makeTrack("a"), makeTrack("b")]);
 	let pauseCalls4 = 0;
 	const origPause4 = p4.audioPlayer.pause.bind(p4.audioPlayer);

@@ -83,8 +83,13 @@ export class PreloadController {
 			async (ctx: ExecContext<PlayFlowState>) => {
 				const playerId = ctx.playerId ?? ctx.input?.playerId;
 				if (!playerId) return;
-				if (ctx.input?.player?.options?.preload?.enabled === false) {
-					this.bus.logLine("debug", "[PreloadController] " + `preload.run skipped (player=${playerId}, preload disabled)`);
+				const playerOpts = ctx.input?.player?.options;
+				if (playerOpts?.lowPerformance || playerOpts?.preload?.enabled === false) {
+					this.bus.logLine(
+						"debug",
+						"[PreloadController] " +
+							`preload.run skipped (player=${playerId}, ${playerOpts?.lowPerformance ? "lowPerformance" : "preload disabled"})`,
+					);
 					return;
 				}
 				const qEntry = this.queue.get(playerId);
@@ -103,7 +108,11 @@ export class PreloadController {
 				}
 				this.detach(playerId);
 				this.bus.logLine("debug", "[PreloadController] " + `preload.run fetching "${target.title}" (player=${playerId})`);
-				const res = await ctx.try<StreamInfo>("stream.get", { playerId, track: target, usePreload: false }, { mode: "first" });
+				const res = await ctx.try<StreamInfo>(
+					"stream.get",
+					{ playerId, player: ctx.input?.player, track: target, usePreload: false },
+					{ mode: "first" },
+				);
 				const sourceTrack = ctx.input?.track;
 				const current = this.queue.get(playerId)?.currentTrack;
 				const sameTrack =

@@ -1,11 +1,11 @@
 import type { AudioResource } from "@discordjs/voice";
 import type { Bus, ExecContext } from "../bus";
 import type { StreamInfo, Track } from "../types";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { AudioController } from "./AudioController";
 import type { PlayFlowState } from "./types";
 
 const PCM_BYTES_PER_SECOND = 192_000; // 48 kHz * 2 channels * 2 bytes (16-bit LE)
-const DEFAULT_FADE_MS = 1000;
 const STEP_MS = 40;
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -73,15 +73,15 @@ export class FadeController {
 		const smart = opts.smartTransition;
 		let duration =
 			smart?.enabled ?
-				(smart.baseDurationMs ?? opts.crossfade.durationMs ?? DEFAULT_FADE_MS)
-			:	(opts.crossfade.durationMs ?? DEFAULT_FADE_MS);
+				(smart.baseDurationMs ?? opts.crossfade.durationMs ?? PLAYER_DEFAULTS.crossfade.durationMs)
+			:	(opts.crossfade.durationMs ?? PLAYER_DEFAULTS.crossfade.durationMs);
 		if (smart?.enabled && smart.genreAware && state.track?.metadata?.genre) {
 			const g = String(state.track.metadata.genre).toLowerCase().trim();
 			const map = smart.genreDurations;
 			if (map && typeof map[g] === "number") duration = map[g];
 		}
-		const minMs = smart?.minDurationMs ?? 0;
-		const maxMs = smart?.maxDurationMs ?? 8000;
+		const minMs = smart?.minDurationMs ?? PLAYER_DEFAULTS.smartTransition.minDurationMs;
+		const maxMs = smart?.maxDurationMs ?? PLAYER_DEFAULTS.smartTransition.maxDurationMs;
 		return Math.max(minMs, Math.min(maxMs, duration));
 	}
 
@@ -239,7 +239,7 @@ export class FadeController {
 				const expectedSessionId = ctx.input?.sessionId ?? slot.sessionId;
 				if (slot.sessionId !== expectedSessionId) return;
 
-				const fadeMs = ctx.input?.fadeMs ?? DEFAULT_FADE_MS;
+				const fadeMs = ctx.input?.fadeMs ?? PLAYER_DEFAULTS.crossfade.durationMs;
 				const nextTrack = await this.bus.value<Track | null>("next.peek", { playerId }, { playerId, source: "FadeController" });
 				if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) return;
 				if (!nextTrack) {
@@ -292,17 +292,28 @@ export class FadeController {
 					let activeTrack = pickedTrack;
 					const sameTrack = pickedTrack === nextTrack || (pickedTrack.id === nextTrack.id && pickedTrack.url === nextTrack.url);
 					if (!sameTrack) {
-						try { void stream?.destroy?.(); } catch {}
-						stream = await this.bus.value<StreamInfo | undefined>("stream.get", { playerId, player: ctx.input?.player, track: activeTrack },
-							{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout, source: "FadeController" });
+						try {
+							void stream?.destroy?.();
+						} catch {}
+						stream = await this.bus.value<StreamInfo | undefined>(
+							"stream.get",
+							{ playerId, player: ctx.input?.player, track: activeTrack },
+							{ playerId, mode: "first", timeoutMs: ctx.input?.player?.options?.extractorTimeout, source: "FadeController" },
+						);
 						if (slot.disposed || !slot.mixer || slot.sessionId !== expectedSessionId) {
-							try { void stream?.destroy?.(); } catch {}
+							try {
+								void stream?.destroy?.();
+							} catch {}
 							return;
 						}
 						if (!stream) {
 							slot.suppressEnd = false;
 							if (slot.mixerSlotId === null) {
-								void this.bus.try("track.end", { playerId, player: ctx.input?.player, track: activeTrack, sessionId: slot.sessionId, reason: "end" }, { playerId, source: "FadeController" });
+								void this.bus.try(
+									"track.end",
+									{ playerId, player: ctx.input?.player, track: activeTrack, sessionId: slot.sessionId, reason: "end" },
+									{ playerId, source: "FadeController" },
+								);
 							} else {
 								await this.bus.try("fade.out", { playerId, fadeMs }, { playerId, source: "FadeController" });
 							}

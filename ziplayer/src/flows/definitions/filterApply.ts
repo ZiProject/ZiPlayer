@@ -14,9 +14,21 @@ export const filterApplyFlow: FlowDef = flow("filter.apply")
 	// serialize filter changes: every change finishes (including its reposition) before the next one starts
 	.lane({ key: "filter", policy: "queue" })
 	.exec("filter.get", { out: "before" })
-	.exec("filter.set", { when: (s) => s.action === "set", in: (s) => ({ playerId: s.playerId, filters: s.filters ?? [] }), out: "filters" })
-	.exec("filter.add", { when: (s) => s.action === "add", in: (s) => ({ playerId: s.playerId, filter: s.filter }), out: "filters" })
-	.exec("filter.remove", { when: (s) => s.action === "remove", in: (s) => ({ playerId: s.playerId, name: s.name }), out: "filters" })
+	.exec("filter.set", {
+		when: (s) => s.action === "set",
+		in: (s) => ({ playerId: s.playerId, filters: s.filters ?? [] }),
+		out: "filters",
+	})
+	.exec("filter.add", {
+		when: (s) => s.action === "add",
+		in: (s) => ({ playerId: s.playerId, filter: s.filter }),
+		out: "filters",
+	})
+	.exec("filter.remove", {
+		when: (s) => s.action === "remove",
+		in: (s) => ({ playerId: s.playerId, name: s.name }),
+		out: "filters",
+	})
 	.exec("filter.clear", { when: (s) => s.action === "clear", in: (s) => ({ playerId: s.playerId }), out: "filters" })
 	.code("filter.diff", {
 		run: (ctx) => {
@@ -26,17 +38,21 @@ export const filterApplyFlow: FlowDef = flow("filter.apply")
 	.if(
 		(s) => Boolean(s.changed) && s.reposition !== false,
 		(b) =>
-			b
-				.exec("playback.position", { out: "at" })
-				.if(
-					(s) => Boolean(s.at?.active) && Boolean(s.at?.track) && !s.at.track.isLive,
-					(b2) =>
-						b2
-							.exec("stream.reposition", {
-								in: (s) => ({ playerId: s.playerId, player: s.player, track: s.at.track, position: s.at.position, reason: "filter" }),
-								out: "repositioned",
-							})
-							.emit("filter.applied", (s) => ({ filters: s.filters, position: s.at.position })),
-				),
+			b.exec("playback.position", { out: "at" }).if(
+				(s) => Boolean(s.at?.active) && Boolean(s.at?.track) && !s.at.track.isLive,
+				(b2) =>
+					b2
+						.exec("stream.reposition", {
+							in: (s) => ({
+								playerId: s.playerId,
+								player: s.player,
+								track: s.at.track,
+								position: s.at.position,
+								reason: "filter",
+							}),
+							out: "repositioned",
+						})
+						.emit("filter.applied", (s) => ({ filters: s.filters, position: s.at.position })),
+			),
 	)
 	.build();

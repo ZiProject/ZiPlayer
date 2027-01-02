@@ -12,6 +12,7 @@ import {
 import type { Bus, ExecContext } from "../bus";
 import { WebAudioConnection } from "../output/WebAudioConnection";
 import type { PlayerOptions, VoiceChannel } from "../types";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 import type { PlayFlowState } from "./types";
 
 export interface ConnectionSlot {
@@ -65,9 +66,9 @@ export class ConnectionController {
 				webAudio: new Map(),
 				audioPlayer: opts.audioPlayer ?? null,
 				channel: null,
-				selfDeaf: opts.options?.selfDeaf ?? true,
-				selfMute: opts.options?.selfMute ?? false,
-				group: opts.options?.group ?? "default",
+				selfDeaf: opts.options?.selfDeaf ?? PLAYER_DEFAULTS.selfDeaf,
+				selfMute: opts.options?.selfMute ?? PLAYER_DEFAULTS.selfMute,
+				group: opts.options?.group ?? PLAYER_DEFAULTS.group,
 				readyTimeoutMs: opts.readyTimeoutMs ?? 20_000,
 				connectRetries: opts.connectRetries ?? 1,
 			};
@@ -391,7 +392,8 @@ export class ConnectionController {
 			const slot = this.slots.get(playerId);
 			if (!slot || !slot.audioPlayer) return;
 			const leaderId = this.forward?.getLeaderId(playerId) ?? null;
-			const targetPlayer = slot.speechPlayer ?? (leaderId ? this.slots.get(leaderId)?.audioPlayer : undefined) ?? slot.audioPlayer;
+			const targetPlayer =
+				slot.speechPlayer ?? (leaderId ? this.slots.get(leaderId)?.audioPlayer : undefined) ?? slot.audioPlayer;
 			const conn = ctx.input?.connection;
 			if (isWebAudioConnection(conn)) {
 				conn.subscribe(targetPlayer);

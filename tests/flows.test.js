@@ -11,7 +11,8 @@ function setup(opts = {}) {
 	return { bus, flows, logs };
 }
 /** Handler that records its name and optionally writes into the shared state. */
-const step = (bus, trace, name, fn = () => undefined, opts) => bus.register("test", name, (ctx) => (trace.push(name), fn(ctx)), opts);
+const step = (bus, trace, name, fn = () => undefined, opts) =>
+	bus.register("test", name, (ctx) => (trace.push(name), fn(ctx)), opts);
 
 test("steps run in order; out/outAll/in/when/require/optional behave", async () => {
 	const { bus, flows, logs } = setup();
@@ -19,7 +20,9 @@ test("steps run in order; out/outAll/in/when/require/optional behave", async () 
 	step(bus, trace, "a", () => "A");
 	step(bus, trace, "b", (ctx) => `B(${ctx.input.x})`);
 	step(bus, trace, "never", () => "no");
-	step(bus, trace, "boom", () => { throw new Error("optional failure"); });
+	step(bus, trace, "boom", () => {
+		throw new Error("optional failure");
+	});
 	flows.define(
 		flow("f1")
 			.exec("a", { out: "a" })
@@ -41,7 +44,9 @@ test("steps run in order; out/outAll/in/when/require/optional behave", async () 
 test("require: no handler is an error (NO_HANDLER); a failing step stops the flow", async () => {
 	const { bus, flows } = setup();
 	const trace = [];
-	step(bus, trace, "x", () => { throw new Error("x failed"); });
+	step(bus, trace, "x", () => {
+		throw new Error("x failed");
+	});
 	step(bus, trace, "y");
 	flows.define(flow("f2").exec("nothing", { require: true }).exec("y").build());
 	await assert.rejects(flows.run("f2"), (e) => e.code === "NO_HANDLER");
@@ -57,8 +62,16 @@ test("mode: first and retry with backoff", async () => {
 	bus.reg("src", () => undefined);
 	bus.reg("src", () => "second");
 	bus.reg("src", () => "third");
-	bus.reg("flaky", () => { if (++tries < 3) throw new Error("flaky"); return "ok"; });
-	flows.define(flow("f4").exec("src", { mode: "first", out: "src" }).exec("flaky", { retry: { times: 2, backoffMs: 1 }, out: "flaky" }).build());
+	bus.reg("flaky", () => {
+		if (++tries < 3) throw new Error("flaky");
+		return "ok";
+	});
+	flows.define(
+		flow("f4")
+			.exec("src", { mode: "first", out: "src" })
+			.exec("flaky", { retry: { times: 2, backoffMs: 1 }, out: "flaky" })
+			.build(),
+	);
 	const s = await flows.run("f4");
 	assert.equal(s.src, "second");
 	assert.equal(s.flaky, "ok");
@@ -69,7 +82,9 @@ test("mode: first and retry with backoff", async () => {
 test("code step: ctx.try / ctx.exec / ctx.emit; calls are declared and undeclared calls warn", async () => {
 	const { bus, flows, logs } = setup();
 	const trace = [];
-	step(bus, trace, "rank", () => { throw new Error("no rank"); });
+	step(bus, trace, "rank", () => {
+		throw new Error("no rank");
+	});
 	step(bus, trace, "fallback", () => "fb");
 	step(bus, trace, "surprise");
 	const events = [];
@@ -103,7 +118,11 @@ test("if/else and emit steps", async () => {
 	bus.on("done", (p) => events.push(p));
 	flows.define(
 		flow("f6")
-			.if((s) => s.go, (b) => b.exec("yes"), (b) => b.exec("no"))
+			.if(
+				(s) => s.go,
+				(b) => b.exec("yes"),
+				(b) => b.exec("no"),
+			)
 			.emit("done", (s) => ({ go: s.go }))
 			.build(),
 	);
@@ -121,9 +140,13 @@ function parFlow(name, branches, opts) {
 test("par: branches overlap; optional branch failure is logged, required branch failure fails the flow and aborts the rest", async () => {
 	const { bus, flows, logs } = setup();
 	const trace = [];
-	step(bus, trace, "m1", async () => { await sleep(30); });
+	step(bus, trace, "m1", async () => {
+		await sleep(30);
+	});
 	step(bus, trace, "m2");
-	step(bus, trace, "r1", () => { throw new Error("related down"); });
+	step(bus, trace, "r1", () => {
+		throw new Error("related down");
+	});
 	step(bus, trace, "after");
 	flows.define(parFlow("p1", { main: (b) => b.exec("m1").exec("m2"), related: (b) => b.exec("r1") }, { required: ["main"] }));
 	const t0 = Date.now();
@@ -135,8 +158,20 @@ test("par: branches overlap; optional branch failure is logged, required branch 
 
 	// required branch fails -> flow rejects, sibling gets aborted
 	let siblingAborted = false;
-	bus.reg("slowRel", (ctx) => new Promise((_, rej) => ctx.signal.addEventListener("abort", () => { siblingAborted = true; rej(ctx.signal.reason); })));
-	bus.reg("mainFail", async () => { await sleep(10); throw new Error("main down"); });
+	bus.reg(
+		"slowRel",
+		(ctx) =>
+			new Promise((_, rej) =>
+				ctx.signal.addEventListener("abort", () => {
+					siblingAborted = true;
+					rej(ctx.signal.reason);
+				}),
+			),
+	);
+	bus.reg("mainFail", async () => {
+		await sleep(10);
+		throw new Error("main down");
+	});
 	flows.define(parFlow("p2", { main: (b) => b.exec("mainFail"), related: (b) => b.exec("slowRel") }, { required: ["main"] }));
 	await assert.rejects(flows.run("p2"), (e) => e.code === "HANDLER_ERROR" && e.cause.message === "main down");
 	assert.equal(siblingAborted, true);
@@ -146,14 +181,36 @@ test("par: branches overlap; optional branch failure is logged, required branch 
 test("par join:race resolves on the first successful branch and aborts the others; all failing rejects", async () => {
 	const { bus, flows } = setup();
 	let slowAborted = false;
-	bus.reg("fast", async () => { await sleep(10); return "fast"; });
-	bus.reg("slow", (ctx) => new Promise((_, rej) => ctx.signal.addEventListener("abort", () => { slowAborted = true; rej(ctx.signal.reason); })));
-	bus.reg("bad", () => { throw new Error("bad"); });
-	flows.define(flow("race").par("g", { a: (b) => b.exec("slow"), b: (b) => b.exec("fast", { out: "winner" }) }, { join: "race" }).build());
+	bus.reg("fast", async () => {
+		await sleep(10);
+		return "fast";
+	});
+	bus.reg(
+		"slow",
+		(ctx) =>
+			new Promise((_, rej) =>
+				ctx.signal.addEventListener("abort", () => {
+					slowAborted = true;
+					rej(ctx.signal.reason);
+				}),
+			),
+	);
+	bus.reg("bad", () => {
+		throw new Error("bad");
+	});
+	flows.define(
+		flow("race")
+			.par("g", { a: (b) => b.exec("slow"), b: (b) => b.exec("fast", { out: "winner" }) }, { join: "race" })
+			.build(),
+	);
 	const s = await flows.run("race");
 	assert.equal(s.winner, "fast");
 	assert.equal(slowAborted, true);
-	flows.define(flow("race2").par("g", { a: (b) => b.exec("bad"), b: (b) => b.exec("bad", { id: "bad2" }) }, { join: "race" }).build());
+	flows.define(
+		flow("race2")
+			.par("g", { a: (b) => b.exec("bad"), b: (b) => b.exec("bad", { id: "bad2" }) }, { join: "race" })
+			.build(),
+	);
 	await assert.rejects(flows.run("race2"), /every branch/);
 	bus.dispose();
 });
@@ -162,9 +219,18 @@ test("par timeout fails the flow unless the group is optional", async () => {
 	const { bus, flows, logs } = setup();
 	bus.reg("hang", (ctx) => new Promise((_, rej) => ctx.signal.addEventListener("abort", () => rej(ctx.signal.reason))));
 	bus.reg("tail", () => "tail");
-	flows.define(flow("t1").par("g", { a: (b) => b.exec("hang") }, { timeoutMs: 30 }).build());
+	flows.define(
+		flow("t1")
+			.par("g", { a: (b) => b.exec("hang") }, { timeoutMs: 30 })
+			.build(),
+	);
 	await assert.rejects(flows.run("t1"), (e) => e.code === "TIMEOUT");
-	flows.define(flow("t2").par("g", { a: (b) => b.exec("hang") }, { timeoutMs: 30, optional: true }).exec("tail", { out: "tail" }).build());
+	flows.define(
+		flow("t2")
+			.par("g", { a: (b) => b.exec("hang") }, { timeoutMs: 30, optional: true })
+			.exec("tail", { out: "tail" })
+			.build(),
+	);
 	assert.equal((await flows.run("t2")).tail, "tail");
 	assert.ok(logs.some((l) => /group=g \(optional, continuing\)/.test(l.message)));
 	bus.dispose();
@@ -184,10 +250,14 @@ test("step timeout and flow timeout; a flow has no overall limit unless it decla
 
 test("a flow lane replaces the running run of the same player", async () => {
 	const { bus, flows } = setup();
-	bus.reg("work", (ctx) => new Promise((resolve, rej) => {
-		const t = setTimeout(() => resolve(ctx.input.id), 40);
-		ctx.signal.addEventListener("abort", () => (clearTimeout(t), rej(ctx.signal.reason)));
-	}));
+	bus.reg(
+		"work",
+		(ctx) =>
+			new Promise((resolve, rej) => {
+				const t = setTimeout(() => resolve(ctx.input.id), 40);
+				ctx.signal.addEventListener("abort", () => (clearTimeout(t), rej(ctx.signal.reason)));
+			}),
+	);
 	flows.define(flow("lane").lane({ key: "play", policy: "replace" }).exec("work", { out: "done" }).build());
 	const first = flows.run("lane", { id: 1 }, { playerId: "g1" });
 	await sleep(5);
@@ -202,9 +272,23 @@ test("before/after handlers wrap a flow: rewrite its input, stop it, observe the
 	const trace = [];
 	step(bus, trace, "core", (ctx) => ctx.input.value);
 	flows.define(flow("wrap").exec("core", { out: "result" }).build());
-	bus.register("ext", "wrap", (ctx) => { ctx.input = { ...ctx.input, value: "patched-by-ext" }; }, { stage: "before" });
+	bus.register(
+		"ext",
+		"wrap",
+		(ctx) => {
+			ctx.input = { ...ctx.input, value: "patched-by-ext" };
+		},
+		{ stage: "before" },
+	);
 	let seen;
-	bus.register("ext", "wrap", (ctx) => { seen = ctx.results.at(-1).result; }, { stage: "after" });
+	bus.register(
+		"ext",
+		"wrap",
+		(ctx) => {
+			seen = ctx.results.at(-1).result;
+		},
+		{ stage: "after" },
+	);
 	assert.equal((await flows.run("wrap", { value: "orig" })).result, "patched-by-ext");
 	assert.equal(seen, "patched-by-ext");
 	const off = bus.register("veto", "wrap", (ctx) => ctx.stop(), { stage: "before", priority: 100 });
@@ -221,10 +305,14 @@ test("patch: insert/replace/remove/configure hit the right branch; runs keep the
 	flows.define(
 		flow("playflow")
 			.exec("load")
-			.par("playback", {
-				main: (b) => b.exec("get").exec("filter").exec("create").exec("play").exec("fade", { optional: true }),
-				related: (b) => b.exec("rel").exec("queue"),
-			}, { required: ["main"] })
+			.par(
+				"playback",
+				{
+					main: (b) => b.exec("get").exec("filter").exec("create").exec("play").exec("fade", { optional: true }),
+					related: (b) => b.exec("rel").exec("queue"),
+				},
+				{ required: ["main"] },
+			)
 			.build(),
 	);
 	const unpatch = flows.patch("playflow", (f) => {
@@ -238,16 +326,28 @@ test("patch: insert/replace/remove/configure hit the right branch; runs keep the
 	});
 	const def = flows.get("playflow");
 	const par = def.nodes[1];
-	assert.deepEqual(par.branches.map((b) => b.id), ["main", "extra"]);
-	assert.deepEqual(par.branches[0].nodes.map((n) => n.id), ["get", "scan", "filter", "create", "mine", "play"]);
+	assert.deepEqual(
+		par.branches.map((b) => b.id),
+		["main", "extra"],
+	);
+	assert.deepEqual(
+		par.branches[0].nodes.map((n) => n.id),
+		["get", "scan", "filter", "create", "mine", "play"],
+	);
 	assert.equal(par.branches[0].nodes[0].opts.timeoutMs, 1234);
 	assert.deepEqual(par.opts, { required: ["main", "extra"], timeoutMs: 9999 });
 	await flows.run("playflow");
 	assert.ok(trace.includes("mine") && !trace.includes("fade") && !trace.includes("rel"));
 
-	assert.deepEqual(flows.get("playflow").nodes[1].branches.map((b) => b.id), ["main", "extra"]);
+	assert.deepEqual(
+		flows.get("playflow").nodes[1].branches.map((b) => b.id),
+		["main", "extra"],
+	);
 	unpatch();
-	assert.deepEqual(flows.get("playflow").nodes[1].branches.map((b) => b.id), ["main", "related"]);
+	assert.deepEqual(
+		flows.get("playflow").nodes[1].branches.map((b) => b.id),
+		["main", "related"],
+	);
 	flows.patch("playflow", (f) => f.remove("filter"));
 	flows.reset("playflow");
 	assert.ok(flows.get("playflow").nodes[1].branches[0].nodes.some((n) => n.id === "filter"));
@@ -257,7 +357,10 @@ test("patch: insert/replace/remove/configure hit the right branch; runs keep the
 test("patch snapshot: a patch applied during a run only affects later runs", async () => {
 	const { bus, flows } = setup();
 	const trace = [];
-	bus.reg("slow", async () => { trace.push("slow"); await sleep(30); });
+	bus.reg("slow", async () => {
+		trace.push("slow");
+		await sleep(30);
+	});
 	step(bus, trace, "added");
 	step(bus, trace, "tail");
 	flows.define(flow("snap").exec("slow").exec("tail").build());
@@ -274,7 +377,12 @@ test("patch snapshot: a patch applied during a run only affects later runs", asy
 
 test("invalid patches throw with a helpful message and change nothing", () => {
 	const { bus, flows } = setup();
-	flows.define(flow("v").exec("a").par("g", { x: (b) => b.exec("b"), y: (b) => b.exec("c") }, { required: ["x"] }).build());
+	flows.define(
+		flow("v")
+			.exec("a")
+			.par("g", { x: (b) => b.exec("b"), y: (b) => b.exec("c") }, { required: ["x"] })
+			.build(),
+	);
 	assert.throws(() => flows.patch("v", (f) => f.remove("nope")), /no step "nope" \(known: a, g, b, c\)/);
 	assert.throws(() => flows.patch("v", (f) => f.insertAfter("a", exec("b"))), /duplicate step id "b"/);
 	assert.throws(() => flows.patch("v", (f) => f.configure("g", { required: ["zzz"] })), /unknown branch "zzz"/);
@@ -295,7 +403,14 @@ test("describe prints lane, groups, branches and the handlers registered for eac
 		flow("play.start")
 			.lane({ key: "play", policy: "replace" })
 			.exec("track.load", { timeoutMs: 10000 })
-			.par("playback", { main: (b) => b.exec("stream.get", { mode: "first", out: "stream" }).code("select", { calls: ["x"], run() {} }), related: (b) => b.exec("related.get") }, { required: ["main"], timeoutMs: 60000 })
+			.par(
+				"playback",
+				{
+					main: (b) => b.exec("stream.get", { mode: "first", out: "stream" }).code("select", { calls: ["x"], run() {} }),
+					related: (b) => b.exec("related.get"),
+				},
+				{ required: ["main"], timeoutMs: 60000 },
+			)
 			.build(),
 	);
 	const text = flows.describe("play.start");
@@ -318,8 +433,15 @@ test("redefining a flow keeps its patches; a patch that no longer fits rejects t
 	flows.define(flow("r").exec("a").exec("b").build());
 	flows.patch("r", (f) => f.insertAfter("a", exec("mine")));
 	flows.define(flow("r").exec("a").exec("b").exec("c").build());
-	assert.deepEqual(flows.get("r").nodes.map((n) => n.id), ["a", "mine", "b", "c"]);
+	assert.deepEqual(
+		flows.get("r").nodes.map((n) => n.id),
+		["a", "mine", "b", "c"],
+	);
 	assert.throws(() => flows.define(flow("r").exec("b").build()), /no step "a"/);
-	assert.deepEqual(flows.get("r").nodes.map((n) => n.id), ["a", "mine", "b", "c"], "failed define changed nothing");
+	assert.deepEqual(
+		flows.get("r").nodes.map((n) => n.id),
+		["a", "mine", "b", "c"],
+		"failed define changed nothing",
+	);
 	bus.dispose();
 });

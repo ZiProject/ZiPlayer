@@ -291,3 +291,102 @@ test("play.request respects tts.interrupt: true (default) vs false (queued)", as
 	assert.deepEqual(calls, ["input.normalize", "search.resolve", "queue.add"]);
 	bus.dispose();
 });
+
+test("PcmCrossfadeMixer: ready music slot keeps flowing while a newly added slot is still buffering", async () => {
+	const mixer = new PcmCrossfadeMixer({ masterGain: 1, underrunSilenceMs: 0 });
+	const music = new PassThrough();
+	const tts = new PassThrough();
+	const frames = [];
+	mixer.on("data", (chunk) => frames.push(chunk));
+
+	mixer.play(music, { id: "music:1", gain: 1 });
+	mixer.play(tts, { id: "tts:1", gain: 1 }); // 0 bytes buffered yet
+	music.write(makeConstPcm(1000, 2));
+
+	await new Promise((r) => setTimeout(r, 20));
+	assert.equal(frames.length, 2);
+	assert.equal(frames[0].readInt16LE(0), 1000);
+	assert.equal(frames[1].readInt16LE(0), 1000);
+
+	tts.write(makeConstPcm(500, 1));
+	await new Promise((r) => setTimeout(r, 20));
+	assert.equal(frames.length, 3);
+	assert.equal(frames[2].readInt16LE(0), 500);
+
+	music.end();
+	tts.end();
+	mixer.destroy();
+});
+
+test("TTSController priority mode: destroying mixer resolves tts.play promptly and emits tts.ended", async () => {
+	const bus = new Bus();
+	const controllers = createControllers(bus);
+	const playerId = "guild-tts-mixer-destroy";
+	let resource;
+	try {
+		const playerHandle = {
+			id: playerId,
+			options: { tts: { mode: "priority", backgroundVolume: 20, fadeMs: 0 } },
+		};
+		controllers.audio.playerResolver = () => playerHandle;
+		bus.emit(playerId, "player.created", { options: playerHandle.options }, "test");
+
+		const audioSlot = controllers.audio.ensure(playerId);
+		audioSlot.audioPlayer.play = () => {};
+
+		const musicSrc = new PassThrough();
+		const track = { id: "t1", title: "Music", url: "https://example.com/1", duration: 60000, source: "test" };
+		const stream = { stream: musicSrc, streamType: StreamType.Raw, inputType: StreamType.Raw, track };
+
+		resource = await bus.value(
+			"resource.create",
+			{ playerId, player: playerHandle, track, stream },
+			{ playerId, source: "test" },
+		);
+		await bus.exec(
+			"audio.play",
+			{ playerId, player: playerHandle, track, resource, stream, pcmStream: musicSrc },
+			{ playerId, source: "test" },
+		);
+
+		Object.defineProperty(audioSlot.audioPlayer, "state", {
+			configurable: true,
+			get: () => ({ status: AudioPlayerStatus.Playing, resource }),
+		});
+		audioSlot.mixer.on("data", () => {});
+		musicSrc.write(makeConstPcm(1000, 4));
+
+		const events = [];
+		bus.on("tts.started", () => events.push("tts.started"));
+		bus.on("tts.ended", () => events.push("tts.ended"));
+
+		const ttsSrc = new PassThrough();
+		const ttsTrack = { id: "tts-1", title: "Hello", url: "tts://hello", duration: 0, source: "tts" };
+		const ttsPromise = bus.exec(
+			"tts.play",
+			{
+				playerId,
+				text: "Hello",
+				track: ttsTrack,
+				stream: { stream: ttsSrc, streamType: StreamType.Raw, inputType: StreamType.Raw, track: ttsTrack },
+			},
+			{ playerId, source: "test" },
+		);
+
+		await new Promise((r) => setTimeout(r, 30));
+		assert.deepEqual(events, ["tts.started"]);
+
+		// Simulate AudioController.destroyMixer when audioPlayer transitions to Idle.
+		controllers.audio.destroyMixer(audioSlot);
+
+		const settled = await Promise.race([ttsPromise.then(() => true), new Promise((r) => setTimeout(() => r(false), 500))]);
+		assert.equal(settled, true, "tts.play should resolve immediately when mixer is destroyed");
+		assert.deepEqual(events, ["tts.started", "tts.ended"]);
+		assert.equal(audioSlot.duckFactor, 1);
+	} finally {
+		resource?.playStream?.destroy?.();
+		controllers.detachPlayer(playerId);
+		controllers.dispose();
+		bus.dispose();
+	}
+});

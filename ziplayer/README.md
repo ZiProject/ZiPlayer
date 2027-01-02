@@ -62,7 +62,8 @@ you zero-friction setup for basic bots and full pipeline control for advanced wo
   shuffling, and playback history.
 - 🔄 **Anti-Stuck & Resilience** — Automatic stall recovery, rapid stream retry, preload fallback, and controlled error-skip
   protection.
-- 🧠 **Smart Transitions & Crossfade** — PCM crossfade mixer with genre/BPM-aware transition durations and beat-alignment support.
+- 🎚️ **PCM Audio Mixer & Crossfade** — Multi-slot PCM mixer (`PcmCrossfadeMixer`) supporting smooth crossfade transitions and
+  priority TTS mixing over active playback.
 - 📻 **Playback Mirror / Forward Mode** — Multi-guild broadcasting where follower players subscribe directly to a leader's audio
   output without re-encoding.
 - 💾 **Session Serialization & State Recovery** — Export and restore player state (queue, current track, position, volume, loop
@@ -357,8 +358,8 @@ Built-in flows registered on `manager.flows`:
   - `related`: `play.related`
 - `track.end`: `session.validate` → `stream.destroy` → `next.pick` → `track.advance` (`play.startOrSkip`)
 - `stream.reposition` _(lane `stream`, policy `replace`)_: `audio.suppressEnd` → `stream.recreate` / fallback (`stream.get` →
-  `stream.ensure` → `session.validate` → `stream.destroy` → `stream.commit`) → `session.validate:afterGet` → `stream.filter` → `resource.create` →
-  `audio.play` → `fade.in`
+  `stream.ensure` → `session.validate` → `stream.destroy` → `stream.commit`) → `session.validate:afterGet` → `stream.filter` →
+  `resource.create` → `audio.play` → `fade.in`
 - `seek` _(lane `seek`, policy `replace`)_: `playback.position` → `seek.validate` → (`seek.pending` or `stream.reposition`) → emit
   `track.seeked`
 - `filter.apply` _(lane `filter`, policy `queue`)_: `filter.get` → `filter.set`/`add`/`remove`/`clear` → `filter.diff` →
@@ -502,43 +503,41 @@ Listen to events on `PlayerManager` (`manager.on(event, ...)`):
 
 ### `PlayerManagerOptions`
 
-| Option                  | Type                                                                     | Default | Description                                      |
-| ----------------------- | ------------------------------------------------------------------------ | ------- | ------------------------------------------------ |
-| `plugins`               | `SourcePluginLike[]`                                                     | `[]`    | Source/search plugins registered globally        |
-| `extensions`            | `any[]`                                                                  | `[]`    | Extensions activated on manager startup          |
-| `extractorTimeout`      | `number`                                                                 | `50000` | Timeout (ms) for plugin search/stream extraction |
-| `autoCleanup`           | `boolean`                                                                | `false` | Periodically clean up inactive players           |
-| `cleanupInterval`       | `number`                                                                 | —       | Interval (ms) for `autoCleanup`                  |
-| `enableSearchCache`     | `boolean`                                                                | `false` | Enable in-memory search result caching           |
-| `enableStatsCollection` | `boolean`                                                                | `false` | Emit periodic `stats` events                     |
-| `trackMiddleware`       | `TrackMiddleware \| TrackMiddleware[]`                                   | —       | Global middleware applied to resolved tracks     |
+| Option                  | Type                                                                                | Default | Description                                        |
+| ----------------------- | ----------------------------------------------------------------------------------- | ------- | -------------------------------------------------- |
+| `plugins`               | `SourcePluginLike[]`                                                                | `[]`    | Source/search plugins registered globally          |
+| `extensions`            | `any[]`                                                                             | `[]`    | Extensions activated on manager startup            |
+| `extractorTimeout`      | `number`                                                                            | `50000` | Timeout (ms) for plugin search/stream extraction   |
+| `autoCleanup`           | `boolean`                                                                           | `false` | Periodically clean up inactive players             |
+| `cleanupInterval`       | `number`                                                                            | —       | Interval (ms) for `autoCleanup`                    |
+| `enableSearchCache`     | `boolean`                                                                           | `false` | Enable in-memory search result caching             |
+| `enableStatsCollection` | `boolean`                                                                           | `false` | Emit periodic `stats` events                       |
+| `trackMiddleware`       | `TrackMiddleware \| TrackMiddleware[]`                                              | —       | Global middleware applied to resolved tracks       |
 | `debugLevel`            | `boolean \| "off" \| "error" \| "warn" \| "info" \| "debug" \| "verbose" \| "time"` | —       | `true` enables `"debug"`; `false` disables logging |
-| `flows`                 | `Record<string, (f: FlowPatcher) => void>`                               | —       | Patch built-in flows during manager construction |
+| `flows`                 | `Record<string, (f: FlowPatcher) => void>`                                          | —       | Patch built-in flows during manager construction   |
 
 ### `PlayerOptions`
 
-| Option                  | Type                                                  | Default          | Description                                            |
-| ----------------------- | ----------------------------------------------------- | ---------------- | ------------------------------------------------------ |
-| `leaveOnEnd`            | `boolean`                                             | `true`           | Leave voice channel when queue ends                    |
-| `leaveOnEmpty`          | `boolean`                                             | `true`           | Leave voice channel when everyone else leaves          |
-| `pauseOnEmpty`          | `boolean`                                             | `false`          | Pause playback when voice channel becomes empty        |
-| `leaveTimeout`          | `number`                                              | `100000`         | Delay (ms) before leaving on end/empty                 |
-| `volume`                | `number`                                              | `100`            | Initial volume (`0` - `200`)                           |
-| `quality`               | `"high" \| "low"`                                     | `"high"`         | Preferred stream quality                               |
-| `selfDeaf` / `selfMute` | `boolean`                                             | `true` / `false` | Discord voice join deaf/mute flags                     |
-| `group`                 | `string`                                              | `"default"`      | Voice connection group name                            |
-| `extractorTimeout`      | `number`                                              | `50000`          | Per-player extractor timeout (ms)                      |
-| `ffmpegPath`            | `string \| null`                                      | —                | Explicit FFmpeg binary path                            |
-| `filters`               | `(string \| AudioFilter)[]`                           | `[]`             | Initial FFmpeg audio filters                           |
-| `lowPerformance`        | `boolean`                                             | `false`          | Disable heavy features (preload/crossfade) on low-spec |
-| `preload`               | `{ enabled?, autoDisableInLowPerformance? }`          | —                | Preload next track configuration                       |
-| `crossfade`             | `{ enabled?, autoEnable?, durationMs?, ... }`         | —                | Crossfade transition configuration                     |
-| `smartTransition`       | `{ enabled?, genreAware?, beatAlign?, ... }`          | —                | Smart transition duration & beat-alignment options     |
-| `antiStuck`             | `{ enabled?, maxRetries?, controlledSkipThreshold?, ... }`     | —                | Stall detection and retry configuration                |
-| `loudnessNormalization` | `{ enabled?, targetLUFS?, maxBoostDb?, ... }`         | —                | Loudness normalization settings                        |
-| `tts`                   | `{ createPlayer?, interrupt?, volume?, maxTimeTts? }` | —                | TTS playback settings                                  |
-| `extensions`            | `any[] \| string[]`                                   | `[]`             | Extensions attached to this player                     |
-| `userdata`              | `Record<string, any>`                                 | `{}`             | Custom per-player metadata                             |
+| Option                  | Type                                                                      | Default                              | Description                                            |
+| ----------------------- | ------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------ |
+| `leaveOnEnd`            | `boolean`                                                                 | `true`                               | Leave voice channel when queue ends                    |
+| `leaveOnEmpty`          | `boolean`                                                                 | `true`                               | Leave voice channel when everyone else leaves          |
+| `pauseOnEmpty`          | `boolean`                                                                 | `false`                              | Pause playback when voice channel becomes empty        |
+| `leaveTimeout`          | `number`                                                                  | `100000`                             | Delay (ms) before leaving on end/empty                 |
+| `volume`                | `number`                                                                  | `100`                                | Initial volume (`0` - `200`)                           |
+| `quality`               | `"high" \| "low"`                                                         | `"high"`                             | Preferred stream quality                               |
+| `selfDeaf` / `selfMute` | `boolean`                                                                 | `true` / `false`                     | Discord voice join deaf/mute flags                     |
+| `group`                 | `string`                                                                  | `"default"`                          | Voice connection group name                            |
+| `extractorTimeout`      | `number`                                                                  | `50000`                              | Per-player extractor timeout (ms)                      |
+| `ffmpegPath`            | `string \| null`                                                          | —                                    | Explicit FFmpeg binary path                            |
+| `filters`               | `(string \| AudioFilter)[]`                                               | `[]`                                 | Initial FFmpeg audio filters                           |
+| `lowPerformance`        | `boolean`                                                                 | `false`                              | Disable heavy features (preload/crossfade) on low-spec |
+| `preload`               | `{ enabled? }`                                                            | `{ enabled: true }`                  | Preload next track configuration                       |
+| `crossfade`             | `{ enabled?, autoEnable?, durationMs? }`                                  | `{ enabled: true, durationMs: 500 }` | Crossfade transition configuration                     |
+| `antiStuck`             | `{ enabled?, maxRetries?, controlledSkipThreshold?, ... }`                | —                                    | Stall detection and retry configuration                |
+| `tts`                   | `{ mode?, interrupt?, volume?, backgroundVolume?, maxTimeTts?, fadeMs? }` | —                                    | TTS playback and priority mixer settings               |
+| `extensions`            | `any[] \| string[]`                                                       | `[]`                                 | Extensions attached to this player                     |
+| `userdata`              | `Record<string, any>`                                                     | `{}`                                 | Custom per-player metadata                             |
 
 ---
 

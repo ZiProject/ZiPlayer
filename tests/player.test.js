@@ -90,7 +90,7 @@ function mockPlayerPlugin(calls = { recreate: [] }) {
 async function withPlayer(fn, managerOptions = {}) {
 	const calls = { recreate: [] };
 	const manager = new PlayerManager({ plugins: [mockPlayerPlugin(calls)], extractorTimeout: 5000, ...managerOptions });
-	const player = await manager.create("g1");
+	const player = await manager.create("g1", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 	try {
 		await fn({ manager, player, calls });
 	} finally {
@@ -107,7 +107,7 @@ test("M4: PlayerManager + Player thin facade play -> skip -> previous -> pause/r
 	manager.on("playerResume", () => seenEvents.push("playerResume"));
 	manager.on("playerDestroy", () => seenEvents.push("playerDestroy"));
 
-	const player = await manager.create("guild-cutover");
+	const player = await manager.create("guild-cutover", { crossfade: { enabled: false }, tts: { mode: "pause" } });
 	try {
 		const ok = await player.play("mock 1", "user-1");
 		assert.ok(ok);

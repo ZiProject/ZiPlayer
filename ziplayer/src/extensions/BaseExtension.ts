@@ -84,7 +84,10 @@ export abstract class BaseExtension extends EventEmitter implements SourceExtens
 	 */
 	protected debugLog(level: PlayerDebugLevel, message?: any, ...args: any[]): void {
 		const text = `[${this.name}] ${message ?? ""}`.trimEnd();
-		const mapped = level === "error" ? "error" : level === "warn" ? "warn" : "debug";
+		const mapped =
+			level === "error" ? "error"
+			: level === "warn" ? "warn"
+			: "debug";
 		this.hostBus?.logLine(mapped, text, args.length ? { args } : undefined);
 	}
 

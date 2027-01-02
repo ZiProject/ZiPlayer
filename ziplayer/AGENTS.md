@@ -1,15 +1,15 @@
 # ZiPlayer: AI Usage Guide
 
-This guide is for AI assistants writing code that **uses** the `ziplayer` npm package (Discord music bots and audio apps).
-It is not a guide to changing ZiPlayer itself.
+This guide is for AI assistants writing code that **uses** the `ziplayer` npm package (Discord music bots and audio apps). It is
+not a guide to changing ZiPlayer itself.
 
 ## Start With the Public API
 
-Use the exported `PlayerManager` and `Player` API, imported from `"ziplayer"`. Do not edit files under
-`node_modules/ziplayer`, do not import from internal paths, and do not build normal workflows on the Bus or controllers.
+Use the exported `PlayerManager` and `Player` API, imported from `"ziplayer"`. Do not edit files under `node_modules/ziplayer`, do
+not import from internal paths, and do not build normal workflows on the Bus or controllers.
 
-The bundled type declarations (`dist/*.d.ts`) are the source of truth for option names and signatures. `README.md` in this
-package has longer examples.
+The bundled type declarations (`dist/*.d.ts`) are the source of truth for option names and signatures. `README.md` in this package
+has longer examples.
 
 ## Singleton Access (Recommended)
 
@@ -63,9 +63,7 @@ async function playInGuild(guildId: string, voiceChannel: VoiceChannel, query: s
 		leaveOnEnd: true,
 		leaveOnEmpty: true,
 		volume: 80,
-		userdata: {
-			/*User store data*/
-		},
+		userdata: {/*User store data*/},
 	});
 
 	if (!player.connection) await player.connect(voiceChannel);
@@ -108,8 +106,8 @@ await player.stop();
 player.setVolume(80); // Valid range: 0 to 200
 ```
 
-`pause`, `resume`, `stop`, and `seek` resolve to a boolean; `skip` and `previous` resolve to the started track or `null`.
-`play()` and `playNext()` resolve to `{ track, tracks, query, player }`.
+`pause`, `resume`, `stop`, and `seek` resolve to a boolean; `skip` and `previous` resolve to the started track or `null`. `play()`
+and `playNext()` resolve to `{ track, tracks, query, player }`.
 
 ### When a Track Cannot Start
 
@@ -144,8 +142,8 @@ await player.loop("queue"); // 0 "off", 1 "track", 2 "queue", 3 "autoplay" (mode
 player.queue.autoPlay = true;
 ```
 
-`player.insert(query, index, requestedBy)` is asynchronous and returns the new queue size. Queue methods operate on the player's shared
-queue state; do not replace or shadow that state in application code.
+`player.insert(query, index, requestedBy)` is asynchronous and returns the new queue size. Queue methods operate on the player's
+shared queue state; do not replace or shadow that state in application code.
 
 ### State and Events
 
@@ -163,21 +161,22 @@ player.queue;
 
 These are synchronous reads. Register manager-wide events with the typed `manager.on()` API:
 
-| Event                         | Listener arguments        |
-| ----------------------------- | ------------------------- |
-| `trackStart`                  | `(player, track)`         |
-| `trackEnd`                    | `(player, track)`         |
-| `queueEnd`                    | `(player)`                |
-| `trackStuck`                  | `(player, track)`         |
+| Event                         | Listener arguments               |
+| ----------------------------- | -------------------------------- |
+| `trackStart`                  | `(player, track)`                |
+| `trackEnd`                    | `(player, track)`                |
+| `queueEnd`                    | `(player)`                       |
+| `trackStuck`                  | `(player, track)`                |
 | `volumeChange`                | `(player, oldVolume, newVolume)` |
-| `playerError`                 | `(player, error, track?)` |
-| `connectionError`             | `(player, error)`         |
-| `queueAdd`                    | `(player, track)`         |
-| `queueAddList`                | `(player, tracks)`        |
-| `playerPause`, `playerResume` | `(player, track)`         |
-| `playerDestroy`               | `(player)`                |
+| `playerError`                 | `(player, error, track?)`        |
+| `connectionError`             | `(player, error)`                |
+| `queueAdd`                    | `(player, track)`                |
+| `queueAddList`                | `(player, tracks)`               |
+| `playerPause`, `playerResume` | `(player, track)`                |
+| `playerDestroy`               | `(player)`                       |
 
-The first event argument is the affected `Player`, which is useful when one manager serves multiple guilds. See the `ManagerEvents` type for the complete event list and exact argument types.
+The first event argument is the affected `Player`, which is useful when one manager serves multiple guilds. See the
+`ManagerEvents` type for the complete event list and exact argument types.
 
 ### Lifecycle and Configuration
 
@@ -192,6 +191,61 @@ The first event argument is the affected `Player`, which is useful when one mana
   `manager.changePlayerId(currentId, newId)`. This preserves the current controller state and playback; it changes manager lookup
   identity only and does not migrate the Discord voice connection to another guild.
 - Check the `PlayerManagerOptions` and `PlayerOptions` types instead of guessing option names or defaults.
+
+### Options
+
+```ts
+PlayerOptions {
+	leaveOnEnd?: boolean;
+	leaveOnEmpty?: boolean;
+	pauseOnEmpty?: boolean;
+	leaveTimeout?: number;
+	volume?: number;
+	quality?: "high" | "low" | (string & {});
+	selfDeaf?: boolean;
+	selfMute?: boolean;
+	group?: string;
+	extractorTimeout?: number;
+	userdata?: Record<string, any>;
+	ffmpegPath?: string | null;
+	tts?: {
+		createPlayer?: boolean;
+		interrupt?: boolean;
+		volume?: number;
+		maxTimeTts?: number;
+		mode?: "pause" | "priority";
+		backgroundVolume?: number;
+		fadeMs?: number;
+	};
+	extensions?: any[] | string[];
+	filters?: (string | AudioFilter)[];
+	lowPerformance?: boolean;
+	preload?: { enabled?: boolean };
+	fade?: { volumeMs?: number; skipMs?: number };
+	crossfade?: { enabled?: boolean; autoEnable?: boolean; durationMs?: number };
+	antiStuck?: {
+		enabled?: boolean;
+		maxRetries?: number;
+		retryDelayMs?: number;
+		stuckTimeoutMs?: number;
+		controlledSkipThreshold?: number;
+	};
+	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
+	maxStreamStore?: number;
+}
+PlayerManagerOptions {
+	plugins?: SourcePluginLike[];
+	extensions?: any[];
+	extractorTimeout?: number;
+	autoCleanup?: boolean;
+	cleanupInterval?: number;
+	enableSearchCache?: boolean;
+	enableStatsCollection?: boolean;
+	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
+	debugLevel?: boolean | PlayerDebugLevel | "info";
+	flows?: Record<string, FlowPatchFn>;
+}
+```
 
 ### Unified Browser and Discord Audio Output (Shared AudioResource and Volume)
 
@@ -220,8 +274,8 @@ await player.play(query, { requestedBy: userId });
 player.setVolume(65);
 ```
 
-`setVolume()` applies to both outputs, and attaching or removing a web connection does not interrupt Discord playback.
-An `AudioResource` you create outside ZiPlayer may have no inline volume, in which case `setVolume()` cannot change it.
+`setVolume()` applies to both outputs, and attaching or removing a web connection does not interrupt Discord playback. An
+`AudioResource` you create outside ZiPlayer may have no inline volume, in which case `setVolume()` cannot change it.
 
 ## Common Mistakes to Avoid
 
@@ -229,9 +283,9 @@ An `AudioResource` you create outside ZiPlayer may have no inline volume, in whi
 - Do not pass a raw search string to `player.queue.add()`. Use `player.play()` or `player.insert()` for queries.
 - Do not assume a string query works without a compatible search/stream plugin.
 - Do not store your own playback state when the corresponding `Player` getter or queue API already exposes it.
-- A player in `PlaybackMode.FORWARD` follows another player. `pause`, `resume`, `stop`, `skip`, `previous`, `seek`,
-  `setVolume`, `insert`, and `clearQueue` do nothing on it (returning `false`, `null`, or the unchanged queue size), and
-  `play(query)` rejects. Call `await player.unsubscribeForward()` first.
+- A player in `PlaybackMode.FORWARD` follows another player. `pause`, `resume`, `stop`, `skip`, `previous`, `seek`, `setVolume`,
+  `insert`, and `clearQueue` do nothing on it (returning `false`, `null`, or the unchanged queue size), and `play(query)` rejects.
+  Call `await player.unsubscribeForward()` first.
 - Avoid low-level exports (`Bus`, controller classes) in ordinary bot code; they are advanced extension points.
 
 ## Advanced Extension Points

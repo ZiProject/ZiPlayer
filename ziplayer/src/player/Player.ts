@@ -27,6 +27,7 @@ import type {
 	VoiceChannel,
 } from "../types";
 import { PlaybackMode } from "../types";
+import { PLAYER_DEFAULTS } from "../utils/constants";
 
 export interface PlayerWebAudioRegistration {
 	readonly id: string;
@@ -101,19 +102,52 @@ export class Player extends EventEmitter {
 	) {
 		super();
 		this._id = guildId;
+		const lowPerformance = options.lowPerformance ?? PLAYER_DEFAULTS.lowPerformance;
 		this.options = {
-			leaveOnEnd: true,
-			leaveOnEmpty: true,
-			pauseOnEmpty: false,
-			leaveTimeout: 100_000,
-			volume: 100,
-			quality: "high",
-			extractorTimeout: 50_000,
-			selfDeaf: true,
-			selfMute: false,
-			group: "default",
+			leaveOnEnd: PLAYER_DEFAULTS.leaveOnEnd,
+			leaveOnEmpty: PLAYER_DEFAULTS.leaveOnEmpty,
+			pauseOnEmpty: PLAYER_DEFAULTS.pauseOnEmpty,
+			leaveTimeout: PLAYER_DEFAULTS.leaveTimeout,
+			volume: PLAYER_DEFAULTS.volume,
+			quality: PLAYER_DEFAULTS.quality,
+			selfDeaf: PLAYER_DEFAULTS.selfDeaf,
+			selfMute: PLAYER_DEFAULTS.selfMute,
+			group: PLAYER_DEFAULTS.group,
+			lowPerformance,
 			...options,
+			extractorTimeout: options.extractorTimeout ?? PLAYER_DEFAULTS.extractorTimeout,
+			preload: {
+				enabled: !lowPerformance,
+				...options.preload,
+			},
+			fade: {
+				...PLAYER_DEFAULTS.fade,
+				...options.fade,
+			},
+			crossfade: {
+				enabled: !lowPerformance,
+				durationMs: PLAYER_DEFAULTS.crossfade.durationMs,
+				...options.crossfade,
+			},
+			antiStuck: {
+				...PLAYER_DEFAULTS.antiStuck,
+				...options.antiStuck,
+			},
+			tts: {
+				mode: lowPerformance ? PLAYER_DEFAULTS.tts.lowPerformanceMode : PLAYER_DEFAULTS.tts.mode,
+				interrupt: PLAYER_DEFAULTS.tts.interrupt,
+				backgroundVolume: PLAYER_DEFAULTS.tts.backgroundVolume,
+				maxTimeTts: PLAYER_DEFAULTS.tts.maxTimeTts,
+				fadeMs: PLAYER_DEFAULTS.tts.fadeMs,
+				...options.tts,
+			},
 		};
+		if (options.smartTransition?.enabled) {
+			this.warnDeprecated("PlayerOptions.smartTransition", "Use PlayerOptions.crossfade instead.");
+		}
+		if (options.loudnessNormalization?.enabled) {
+			this.warnDeprecated("PlayerOptions.loudnessNormalization", "This option will be removed in a future version.");
+		}
 		this.userdata = { ...(options.userdata ?? {}) };
 		this.trackMiddlewares = options.trackMiddleware;
 
@@ -258,7 +292,11 @@ export class Player extends EventEmitter {
 	}
 
 	/** Start a picked track unless `stop()` ran meanwhile. Resolves `false` when it was stopped. */
-	private async startUnlessStopped(stopped: () => boolean, input: Record<string, unknown>, signal?: AbortSignal): Promise<boolean> {
+	private async startUnlessStopped(
+		stopped: () => boolean,
+		input: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<boolean> {
 		if (stopped()) return false;
 		try {
 			await this.host.bus.exec("play.startOrSkip", input, this.execOpts({ signal }));

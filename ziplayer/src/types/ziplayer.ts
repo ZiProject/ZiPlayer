@@ -129,7 +129,7 @@ export interface PlayerOptions {
 	pauseOnEmpty?: boolean;
 	leaveTimeout?: number;
 	volume?: number;
-	quality?: "high" | "low";
+	quality?: "high" | "low" | (string & {});
 	selfDeaf?: boolean;
 	selfMute?: boolean;
 	group?: string;
@@ -152,10 +152,11 @@ export interface PlayerOptions {
 	extensions?: any[] | string[];
 	filters?: (string | AudioFilter)[];
 	lowPerformance?: boolean;
-	preload?: { enabled?: boolean; autoDisableInLowPerformance?: boolean };
+	preload?: { enabled?: boolean };
 	/** Ramp lengths in ms for `setVolume` (default 400) and `skip` (default 500). `0` changes instantly. */
 	fade?: { volumeMs?: number; skipMs?: number };
-	crossfade?: { enabled?: boolean; autoEnable?: boolean; autoDisableInLowPerformance?: boolean; durationMs?: number };
+	crossfade?: { enabled?: boolean; autoEnable?: boolean; durationMs?: number };
+	/** @deprecated Will be removed in a future version. Use `crossfade` instead. */
 	smartTransition?: {
 		enabled?: boolean;
 		genreAware?: boolean;
@@ -171,17 +172,15 @@ export interface PlayerOptions {
 		maxRetries?: number;
 		retryDelayMs?: number;
 		stuckTimeoutMs?: number;
-		reusePreloadFirst?: boolean;
-		reduceQualityOnRetry?: boolean;
 		controlledSkipThreshold?: number;
 	};
+	/** @deprecated Will be removed in a future version. */
 	loudnessNormalization?: {
 		enabled?: boolean;
 		targetLUFS?: number;
 		maxBoostDb?: number;
 		maxCutDb?: number;
 		limiterCeiling?: number;
-		autoDisableInLowPerformance?: boolean;
 	};
 	trackMiddleware?: TrackMiddleware | TrackMiddleware[];
 	maxStreamStore?: number;
@@ -213,7 +212,7 @@ export interface ProgressBarOptions {
 
 export interface SaveOptions {
 	filename?: string;
-	quality?: "high" | "low";
+	quality?: "high" | "low" | (string & {});
 	timeout?: number;
 	signal?: AbortSignal;
 	metadata?: Record<string, any>;
