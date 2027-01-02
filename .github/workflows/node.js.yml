@@ -95,7 +95,7 @@ jobs:
           path: ~/.npm
           key:
             npm-${{ runner.os }}-${{ hashFiles('ziplayer/package.json', 'plugins/package.json', 'extensions/package.json',
-            'package.json') }}
+            'net/package.json', 'package.json') }}
           restore-keys: npm-${{ runner.os }}-
 
       - name: Bootstrap ziplayer package
@@ -114,6 +114,11 @@ jobs:
         run: |
           npm -C extensions install --package-lock=false --no-audit --no-fund
           npm -C extensions run build
+
+      - name: Bootstrap net package
+        run: |
+          npm -C net install --package-lock=false --no-audit --no-fund
+          npm -C net run build
 
       - name: Bootstrap root package
         run: npm install --no-save --package-lock=false --no-audit --no-fund ./ziplayer

@@ -7,6 +7,10 @@ const { PlayerManager, PcmCrossfadeMixer } = require("../ziplayer/dist");
 const { AudioPlayerStatus, StreamType } = require("../ziplayer/node_modules/@discordjs/voice");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitUntil(pred, timeoutMs = 5000) {
+	const deadline = Date.now() + timeoutMs;
+	while (!pred() && Date.now() < deadline) await sleep(20);
+}
 const silence = (seconds) => Buffer.alloc(192000 * seconds);
 const T = (id) => ({ id, title: id, url: "https://ex/" + id, source: "x" });
 
@@ -63,7 +67,7 @@ for (const [label, act] of [
 			assert.equal(t.speaking(), true, "still speaking after the skip fade is over");
 			assert.equal(t.stops(), 0);
 			t.speech.end();
-			await sleep(2000);
+			await waitUntil(() => !t.speaking() && t.stops() === 1, 5000);
 			assert.equal(t.speaking(), false);
 			assert.equal(t.stops(), 1);
 		} finally {
